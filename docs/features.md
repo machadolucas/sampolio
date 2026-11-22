@@ -358,6 +358,17 @@ item (see "Bank-transaction linking" above); `?expense=&month=`
   flash-highlights it). The **Activity tab** makes its rows clickable through
   `SplitActivityFeed`'s `onEventClick`/`isEventClickable`/`myId` props — an expense event
   opens the edit dialog (fetching that month's chunk if it isn't loaded).
+- **Search group history.** Expenses and Activity share the query and applied filters
+  while the group is open. Typing a search or opening Filters loads the full ledger
+  through the member-authorized `getSplitExpenses(groupId)`. The page reuses these
+  rows across queries and refreshes them on data changes. `filterSplitHistory` in
+  `src/lib/split-history-search.ts` matches titles, notes, categories, involved
+  members, payment descriptions and exact amounts (such as `12,50` or `12.50`).
+  Date, category, person and entry type combine. Date uses the expense or payment
+  date with inclusive custom bounds. Person includes payers and members sharing
+  the cost, both parties to a payment, and members with a nonzero imported net.
+  Expenses groups matches by ledger month. Activity orders them by creation time.
+  Both views count all matches and reveal 30 at a time.
 - **Celebrations**: creating a split expense (in-group dialog and the global
   quick-add) fires a ~1.5s checkmark badge-pop (an expanding ring ripple + a 6-dot
   burst, then a 450ms check draw), and a settle-up fires a ~1.5s canvas confetti

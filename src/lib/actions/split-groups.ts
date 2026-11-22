@@ -214,7 +214,7 @@ export async function getSplitGroupView(groupId: string): Promise<ApiResponse<Sp
   return { success: true, data: { group: loaded.group, summary, balances } };
 }
 
-/** Expenses for the given months (defaults to the months present in the summary's latest year). */
+/** Expenses for the given months (defaults to every month in the group's summary). */
 export async function getSplitExpenses(groupId: string, months?: string[]): Promise<ApiResponse<SplitExpense[]>> {
   // Months become chunk file names — reject anything but YYYY-MM before any I/O.
   if (months !== undefined && !z.array(chunkMonthSchema).max(1200).safeParse(months).success) {

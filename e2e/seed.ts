@@ -23,7 +23,7 @@ import {
 import { createTrip } from "@/lib/db/trips";
 import { createGoal } from "@/lib/db/goals";
 import { createMortgage } from "@/lib/db/shared-mortgages";
-import { createSplitGroup, addExpense } from "@/lib/db/split-groups";
+import { createSplitGroup, addExpense, bulkImportExpenses } from "@/lib/db/split-groups";
 import {
   createBankConnection,
   setConnectionLinkedAccounts,
@@ -32,7 +32,7 @@ import {
 import { writeBankTransactions } from "@/lib/db/bank-transactions";
 import { updateUserPreferences } from "@/lib/db/user-preferences";
 import { closeDb } from "@/lib/db/sqlite/client";
-import type { BankTransaction } from "@/types";
+import type { BankTransaction, SplitExpense, SplitExpenseItem } from "@/types";
 
 function assertThrowawayRoot() {
   const dataDir = process.env.DATA_DIR;
@@ -210,6 +210,44 @@ async function seed() {
     { name: "Synthetic household", emoji: "🏠", currency: "EUR" },
     [{ userId: sam.id, email: sam.email, name: sam.name, role: "member" }],
   );
+  const historyGroup = await createSplitGroup(
+    creator,
+    { name: "Synthetic history archive", currency: "EUR" },
+    [{ userId: sam.id, email: sam.email, name: sam.name, role: "member" }],
+  );
+  const seedHistoryExpense = (
+    title: string, monthsAgo: number, enteredDaysAgo: number, amountCents: number, category: string,
+  ): SplitExpenseItem => {
+    const half = amountCents / 2;
+    const createdAt = addDays(now, -enteredDaysAgo).toISOString();
+    return {
+      id: uuidv4(), groupId: historyGroup.id, kind: "expense", title, category,
+      date: format(addMonths(now, -monthsAgo), "yyyy-MM-dd"), createdAt, updatedAt: createdAt,
+      currency: "EUR", amountCents, source: "manual", createdByUserId: alex.id, splitMode: "equal",
+      paidBy: [{ userId: alex.id, amountCents }],
+      owed: [{ userId: alex.id, amountCents: half }, { userId: sam.id, amountCents: half }],
+      netByUserId: { [alex.id]: half, [sam.id]: -half },
+    };
+  };
+  const historyRows: SplitExpense[] = [
+    // These two ledger dates sort in the opposite order to their creation times.
+    // The train fare also falls outside the default 30-event activity feed.
+    seedHistoryExpense("Archive pair train fare", 7, 420, 1250, "Transport"),
+    seedHistoryExpense("Archive pair hotel", 9, 1, 8400, "Hotel"),
+    ...Array.from({ length: 34 }, (_, index) =>
+      seedHistoryExpense(`Usual groceries ${index + 1}`, index % 3, index + 2, 3200, "Groceries"),
+    ),
+    ...["desktop", "mobile", "tablet"].map((project) =>
+      seedHistoryExpense(`Editable receipt ${project}`, 10, 340, 1180, "General"),
+    ),
+    {
+      id: uuidv4(), groupId: historyGroup.id, kind: "payment",
+      date: format(addMonths(now, -1), "yyyy-MM-dd"), createdAt: timestamp, updatedAt: timestamp,
+      currency: "EUR", amountCents: 1600, source: "manual", createdByUserId: alex.id,
+      fromUserId: sam.id, toUserId: alex.id, netByUserId: { [sam.id]: 1600, [alex.id]: -1600 },
+    },
+  ];
+  await bulkImportExpenses(historyGroup.id, historyRows, false);
   const connection = await createBankConnection(alex.id, {
     aspspName: "Synthetic Bank",
     aspspCountry: "FI",
@@ -365,6 +403,7 @@ async function seed() {
       tripId: trip.id,
       mortgageId: mortgage.id,
       groupId: group.id,
+      historySearchGroupId: historyGroup.id,
       linkedAccountId,
       creditCardAccountId,
       linkedTransactionId: transactions[1].id,

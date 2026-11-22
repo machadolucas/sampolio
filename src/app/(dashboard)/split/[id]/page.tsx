@@ -1,8 +1,8 @@
 "use client";
 
-import { PageHeader, MaterialToolbar, ControlGroup } from '@/components/ui/page-header';
+import { PageHeader, ControlGroup } from '@/components/ui/page-header';
 
-import { TriangleAlert } from "lucide-react";
+import { Search, TriangleAlert } from "lucide-react";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
@@ -46,7 +46,9 @@ import {
 import { getUserPreferences } from "@/lib/actions/user-preferences";
 import { computeSeenWatermark } from "@/lib/split-utils";
 import { SplitActivityFeed } from "@/components/split/split-activity-feed";
-import { SelectButton } from "@/components/ui/select-button";
+import { SplitHistoryToolbar } from "@/components/split/split-history-toolbar";
+import { EmptyState } from "@/components/ui/empty-state";
+import { EMPTY_SPLIT_HISTORY_FILTERS, filterSplitHistory, hasSplitHistoryFilters } from "@/lib/split-history-search";
 import { formatCents, formatYearMonth, formatDayMonth } from "@/lib/constants";
 import { useToast } from "@/components/providers/toast-provider";
 import { useCelebration } from "@/components/providers/celebration-provider";
@@ -77,13 +79,18 @@ import {
   useDataRefresh,
 } from "@/lib/hooks/use-data-refresh";
 
+const HISTORY_PAGE_SIZE = 30;
+
 export default function SplitGroupDetailPage() {
+  const groupId = String(useParams().id);
+  return <SplitGroupDetail key={groupId} groupId={groupId} />;
+}
+
+function SplitGroupDetail({ groupId }: { groupId: string }) {
   // Route children retain their identity when AppLayout changes; subscribe so
   // displayed money updates immediately without remounting drafts or details.
   useAppContext();
-  const params = useParams();
   const router = useRouter();
-  const groupId = String(params.id);
   const { data: session } = useSession();
   const myId = session?.user?.id ?? "";
   const myIdRef = useRef(myId);
@@ -105,6 +112,46 @@ export default function SplitGroupDetailPage() {
   const activityReadSeqRef = useRef(0);
   const savedRowsRef = useRef(new Map<string, SplitExpense>());
   const savedActivityRef = useRef(new Map<string, SplitActivityEvent>());
+
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(EMPTY_SPLIT_HISTORY_FILTERS);
+  const [history, setHistory] = useState<SplitExpense[] | null>(null);
+  const [historyStatus, setHistoryStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const historyFailed = historyStatus === "error";
+  const [resultLimit, setResultLimit] = useState(HISTORY_PAGE_SIZE);
+  const historyRequested = useRef(false);
+  const historyReadSeq = useRef(0);
+  const searching = Boolean(query.trim()) || hasSplitHistoryFilters(filters);
+
+  const readHistory = useCallback(async () => {
+    const seq = ++historyReadSeq.current;
+    const revision = savedRevisionRef.current;
+    setHistoryStatus("loading");
+    try {
+      const response = await getSplitExpenses(groupId);
+      if (seq !== historyReadSeq.current || revision !== savedRevisionRef.current) return;
+      if (response.success && response.data) {
+        setHistory(response.data);
+        setHistoryStatus("ready");
+      } else {
+        setHistoryStatus("error");
+      }
+    } catch {
+      if (seq === historyReadSeq.current && revision === savedRevisionRef.current) setHistoryStatus("error");
+    }
+  }, [groupId]);
+
+  function requestHistory() {
+    if (historyRequested.current) return;
+    historyRequested.current = true;
+    void readHistory();
+  }
+
+  function clearSearch() {
+    setQuery("");
+    setFilters(EMPTY_SPLIT_HISTORY_FILTERS);
+    setResultLimit(HISTORY_PAGE_SIZE);
+  }
 
   // "New since last visit": a watermark fetched once on mount and then FROZEN
   // for the visit (never advanced live, or rows would stop being "new" as you
@@ -161,22 +208,25 @@ export default function SplitGroupDetailPage() {
   // mental model). Activity loads lazily on first switch.
   const [view, setView] = useState<"expenses" | "activity">("expenses");
   const [activity, setActivity] = useState<SplitActivityEvent[] | null>(null);
-  useEffect(() => {
-    if (view !== "activity" || activity !== null) return;
+  const [activityFailed, setActivityFailed] = useState(false);
+  const readActivity = useCallback(async () => {
     const revision = savedRevisionRef.current;
-    const requestSeq = ++activityReadSeqRef.current;
-    getSplitActivity(30, groupId).then((res) => {
-      if (
-        requestSeq !== activityReadSeqRef.current ||
-        !isCurrentSplitRead(revision, savedRevisionRef.current)
-      ) return;
-      let next = res.success && res.data ? res.data : [];
-      for (const event of next) savedActivityRef.current.delete(event.id);
-      for (const event of savedActivityRef.current.values())
-        next = mergeSavedSplitActivity(next, event);
-      setActivity(next);
-    });
-  }, [view, activity, groupId]);
+    const seq = ++activityReadSeqRef.current;
+    const res = await getSplitActivity(30, groupId).catch(() => null);
+    if (seq !== activityReadSeqRef.current || revision !== savedRevisionRef.current) return;
+    if (!res?.success || !res.data) {
+      setActivityFailed(true);
+      return;
+    }
+    let next = res.data;
+    for (const event of next) savedActivityRef.current.delete(event.id);
+    for (const event of savedActivityRef.current.values()) next = mergeSavedSplitActivity(next, event);
+    setActivityFailed(false);
+    setActivity(next);
+  }, [groupId]);
+  useEffect(() => {
+    if (view === "activity" && !searching && activity === null && !activityFailed) void readActivity();
+  }, [view, searching, activity, activityFailed, readActivity]);
 
   const monthsDesc = useMemo(
     () => [...(summary?.monthsWithData ?? [])].reverse(),
@@ -230,10 +280,11 @@ export default function SplitGroupDetailPage() {
   // found": only the first load — or an error that really means the group is
   // gone / no longer accessible — does that; any other failure keeps the data.
   const hasGroupRef = useRef(false);
-  const viewRef = useRef(view);
+  const showRecentActivity = view === "activity" && !searching;
+  const recentActivityRef = useRef(showRecentActivity);
   useEffect(() => {
-    viewRef.current = view;
-  }, [view]);
+    recentActivityRef.current = showRecentActivity;
+  }, [showRecentActivity]);
   const load = useCallback(async () => {
     const revision = savedRevisionRef.current;
     const requestSeq = ++groupReadSeqRef.current;
@@ -258,21 +309,10 @@ export default function SplitGroupDetailPage() {
     setGroup(res.data.group);
     setSummary(res.data.summary);
     setBalances(res.data.balances);
-    if (viewRef.current === "activity") {
-      // Stale after any mutation: refresh in place instead of dropping the
-      // feed back to its loading state.
-      const activitySeq = ++activityReadSeqRef.current;
-      const act = await getSplitActivity(30, groupId);
-      if (
-        act.success && act.data && activitySeq === activityReadSeqRef.current &&
-        isCurrentSplitRead(revision, savedRevisionRef.current)
-      ) {
-        let next = act.data;
-        for (const event of next) savedActivityRef.current.delete(event.id);
-        for (const event of savedActivityRef.current.values()) next = mergeSavedSplitActivity(next, event);
-        setActivity(next);
-      }
+    if (recentActivityRef.current) {
+      await readActivity();
     } else {
+      setActivityFailed(false);
       activityReadSeqRef.current += 1;
       setActivity(null); // refetch on next Activity view
     }
@@ -284,11 +324,13 @@ export default function SplitGroupDetailPage() {
     }, visibleCount);
     await loadExpenses(desc.slice(0, pinnedMonthCount));
     if (requestSeq === groupReadSeqRef.current && isCurrentSplitRead(revision, savedRevisionRef.current)) setLoading(false);
-  }, [groupId, loadExpenses, visibleCount]);
+  }, [groupId, loadExpenses, readActivity, visibleCount]);
 
   // Global mutations (e.g. the floating quick-add modal saving an expense into
   // this group), other tabs and returning to the app refresh the page.
-  useDataRefresh(load);
+  useDataRefresh(async () => {
+    await Promise.all([load(), historyRequested.current ? readHistory() : undefined]);
+  });
 
   // First load: materialize any due recurrences, then fetch.
   useEffect(() => {
@@ -337,7 +379,7 @@ export default function SplitGroupDetailPage() {
     return () => obs.disconnect();
     // Re-observe after each reveal (IO only reports intersection CHANGES) and
     // when the sentinel remounts — it's absent in the Activity view.
-  }, [loadMore, visibleCount, monthsDesc.length, view]);
+  }, [loadMore, visibleCount, monthsDesc.length, view, searching]);
 
   // Deep link, step 1: once months are known, jump straight to the window
   // that should contain the target month (instead of "Load older months"
@@ -445,22 +487,38 @@ export default function SplitGroupDetailPage() {
     };
   }, [groupId]);
 
+  const matches = useMemo(() => {
+    if (!searching || !history || !group) return [];
+    const rows = filterSplitHistory(history, group.members, query, filters, undefined, myId);
+    return view === "activity"
+      ? [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+      : rows;
+  }, [searching, history, group, query, filters, myId, view]);
+  const visibleMatches = useMemo(() => matches.slice(0, resultLimit), [matches, resultLimit]);
+  const ledgerRows = searching ? visibleMatches : expenses;
+  const activityRows = useMemo(() => searching && group
+    ? visibleMatches.map(row => splitExpenseToActivityEvent(row, group, myId))
+    : activity, [searching, group, visibleMatches, myId, activity]);
+  const categories = useMemo(() => [...new Set((history ?? expenses)
+    .flatMap(row => row.kind === "expense" ? [row.category] : []))].sort((a, b) => a.localeCompare(b, "fi")),
+  [history, expenses]);
+
   // Rows created after the frozen watermark, by someone other than me.
   const newIds = useMemo(() => {
     const set = new Set<string>();
     if (!lastSeenSnapshot) return set; // null/undefined ⇒ no baseline, nothing new
-    for (const e of expenses) {
+    for (const e of ledgerRows) {
       if (e.createdAt > lastSeenSnapshot && e.createdByUserId !== myId)
         set.add(e.id);
     }
     return set;
-  }, [expenses, lastSeenSnapshot, myId]);
+  }, [ledgerRows, lastSeenSnapshot, myId]);
 
   // Persist the seen watermark forward (debounced). Refs keep the callbacks
   // stable while always reading the latest rows/snapshot; monotonic via
   // lastSentRef so a late flush can never move it backward.
   const expensesRef = useRef(expenses);
-  expensesRef.current = expenses;
+  expensesRef.current = history ?? expenses;
   const snapshotRef = useRef(lastSeenSnapshot);
   snapshotRef.current = lastSeenSnapshot;
   const viewedRef = useRef<Set<string>>(new Set());
@@ -497,7 +555,7 @@ export default function SplitGroupDetailPage() {
   // schedule a persist. Own creations don't need dwell — they auto-pass in
   // computeSeenWatermark and advance via the expenses-change effect below.
   useDwellSeen({
-    ids: [...newIds].filter((id) => !viewedRef.current.has(id)),
+    ids: view === "activity" ? [] : [...newIds].filter((id) => !viewedRef.current.has(id)),
     getElement: (id) => document.querySelector(`[data-expense-id="${id}"]`),
     onDwelled: (id) => {
       viewedRef.current.add(id);
@@ -551,14 +609,14 @@ export default function SplitGroupDetailPage() {
   // Group visible expenses by month for sticky-header rendering.
   const byMonth = useMemo(() => {
     const map = new Map<string, SplitExpense[]>();
-    for (const e of expenses) {
+    for (const e of ledgerRows) {
       const ym = e.date.slice(0, 7);
       const arr = map.get(ym) ?? [];
       arr.push(e);
       map.set(ym, arr);
     }
     return [...map.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
-  }, [expenses]);
+  }, [ledgerRows]);
 
   const onRowMenu = (e: React.SyntheticEvent, row: SplitExpense) => {
     e.preventDefault();
@@ -598,6 +656,7 @@ export default function SplitGroupDetailPage() {
       savedRevisionRef.current += 1;
       savedRowsRef.current.delete(row.id);
       savedActivityRef.current.delete(row.id);
+      setHistory((current) => current?.filter((item) => item.id !== row.id) ?? null);
       setExpenses((current) => current.filter((item) => item.id !== row.id));
       // A live refresh may already have applied the deletion while the action
       // response was in flight. Refresh the authoritative balances and summary
@@ -614,14 +673,11 @@ export default function SplitGroupDetailPage() {
     }
   };
 
-  // Activity tab → edit dialog: the row is usually already in the loaded
-  // `expenses` window (activity only covers the last 3 months); fall back to
-  // a one-off fetch of that month for older rows instead of merging it into
-  // state. Payment rows are excluded via `isEventClickable` on the feed.
+  // A recently created activity event can reference an older storage month.
   const openExpenseFromActivity = useCallback(
     async (ev: SplitActivityEvent) => {
       if (ev.kind !== "expense") return;
-      const found = expenses.find((x) => x.id === ev.id);
+      const found = (history ?? expenses).find((x) => x.id === ev.id);
       if (found && found.kind === "expense") {
         setEditExpense(found);
         setShowExpense(true);
@@ -640,7 +696,7 @@ export default function SplitGroupDetailPage() {
         toast.error("Could not load that expense");
       }
     },
-    [expenses, groupId, toast],
+    [expenses, history, groupId, toast],
   );
 
   const commitSavedRow = useCallback((saved: SplitExpense | undefined) => {
@@ -649,6 +705,7 @@ export default function SplitGroupDetailPage() {
       (editExpense?.id === saved.id ? editExpense : undefined);
     savedRevisionRef.current += 1;
     savedRowsRef.current.set(saved.id, saved);
+    setHistory((current) => current && mergeSavedSplitExpense(current, saved));
     setExpenses((current) => mergeSavedSplitExpense(current, saved));
     setSummary((current) => current ? applySavedSplitSummary(current, previous, saved) : current);
     setBalances((current) => applySavedSplitBalances(current, previous, saved));
@@ -912,25 +969,47 @@ export default function SplitGroupDetailPage() {
         </div>
       )}
 
-      {/* Ledger / Activity toggle */}
-      <MaterialToolbar aria-label="Split group view" className="justify-center mb-4">
-        <SelectButton
-          value={view}
-          onChange={(e) => e.value && setView(e.value)}
-          options={[
-            { label: "Expenses", value: "expenses" },
-            { label: "Activity", value: "activity" },
-          ]}
-          className="text-sm"
-        />
-      </MaterialToolbar>
+      <SplitHistoryToolbar
+        view={view}
+        onViewChange={(next) => { setView(next); setResultLimit(HISTORY_PAGE_SIZE); }}
+        query={query}
+        onQueryChange={(next) => {
+          setQuery(next);
+          setResultLimit(HISTORY_PAGE_SIZE);
+          if (next.trim()) requestHistory();
+        }}
+        filters={filters}
+        onFiltersChange={(next) => {
+          setFilters(next);
+          setResultLimit(HISTORY_PAGE_SIZE);
+          if (hasSplitHistoryFilters(next)) requestHistory();
+        }}
+        categories={categories}
+        members={group.members}
+        onOpenFilters={requestHistory}
+        historyStatus={historyStatus}
+        onRetryHistory={readHistory}
+        matchCount={searching && history && !historyFailed ? matches.length : null}
+      />
 
-      {view === "activity" ? (
-        activity === null ? (
+      {searching && historyFailed ? (
+        <EmptyState icon={<TriangleAlert />} title="Couldn’t load group history"
+          action={{ label: "Try again", onClick: readHistory }} />
+      ) : searching && !history ? (
+        <DelayedSpinner />
+      ) : searching && matches.length === 0 ? (
+        <EmptyState icon={<Search />} title={history?.length ? "No matching entries" : "No entries yet"}
+          body={history?.length ? "Try another search or adjust your filters." : "Expenses and payments will appear here."}
+          action={{ label: "Reset search", onClick: clearSearch }} />
+      ) : !searching && view === "activity" && activityFailed ? (
+        <EmptyState icon={<TriangleAlert />} title="Couldn’t load recent activity"
+          action={{ label: "Try again", onClick: readActivity }} />
+      ) : view === "activity" ? (
+        activityRows === null ? (
           <DelayedSpinner />
         ) : (
           <SplitActivityFeed
-            events={activity}
+            events={activityRows}
             currency={group.currency}
             showGroup={false}
             emptyText="No activity in this group yet"
@@ -939,7 +1018,7 @@ export default function SplitGroupDetailPage() {
             myId={myId}
           />
         )
-      ) : expenses.length === 0 ? (
+      ) : ledgerRows.length === 0 ? (
         monthsDesc.length > visibleCount ? (
           // The loaded window is empty but older months hold history.
           <div className="rounded-2xl border border-border bg-card text-center py-10">
@@ -1099,7 +1178,7 @@ export default function SplitGroupDetailPage() {
               </ul>
             </div>
           ))}
-          {visibleCount < monthsDesc.length && (
+          {!searching && visibleCount < monthsDesc.length && (
             <div ref={sentinelRef} className="self-center py-1">
               <Button
                 label="Load older months"
@@ -1109,6 +1188,12 @@ export default function SplitGroupDetailPage() {
               />
             </div>
           )}
+        </div>
+      )}
+
+      {searching && !historyFailed && resultLimit < matches.length && (
+        <div className="flex justify-center py-3">
+          <Button label="Show more results" outlined onClick={() => setResultLimit(n => n + HISTORY_PAGE_SIZE)} />
         </div>
       )}
 
