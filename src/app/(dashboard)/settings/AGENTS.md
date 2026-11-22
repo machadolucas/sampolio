@@ -32,8 +32,8 @@ be toggled before the saved value arrives.
 - **Tax & contribution defaults**: tax rate (%), contributions rate (%), other deductions (fixed). Saved in `UserPreferences.taxDefaults`; used as defaults for new salary configs.
 
 ### Accounts & Banking
-- Renders `BankConnectionsPanel` (`src/components/bank/bank-connections-panel.tsx`) — connect/reconnect/disconnect banks via Enable Banking (**read-only** PSD2 AIS sync) and configure each linked account (role, anchor cash account, exclude, card statement/due day, expected monthly spend, custom name) with autosave + field tooltips.
-- When the feature is **unconfigured** (no `ENABLE_BANKING_*` env), the panel shows a "not configured" notice and makes no network calls. See `docs/bank-sync.md`.
+- Renders `BankConnectionsPanel` (`src/components/bank/bank-connections-panel.tsx`) — connect/reconnect/disconnect banks via Enable Banking (**read-only** PSD2 AIS sync) and configure each linked account (role, anchor cash account, exclude, card statement/due day, expected monthly spend, custom name) with autosave + field tooltips. Individual statement closing dates have explicit save and clear controls.
+- When the feature is **unconfigured** (no `ENABLE_BANKING_*` env), the panel shows a "not configured" notice and offers local settings for already stored links. Remote bank controls require a configured integration. See `docs/bank-sync.md`.
 
 ### Data & Storage
 - **Export Data**: `exportUserData()` (`src/lib/actions/data-transfer.ts`) assembles every user-scoped entity — accounts with their items, investments, debts, receivables, goals, budgets, **trips**, reconciliation history, preferences — into one JSON envelope at `EXPORT_VERSION` **2** (`src/lib/schemas/data-transfer.schema.ts`), downloaded client-side as `sampolio-export-<date>.json`. It reads straight from the DB (`readUserDataForExport` in `src/lib/db/data-transfer.ts`, never the `'use cache'` wrappers), so the file matches what is stored. Excludes shared mortgages/split groups and all bank data (listed in the payload's `notIncluded`).

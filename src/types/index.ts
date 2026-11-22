@@ -1485,6 +1485,7 @@ export interface BankAccountLink {
   linkedFinancialAccountId?: string;
   // --- credit-card billing (accountRole === 'credit-card') ---
   statementDay?: number; // 1-31, manual config (AIS usually omits it)
+  statementCloseOverrides?: Record<string, string>; // statement YYYY-MM → actual closing YYYY-MM-DD
   paymentDueDay?: number; // 1-31
   creditLimit?: number; // total limit; auto-derived as availableCredit + outstanding when the bank exposes both
   manualCreditLimit?: number; // user-entered limit; fallback when the bank reports none (e.g. OP)

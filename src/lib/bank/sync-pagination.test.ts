@@ -114,14 +114,21 @@ describe('runSync pagination persistence', () => {
     expect(creditCardRefreshFloor('2026-09-20')).toBeUndefined();
   });
 
+  it('uses effective rather than nominal dates to find the refresh floor', () => {
+    const overrides = { '2026-07': '2026-07-11', '2026-08': '2026-08-14', '2026-09': '2026-09-16' };
+    expect(creditCardRefreshFloor('2026-09-15', 13, overrides)).toBe('2026-07-11');
+    expect(creditCardRefreshFloor('2026-09-16', 13, overrides)).toBe('2026-08-14');
+  });
+
   it('uses the extended cycle window for cards while leaving cash on its overlap', async () => {
     primary = connection('primary', 'alex', link('card-a', 'primary', 'credit-card'));
     primary.linkedAccounts[0].statementDay = 13;
+    primary.linkedAccounts[0].statementCloseOverrides = { '2026-07': '2026-07-11' };
     primary.linkedAccounts[0].syncCursor = { lastBookingDate: '2026-09-07', backfilledThrough: '2026-09-08' };
     vi.mocked(getBankConnectionById).mockResolvedValue(primary);
     vi.mocked(getAccountTransactions).mockResolvedValue({ transactions: [rawTx('card-row')] });
     await runSync('alex', 'primary', 'manual', {}, now);
-    expect(vi.mocked(getAccountTransactions).mock.calls[0][1]).toMatchObject({ dateFrom: '2026-07-13' });
+    expect(vi.mocked(getAccountTransactions).mock.calls[0][1]).toMatchObject({ dateFrom: '2026-07-11' });
 
     vi.clearAllMocks();
     primary = connection('primary', 'alex', link('cash-a', 'primary'));

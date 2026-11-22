@@ -21,6 +21,7 @@ import {
     type ChartTourStep,
 } from '@/components/ui/chart-explain';
 import type { MonthFlowData, CashflowItem, Currency } from '@/types';
+import { cardChartBreakdown } from '@/lib/bank/card-chart-breakdown';
 import { escapeHtml } from '@/lib/html-escape';
 
 echarts.use([SankeyChart, TooltipComponent, CanvasRenderer]);
@@ -278,7 +279,7 @@ export function MonthlyFlowChart({
             // the chart stays readable when a statement has many transactions.
             // `bd.transactions` arrives sorted by descending amount.
             const TOP_CARD_TX = 8;
-            const shown = bd.transactions.slice(0, TOP_CARD_TX);
+            const { shown, rest, restCount } = cardChartBreakdown(bd.transactions, item.amount, TOP_CARD_TX);
             shown.forEach((t, idx) => {
                 const leafName = `CardTx: ${t.name} (${item.id.slice(-4)}-${idx})`;
                 nodes.push({ name: leafName, itemStyle: { color: '#fbbf24', borderColor: '#fbbf24' }, depth: 3 });
@@ -290,10 +291,8 @@ export function MonthlyFlowChart({
                 });
                 meta.set(leafName, { items: [], side: 'right' });
             });
-            const rest = item.amount - shown.reduce((s, t) => s + t.amount, 0);
-            const restCount = Math.max(bd.transactions.length - shown.length, 0);
             if (rest > 0.005) {
-                const label = restCount > 0 ? `Other (${restCount} purchases)` : 'Other';
+                const label = restCount > 0 ? `Other (${restCount} transactions)` : 'Other';
                 const moreName = `CardTx: ${label} (${item.id.slice(-4)}-more)`;
                 nodes.push({ name: moreName, itemStyle: { color: '#d97706', borderColor: '#d97706' }, depth: 3 });
                 links.push({ source: catName, target: moreName, value: rest, lineStyle: { color: '#d97706', opacity: 0.25 } });

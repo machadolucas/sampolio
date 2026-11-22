@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setDemoMask } from "@/lib/demo-mode";
+import type { BankConnection } from "@/types";
 import { BankConnectionsPanel } from "./bank-connections-panel";
 
 const device = vi.hoisted(() => ({
@@ -72,6 +73,7 @@ vi.mock("@/lib/actions/bank", () => ({
   reconnectBankConnection: vi.fn(),
   disconnectBankConnection: vi.fn(),
   updateBankAccountLink: vi.fn(),
+  setCardStatementCloseOverride: vi.fn(),
 }));
 afterEach(() => {
   device.on = false;
@@ -101,6 +103,67 @@ describe("populated bank configuration material and privacy", () => {
     expect(card.textContent).not.toContain("✱✱✱");
     expect(card.textContent).toMatch(/2\s?400,00/);
   });
+});
+
+it("saves and clears a statement date on a stored card while bank sync is unavailable", async () => {
+  const actions = await import("@/lib/actions/bank");
+  const status = vi.mocked(actions.getBankFeatureStatus);
+  const connections = vi.mocked(actions.getBankConnections);
+  const save = vi.mocked(actions.setCardStatementCloseOverride);
+  const previousStatus = status.getMockImplementation()!;
+  const previousConnections = connections.getMockImplementation()!;
+  const connection: BankConnection = {
+    id: "synthetic-bank",
+    userId: "user-alex",
+    aspspName: "Synthetic bank",
+    aspspCountry: "FI",
+    status: "active",
+    psuType: "personal",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    linkedAccounts: [{
+      id: "synthetic-card",
+      connectionId: "synthetic-bank",
+      accountUid: "synthetic",
+      name: "Synthetic card",
+      currency: "EUR",
+      accountRole: "credit-card",
+    }],
+  };
+  status.mockResolvedValue({ success: true, data: { configured: false } });
+  connections.mockImplementation(async () => ({ success: true, data: [connection] }));
+  save.mockImplementation(async (_connectionId, _linkId, { month, closeDate }) => {
+    connection.linkedAccounts[0].statementCloseOverrides = closeDate ? { [month]: closeDate } : undefined;
+    return { success: true, data: connection };
+  });
+
+  try {
+    render(<BankConnectionsPanel />);
+    await screen.findByText("Synthetic card");
+    expect(screen.queryByRole("button", { name: "Connect a bank" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh now" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Renew consent" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Disconnect Synthetic bank" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Statement closing dates"));
+    fireEvent.change(screen.getByLabelText("Statement month"), { target: { value: "2026-02" } });
+    const date = screen.getByLabelText("Closing date");
+    expect(date).toHaveAttribute("max", "2026-02-28");
+    fireEvent.change(date, { target: { value: "2026-02-24" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save closing date" }));
+    expect(await screen.findByRole("button", { name: /edit closing date for february 2026/i })).toHaveTextContent("24.2.2026");
+    expect(save).toHaveBeenCalledWith("synthetic-bank", "synthetic-card", { month: "2026-02", closeDate: "2026-02-24" });
+    expect(toast.success).toHaveBeenCalledWith("Done", "Statement closing date saved");
+
+    fireEvent.click(screen.getByRole("button", { name: "Use usual closing day" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Use usual closing day" })).not.toBeInTheDocument());
+    expect(save).toHaveBeenLastCalledWith("synthetic-bank", "synthetic-card", { month: "2026-02", closeDate: null });
+    expect(date).toHaveValue("");
+  } finally {
+    status.mockImplementation(previousStatus);
+    connections.mockImplementation(previousConnections);
+    save.mockReset();
+  }
 });
 
 

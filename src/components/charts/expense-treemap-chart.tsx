@@ -22,6 +22,7 @@ import {
     type ChartTourStep,
 } from '@/components/ui/chart-explain';
 import type { ProjectionLineItem, Currency } from '@/types';
+import { cardChartBreakdown } from '@/lib/bank/card-chart-breakdown';
 import { escapeHtml } from '@/lib/html-escape';
 
 echarts.use([TreemapChart, TooltipComponent, CanvasRenderer]);
@@ -65,7 +66,7 @@ export function ExpenseTreemapChart({ expenses, currency, height = '350px', onCl
             .map(exp => {
                 const bd = cardBreakdowns!.get(exp.itemId)!;
                 handledCardIds.add(exp.itemId);
-                const shown = bd.transactions.slice(0, CARD_TX_TOP);
+                const { shown, rest, restCount } = cardChartBreakdown(bd.transactions, exp.amount, CARD_TX_TOP);
                 const children = shown.map((t, i) => ({
                     name: t.name,
                     value: t.amount,
@@ -73,8 +74,6 @@ export function ExpenseTreemapChart({ expenses, currency, height = '350px', onCl
                     source: exp.source,
                     itemStyle: { color: CARD_TX_SHADES[i % CARD_TX_SHADES.length] },
                 }));
-                const rest = exp.amount - shown.reduce((s, t) => s + t.amount, 0);
-                const restCount = Math.max(bd.transactions.length - shown.length, 0);
                 if (rest > 0.005) {
                     children.push({
                         name: restCount > 0 ? `Other (${restCount})` : 'Other',

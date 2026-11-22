@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, startTransition } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo, startTransition } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { Card } from '@/components/ui/card';
@@ -8,9 +8,9 @@ import { Button } from '@/components/ui/button';
 import { Tag } from '@/components/ui/tag';
 import { Dialog } from '@/components/ui/dialog';
 import { useAppContext } from '@/components/layout/app-layout';
-import { formatCurrency, formatYearMonth } from '@/lib/constants';
+import { formatCurrency, formatDate, formatYearMonth } from '@/lib/constants';
 import { helpText } from '@/lib/plain-language';
-import type { CardFlowBreakdown } from '@/components/charts/monthly-flow-chart';
+import type { CardStatementBreakdown } from '@/lib/actions/bank';
 // The ECharts-based charts are large; code-split them into their own chunk so
 // they don't bloat the cashflow page's initial JS (ssr:false — charts are
 // client-only anyway). A short-delayed placeholder holds their layout height.
@@ -71,7 +71,8 @@ export default function CashflowPage() {
     const [reconciledMonths, setReconciledMonths] = useState<Set<string>>(new Set());
     // Per-card statement breakdown for the selected month (drills the Sankey's
     // card bill into individual purchases), keyed by the bank link id.
-    const [cardBreakdowns, setCardBreakdowns] = useState<Map<string, CardFlowBreakdown>>(new Map());
+    const [statementData, setStatementData] = useState<{ account: string; month: string; rows: CardStatementBreakdown[] }>();
+    const statementRequest = useRef(0);
 
     // Occurrence override dialog state
     const [overrideDialogVisible, setOverrideDialogVisible] = useState(false);
@@ -155,24 +156,26 @@ export default function CashflowPage() {
     const { selectedMonth, setSelectedMonth, months, selectedProjection, nowMonth } =
         useMonthSelection(displayMonths, projection);
 
-    // Card statement breakdown for the selected month (for the Sankey drill-down)
-    const fetchCardBreakdowns = useCallback(() => {
-        if (!selectedAccountId) return Promise.resolve();
-        return getCardStatementBreakdownForAccount(selectedAccountId, selectedMonth)
-            .then((res) => {
-                setCardBreakdowns(
-                    res.success && res.data
-                        ? new Map(res.data.map((b) => [b.linkId, { cardName: b.cardName, transactions: b.transactions }]))
-                        : new Map()
-                );
-            })
-            .catch((err) => console.error('Failed to fetch card statement breakdown:', err));
+    const cardBreakdowns = useMemo(() => {
+        const rows = statementData?.account === selectedAccountId && statementData.month === selectedMonth
+            ? statementData.rows : [];
+        return new Map(rows.map((row) => [row.linkId, row]));
+    }, [selectedAccountId, selectedMonth, statementData]);
+
+    const fetchCardBreakdowns = useCallback(async () => {
+        const request = ++statementRequest.current;
+        if (!selectedAccountId) return;
+        try {
+            const result = await getCardStatementBreakdownForAccount(selectedAccountId, selectedMonth);
+            if (request === statementRequest.current) {
+                setStatementData({ account: selectedAccountId, month: selectedMonth, rows: result.data ?? [] });
+            }
+        } catch (err) {
+            console.error('Failed to fetch card statement breakdown:', err);
+        }
     }, [selectedAccountId, selectedMonth]);
 
-    useEffect(() => {
-        void fetchCardBreakdowns();
-    }, [fetchCardBreakdowns]);
-
+    useEffect(() => { void fetchCardBreakdowns(); }, [fetchCardBreakdowns]);
     useDataRefresh(fetchCardBreakdowns);
 
     // Current balance for the account selector affordance ("Everyday · €1 234"):
@@ -753,6 +756,26 @@ export default function CashflowPage() {
                                     onEditItem={handleEditItem}
                                     isSimple={isSimple}
                                 />
+                                {[...cardBreakdowns.values()].map((bill) => (
+                                    <details key={bill.linkId} className="mt-2 border-t border-border text-sm">
+                                        <summary className="min-h-11 cursor-pointer content-center py-2 font-medium break-words">
+                                            {bill.cardName} · {bill.transactions.length} transactions
+                                        </summary>
+                                        <ul className="divide-y divide-border">
+                                            {bill.transactions.map((row, index) => (
+                                                <li key={index} className="flex items-baseline justify-between gap-2 py-1">
+                                                    <span className="min-w-0 break-words">
+                                                        {row.name}
+                                                        <span className="block text-xs text-muted-foreground">
+                                                            {formatDate(row.date)}{row.amount < 0 && ' · Refund'}
+                                                        </span>
+                                                    </span>
+                                                    <span className="shrink-0 tabular-nums">{formatCurrency(row.amount, currency as Currency)}</span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </details>
+                                ))}
                             </div>
                         </Card>
 

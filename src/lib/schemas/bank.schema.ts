@@ -7,6 +7,7 @@
  */
 
 import { z } from 'zod';
+import { yearMonthSchema } from './id.schema';
 
 // ---------- Action inputs ----------
 export const startBankConnectionSchema = z.object({
@@ -32,6 +33,16 @@ export const updateBankAccountLinkSchema = z.object({
   expectedMonthlySpend: z.number().nonnegative().nullable().optional(),
 });
 export type UpdateBankAccountLinkInput = z.infer<typeof updateBankAccountLinkSchema>;
+
+export const cardStatementCloseOverrideSchema = z.object({
+  month: yearMonthSchema,
+  closeDate: z.iso.date({ error: 'Enter a valid closing date' }).nullable(),
+}).refine(({ month, closeDate }) => closeDate === null || closeDate.slice(0, 7) === month, {
+  path: ['closeDate'],
+  message: 'Choose a closing date within the statement month',
+});
+
+export type CardStatementCloseOverrideInput = z.infer<typeof cardStatementCloseOverrideSchema>;
 
 // ---------- Defensive API response parsers (only the critical bits) ----------
 export const authResponseSchema = z.object({

@@ -3,6 +3,7 @@ import {
   computeCardBilling,
   getOpenCycleMonths,
   isCardPayment,
+  statementCloseOnOrBefore,
   suggestStatementDay,
   transactionsForCycle,
   toCardTxn,
@@ -52,6 +53,56 @@ describe('computeCardBilling', () => {
         expect(-rows.reduce((sum, t) => sum + t.amount, 0)).toBe(bill.amount);
       }
     }
+  });
+
+  it('uses the effective close on both sides of each cycle boundary', () => {
+    const statementCloseOverrides = { '2026-06': '2026-06-11', '2026-07': '2026-07-16' };
+    const transactions = [
+      { bookingDate: '2026-06-11', amount: -10 },
+      { bookingDate: '2026-06-12', amount: -20 },
+      { bookingDate: '2026-07-16', amount: -30 },
+      { bookingDate: '2026-07-17', amount: -40 },
+    ];
+    const result = computeCardBilling({
+      statementDay: 13, paymentDueDay: 1, statementCloseOverrides, transactions,
+      now: new Date('2026-07-17T12:00:00'),
+    });
+    expect(result.bills).toMatchObject([
+      { billYearMonth: '2026-07', amount: 10, statementCloseDate: '2026-06-11' },
+      { billYearMonth: '2026-08', amount: 50, statementCloseDate: '2026-07-16' },
+      { billYearMonth: '2026-09', amount: 40, statementCloseDate: '2026-08-13' },
+    ]);
+    expect(transactionsForCycle(transactions, '2026-07-16', 13, statementCloseOverrides)).toEqual(transactions.slice(1, 3));
+    expect(statementCloseOnOrBefore('2026-07-15', 13, statementCloseOverrides)).toBe('2026-06-11');
+    expect(statementCloseOnOrBefore('2026-07-16T12:00:00Z', 13, statementCloseOverrides)).toBe('2026-07-16');
+    expect(result.bestShopDay).toBe(17);
+  });
+
+  it('uses the extended open cycle for forecast proration and keeps its scheduled payment month', () => {
+    const statementCloseOverrides = { '2026-06': '2026-06-26' };
+    const beforeClose = new Date('2026-06-22T12:00:00');
+    const result = computeCardBilling({
+      statementDay: 20, paymentDueDay: 25, statementCloseOverrides,
+      transactions: [{ bookingDate: '2026-06-22', amount: -30 }], openCycleForecast: 104, now: beforeClose,
+    });
+    expect(getOpenCycleMonths(20, 25, beforeClose, statementCloseOverrides)).toEqual({
+      dueYearMonth: '2026-06', spendYearMonth: '2026-06',
+    });
+    expect(result.nextStatementCloseDate).toBe('2026-06-26');
+    expect(result.bills).toMatchObject([{
+      billYearMonth: '2026-06', amount: 37, statementCloseDate: '2026-06-26',
+      dueDate: '2026-06-25', basis: 'open-cycle', actualToDate: 30,
+    }]);
+  });
+
+  it('does not pull the scheduled payment into the close month when an override moves the close earlier', () => {
+    const result = computeCardBilling({
+      statementDay: 20, paymentDueDay: 10, statementCloseOverrides: { '2026-06': '2026-06-08' },
+      transactions: [{ bookingDate: '2026-06-08', amount: -30 }], now,
+    });
+    expect(result.bills[0]).toMatchObject({
+      billYearMonth: '2026-07', dueDate: '2026-07-10', statementCloseDate: '2026-06-08', amount: 30,
+    });
   });
 
   it('returns only the outstanding when no cycle is configured', () => {

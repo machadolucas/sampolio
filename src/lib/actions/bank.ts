@@ -16,6 +16,7 @@ import type {
 } from '@/types';
 import {
   getBankConnectionById as dbGetConnection,
+  setCardStatementCloseOverride as dbSetCardStatementCloseOverride,
   updateBankConnection as dbUpdateConnection,
 } from '@/lib/db/bank-connections';
 import { getAccountById as dbGetAccount, updateAccount as dbUpdateAccount } from '@/lib/db/accounts';
@@ -37,7 +38,7 @@ import { runSync } from '@/lib/bank/sync';
 import { redactBankError } from '@/lib/bank/client';
 import { psuContextFrom } from '@/lib/bank/psu-context';
 import { getAspspDetailsCached } from '@/lib/bank/aspsp-info';
-import { computeCardBilling, transactionsForCycle, toCardTxn, isCardPayment } from '@/lib/bank/card-billing';
+import { computeCardBilling, statementCloseOnOrBefore, transactionsForCycle, toCardTxn, isCardPayment, isCardCycleSpend } from '@/lib/bank/card-billing';
 import { isBankFeatureConfigured, MIN_MANUAL_REFRESH_INTERVAL_MS } from '@/lib/bank/constants';
 import {
   getConsentExpiryInfo,
@@ -48,9 +49,12 @@ import {
   txDisplayDate,
 } from '@/lib/bank-utils';
 import {
+  cardStatementCloseOverrideSchema,
   startBankConnectionSchema,
   updateBankAccountLinkSchema,
+  type CardStatementCloseOverrideInput,
 } from '@/lib/schemas/bank.schema';
+import { idSchema } from '@/lib/schemas/id.schema';
 
 /** Whether the Enable Banking feature has its secrets configured (else hidden). */
 export async function getBankFeatureStatus(): Promise<ApiResponse<{ configured: boolean }>> {
@@ -267,6 +271,33 @@ export async function updateBankAccountLink(
   }
 }
 
+export async function setCardStatementCloseOverride(
+  connectionId: string,
+  linkId: string,
+  data: CardStatementCloseOverrideInput,
+): Promise<ApiResponse<BankConnection>> {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+
+    const parsed = cardStatementCloseOverrideSchema.parse(data);
+    const updated = await dbSetCardStatementCloseOverride(
+      session.user.id, idSchema.parse(connectionId), idSchema.parse(linkId), parsed.month, parsed.closeDate,
+    );
+    if (!updated) return { success: false, error: 'Credit card link not found' };
+
+    updateTag(`user:${session.user.id}:bank-connections`);
+    updateTag(`user:${session.user.id}:bank-connection:${connectionId}`);
+    return { success: true, data: updated };
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
+    }
+    console.error('Update card statement closing date error:', redactBankError(error));
+    return { success: false, error: 'Could not update the statement closing date' };
+  }
+}
+
 export interface ConnectionAttention {
   connectionId: string;
   aspspName: string;
@@ -337,6 +368,7 @@ export async function getCardLiabilities(): Promise<ApiResponse<CardLiability[]>
         const eff = effectiveCardNumbers(link);
         const result = computeCardBilling({
           statementDay: link.statementDay,
+          statementCloseOverrides: link.statementCloseOverrides,
           paymentDueDay: link.paymentDueDay,
           outstanding: eff.outstanding,
           lastStatementBalance: link.lastStatementBalance,
@@ -532,29 +564,6 @@ export interface CardStatementBreakdown {
   transactions: { name: string; amount: number; date: string }[];
 }
 
-/** 'YYYY-MM-DD' for a local Date (matches card-billing's own `ymd`). */
-function localYmd(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-/**
- * The statement close date on-or-before `asOfYmd`, given a day-of-month
- * `statementDay` — the same day-clamping recentCloses() uses in card-billing.
- * Used to reconstruct which cycle a past card-bill payment settled.
- */
-function statementCloseOnOrBefore(asOfYmd: string, statementDay: number): string {
-  const asOf = new Date(`${asOfYmd.slice(0, 10)}T12:00:00`);
-  const clampDay = (year: number, month1to12: number, day: number): number => {
-    const daysInMonth = new Date(year, month1to12, 0).getDate();
-    return Math.min(Math.max(day, 1), daysInMonth);
-  };
-  const y = asOf.getFullYear();
-  const m = asOf.getMonth() + 1; // 1-12
-  const thisMonthClose = new Date(y, m - 1, clampDay(y, m, statementDay));
-  const close = asOf >= thisMonthClose ? thisMonthClose : new Date(y, m - 2, clampDay(y, m - 1, statementDay));
-  return localYmd(close);
-}
-
 /**
  * For each credit card billing `accountId` with a statement due in `yearMonth`,
  * return the individual purchases that make up that bill — so the cashflow Sankey
@@ -571,6 +580,8 @@ export async function getCardStatementBreakdownForAccount(
     const userId = session.user.id;
     const connections = await cachedGetBankConnections(userId);
     const out: CardStatementBreakdown[] = [];
+    const now = new Date();
+    const today = format(now, 'yyyy-MM-dd');
     // The paying account's cash ledger, loaded lazily once — only the
     // retrospective fallback below needs it.
     let cashTxsPromise: Promise<BankTransaction[]> | null = null;
@@ -582,19 +593,21 @@ export async function getCardStatementBreakdownForAccount(
         const txs = await cachedGetBankTransactions(userId, link.id);
         const cardName = link.customName || link.name || `${conn.aspspName} card`;
         const cycleTransactions = (closeYmd: string, includePending = false) =>
-          transactionsForCycle(txs, closeYmd, link.statementDay)
-            .filter((t) => t.amount < 0 && (t.status === 'booked' || (includePending && t.status === 'pending')))
+          transactionsForCycle(txs, closeYmd, link.statementDay, link.statementCloseOverrides)
+            .filter((t) => isCardCycleSpend(t, includePending) && (!includePending || t.bookingDate.slice(0, 10) <= today))
             .map((t) => ({
               name: t.counterpartyName || t.remittanceInfo?.split('\n')[0] || 'Transaction',
-              amount: Math.abs(t.amount),
+              amount: -t.amount, // purchases increase the bill, merchant refunds reduce it
               date: t.bookingDate,
             }))
             .sort((a, b) => b.amount - a.amount);
 
         const result = computeCardBilling({
           statementDay: link.statementDay,
+          statementCloseOverrides: link.statementCloseOverrides,
           paymentDueDay: link.paymentDueDay,
           outstanding: link.outstanding,
+          now,
           lastStatementBalance: link.lastStatementBalance,
           transactions: txs.map(toCardTxn),
         });
@@ -653,7 +666,7 @@ export async function getCardStatementBreakdownForAccount(
               // close on-or-before that payment (or the payment date, no config).
               const latest = matchedDebits.reduce((a, b) => (a.bookingDate >= b.bookingDate ? a : b));
               const closeYmd = link.statementDay
-                ? statementCloseOnOrBefore(latest.bookingDate, link.statementDay)
+                ? statementCloseOnOrBefore(latest.bookingDate, link.statementDay, link.statementCloseOverrides)
                 : latest.bookingDate.slice(0, 10);
               const cycleTxns = cycleTransactions(closeYmd);
               // Only emit a breakdown when the card ledger actually has purchase

@@ -278,7 +278,7 @@ decode each ledger at most once.
   - **Real bills** from `computeCardBilling` (`src/lib/bank/card-billing.ts`, pure): the
     firm bill for the most recent closed statement (balance =
     `lastStatementBalance` if known, else net cycle spend), due on the next
-    `paymentDueDay` after close (`basis: 'statement'`); plus the **previous** closed
+    `paymentDueDay` after the nominal close (`basis: 'statement'`); plus the **previous** closed
     statement's bill (from its `cycleSpend` only — `lastStatementBalance` never applies to
     it) while its due month is still current-or-future, so the current month's already-due
     bill doesn't disappear mid-month when `now` crosses the statement day.

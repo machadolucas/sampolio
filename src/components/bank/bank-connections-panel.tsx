@@ -41,6 +41,7 @@ import {
   reconnectBankConnection,
   disconnectBankConnection,
   updateBankAccountLink,
+  setCardStatementCloseOverride,
 } from "@/lib/actions/bank";
 import { getAccounts } from "@/lib/actions/accounts";
 import { notifyDataChanged, useDataRefresh } from "@/lib/hooks/use-data-refresh";
@@ -54,6 +55,8 @@ import { bankConnectionFeedback } from "@/lib/bank/connection-feedback";
 import { isReferenceReviewRequired, REFERENCE_REVIEW_MESSAGE } from "@/lib/bank-sync-display";
 import { STATEMENT_GRACE_DAYS } from "@/lib/bank/constants";
 import { formatCurrency, formatDate, formatDateTime } from "@/lib/constants";
+import type { CardStatementCloseOverrideInput } from "@/lib/schemas/bank.schema";
+import { CardStatementCloseSettings } from "./card-statement-close-settings";
 import type {
   BankConnection,
   BankAccountLink,
@@ -121,21 +124,17 @@ export function BankConnectionsPanel() {
     const generation = ++loadGeneration.current;
     if (!hasLoadedOnce.current) setLoading(true);
     try {
-      const status = await getBankFeatureStatus();
+      const [status, connRes, acctRes] = await Promise.allSettled([
+        getBankFeatureStatus(),
+        getBankConnections(),
+        getAccounts(),
+      ]);
       if (generation !== loadGeneration.current) return;
-      if (!status.success || !status.data) return;
-      const isConfigured = status.success && !!status.data?.configured;
-      setConfigured(isConfigured);
-      if (isConfigured) {
-        const [connRes, acctRes] = await Promise.all([
-          getBankConnections(),
-          getAccounts(),
-        ]);
-        if (generation !== loadGeneration.current) return;
-        if (connRes.success && connRes.data) setConnections(connRes.data);
-        if (acctRes.success && acctRes.data)
-          setAccounts(acctRes.data.filter((a) => !a.isArchived));
-      }
+      setConfigured(status.status === "fulfilled" && status.value.success && !!status.value.data?.configured);
+      if (connRes.status === "fulfilled" && connRes.value.success && connRes.value.data)
+        setConnections(connRes.value.data);
+      if (acctRes.status === "fulfilled" && acctRes.value.success && acctRes.value.data)
+        setAccounts(acctRes.value.data.filter((a) => !a.isArchived));
     } finally {
       if (generation === loadGeneration.current) {
         hasLoadedOnce.current = true;
@@ -287,6 +286,29 @@ export function BankConnectionsPanel() {
     return false;
   };
 
+  const saveClosingDate = async (
+    connectionId: string,
+    linkId: string,
+    data: CardStatementCloseOverrideInput,
+  ): Promise<boolean> => {
+    const failure = "Could not update the statement closing date";
+    try {
+      const res = await setCardStatementCloseOverride(connectionId, linkId, data);
+      if (res.success && res.data) {
+        const updated = res.data;
+        loadGeneration.current++;
+        setConnections((prev) => prev.map((conn) => conn.id === connectionId ? updated : conn));
+        toast(data.closeDate === null ? "Using the usual closing day" : "Statement closing date saved");
+        notifyDataChanged();
+        return true;
+      }
+      toast(res.error ?? failure, "error");
+    } catch {
+      toast(failure, "error");
+    }
+    return false;
+  };
+
   const heading = `text-lg font-semibold mb-1 text-foreground`;
   const subtle = `text-sm text-muted-foreground`;
 
@@ -311,7 +333,8 @@ export function BankConnectionsPanel() {
             your forecasts; the app only ever reads the local encrypted cache.
             IBANs are masked and never logged. Hover (or tap) the{" "}
             <MdHelpOutline className="inline align-text-bottom" /> icons for
-            help — every change here <b>saves automatically</b>.
+            help. Account settings save as you edit them. Use the save button
+            for individual statement closing dates.
           </p>
         </div>
         {configured && (
@@ -328,8 +351,10 @@ export function BankConnectionsPanel() {
       {!configured && (
         <Message
           severity="info"
-          className="w-full"
-          text="Bank sync is not configured on this server. Add the Enable Banking secrets (app id, redirect URL, private key) to enable it."
+          className="mb-3 w-full"
+          text={connections.length > 0
+            ? "Bank sync is unavailable. You can still edit settings for previously linked accounts."
+            : "Bank sync is not configured on this server. Add the Enable Banking secrets (app id, redirect URL, private key) to enable it."}
         />
       )}
 
@@ -380,7 +405,7 @@ export function BankConnectionsPanel() {
                     />
                   )}
                 </div>
-                <ControlGroup aria-label="Bank connection actions" className="shrink-0">
+                {configured && <ControlGroup aria-label="Bank connection actions" className="shrink-0">
                   <Button
                     label={expiry.expired ? "Reconnect" : "Renew consent"}
                     icon={<MdAutorenew />}
@@ -413,7 +438,7 @@ export function BankConnectionsPanel() {
                     aria-label={`Disconnect ${conn.aspspName}`}
                     onClick={() => handleDisconnect(conn)}
                   />
-                </ControlGroup>
+                </ControlGroup>}
               </div>
 
               {isReferenceReviewRequired(conn.lastError) && (
@@ -436,7 +461,7 @@ export function BankConnectionsPanel() {
 
               {conn.linkedAccounts.length === 0 && (
                 <p className={subtle}>
-                  No accounts returned yet — try Refresh now.
+                  {configured ? "No accounts returned yet — try Refresh now." : "No accounts linked yet."}
                 </p>
               )}
 
@@ -448,6 +473,7 @@ export function BankConnectionsPanel() {
                     accounts={accounts}
                     isDark={isDark}
                     onPatch={(data) => patchLink(conn.id, link.id, data)}
+                    onSaveClosingDate={(data) => saveClosingDate(conn.id, link.id, data)}
                   />
                 ))}
               </div>
@@ -458,7 +484,7 @@ export function BankConnectionsPanel() {
 
       <Dialog
         header="Connect a bank"
-        visible={dialogOpen}
+        visible={configured && dialogOpen}
         onHide={() => setDialogOpen(false)}
         style={{ width: "28rem" }}
       >
@@ -596,6 +622,7 @@ function AccountLinkRow({
   accounts,
   isDark,
   onPatch,
+  onSaveClosingDate,
 }: {
   link: BankAccountLink;
   accounts: FinancialAccount[];
@@ -603,6 +630,7 @@ function AccountLinkRow({
   onPatch: (
     data: Parameters<typeof updateBankAccountLink>[2],
   ) => Promise<boolean>;
+  onSaveClosingDate: (data: CardStatementCloseOverrideInput) => Promise<boolean>;
 }) {
   const subtle = `text-xs text-muted-foreground`;
   const fieldId = useId();
@@ -873,6 +901,9 @@ function AccountLinkRow({
               your bank doesn&apos;t report a credit limit, set one above so
               Sampolio can show available credit.
             </p>
+            <div className="min-w-0 sm:col-span-2">
+              <CardStatementCloseSettings overrides={link.statementCloseOverrides} onSave={onSaveClosingDate} />
+            </div>
           </>
         )}
 

@@ -81,7 +81,8 @@ export async function updateBankConnection(
   updates: Partial<Omit<BankConnection, 'id' | 'userId' | 'createdAt'>>
 ): Promise<BankConnection | null> {
   return inTx(() => {
-    const existing = getDoc<BankConnection>(bankConnection, connectionKey(userId, connectionId));
+    const key = connectionKey(userId, connectionId);
+    const existing = getDoc<BankConnection>(bankConnection, key);
     if (!existing) return null;
     const updated: BankConnection = {
       ...existing,
@@ -91,8 +92,46 @@ export async function updateBankConnection(
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
     };
-    putDoc(bankConnection, connectionKey(userId, connectionId), updated);
+
+    // Sync, fan-out and re-consent can supply a link snapshot read before a
+    // settings edit. Keep the date overrides from the current stored link.
+    if (updates.linkedAccounts) {
+      const overridesById = new Map(existing.linkedAccounts.map((link) => [
+        link.id, link.statementCloseOverrides,
+      ]));
+      updated.linkedAccounts = updates.linkedAccounts.map((link) => ({
+        ...link,
+        statementCloseOverrides: overridesById.get(link.id),
+      }));
+    }
+    putDoc(bankConnection, key, updated);
     return updated;
+  });
+}
+
+/** Set or clear one statement month against the latest stored credit-card link. */
+export async function setCardStatementCloseOverride(
+  userId: string,
+  connectionId: string,
+  linkId: string,
+  month: string,
+  closeDate: string | null,
+): Promise<BankConnection | null> {
+  const key = connectionKey(userId, connectionId);
+  assertSafeId(linkId, 'linkId');
+  return inTx(() => {
+    const connection = getDoc<BankConnection>(bankConnection, key);
+    const link = connection?.linkedAccounts.find((candidate) => candidate.id === linkId);
+    if (!connection || link?.accountRole !== 'credit-card') return null;
+
+    const overrides = { ...link.statementCloseOverrides };
+    if (closeDate === null) delete overrides[month];
+    else overrides[month] = closeDate;
+
+    link.statementCloseOverrides = Object.keys(overrides).length ? overrides : undefined;
+    connection.updatedAt = new Date().toISOString();
+    putDoc(bankConnection, key, connection);
+    return connection;
   });
 }
 

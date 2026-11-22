@@ -454,23 +454,28 @@ export async function computeCardBillTransfersForAccount(
         const txs = await bankData.ledger(link.id);
         const cardName = link.customName || link.name || `${aspspName} card`;
         const buffer = link.expectedMonthlySpend ?? 0;
+        const now = new Date();
 
         // Expected total for the open cycle: tagged items for the cycle's
         // spend month + the buffer. The engine adds only its pro-rata share
         // for the not-yet-elapsed part of the cycle on top of actuals.
         let openCycleForecast = 0;
         if (link.statementDay && link.paymentDueDay) {
-          const { spendYearMonth } = getOpenCycleMonths(link.statementDay, link.paymentDueDay);
+          const { spendYearMonth } = getOpenCycleMonths(
+            link.statementDay, link.paymentDueDay, now, link.statementCloseOverrides
+          );
           openCycleForecast = taggedSpendForMonth(recurring, planned, spendYearMonth, link.id) + buffer;
         }
 
         const result = computeCardBilling({
           statementDay: link.statementDay,
+          statementCloseOverrides: link.statementCloseOverrides,
           paymentDueDay: link.paymentDueDay,
           outstanding: link.outstanding,
           lastStatementBalance: link.lastStatementBalance,
           transactions: txs.map(toCardTxn),
           openCycleForecast,
+          now,
         });
 
         // Real bills from the bank statement + the blended open cycle.

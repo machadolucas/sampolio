@@ -68,6 +68,7 @@ import {
 import { fetchAllAccountTransactionPages } from './transaction-pagination';
 import { hasTransactionReferenceDrift } from './reference-drift';
 import { isReferenceReviewRequired } from '@/lib/bank-sync-display';
+import { statementCloseOnOrBefore } from './card-billing';
 
 // ---------- per-connection in-process lock ----------
 const inFlight = new Map<string, Promise<BankSyncRun>>();
@@ -101,20 +102,15 @@ function subDaysYmd(ymd: string, days: number): string {
  * repairs a missed month-end booking without turning each scheduled sync into
  * an unbounded historical backfill, and is never applied to cash accounts.
  */
-export function creditCardRefreshFloor(today: string, statementDay?: number): string | undefined {
+export function creditCardRefreshFloor(
+  today: string,
+  statementDay?: number,
+  overrides?: BankAccountLink['statementCloseOverrides'],
+): string | undefined {
   if (!statementDay || statementDay < 1 || statementDay > 31) return undefined;
-  const asOf = new Date(`${today.slice(0, 10)}T00:00:00.000Z`);
-  if (Number.isNaN(asOf.getTime())) return undefined;
-  const daysInMonth = (year: number, month: number) => new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-  const close = (year: number, month: number) =>
-    new Date(Date.UTC(year, month, Math.min(statementDay, daysInMonth(year, month))));
-  const thisClose = close(asOf.getUTCFullYear(), asOf.getUTCMonth());
-  const latestClose = asOf >= thisClose
-    ? thisClose
-    : close(asOf.getUTCFullYear(), asOf.getUTCMonth() - 1);
-  // The latest closed cycle starts immediately after the previous close.
-  const previousClose = close(latestClose.getUTCFullYear(), latestClose.getUTCMonth() - 1);
-  const cycleFloor = previousClose.toISOString().slice(0, 10);
+  const latestClose = statementCloseOnOrBefore(today, statementDay, overrides);
+  if (!latestClose) return undefined;
+  const cycleFloor = statementCloseOnOrBefore(subDaysYmd(latestClose, 1), statementDay, overrides);
   const boundedFloor = subDaysYmd(today, 90);
   return cycleFloor < boundedFloor ? boundedFloor : cycleFloor;
 }
@@ -546,7 +542,7 @@ async function doRunSync(
       // must still be visible when the latest closed invoice is calculated.
       // Keep cash/savings windows unchanged and cap the extension at 90 days.
       if (link.accountRole === 'credit-card') {
-        const cardFloor = creditCardRefreshFloor(today, link.statementDay);
+        const cardFloor = creditCardRefreshFloor(today, link.statementDay, link.statementCloseOverrides);
         if (cardFloor && cardFloor < fromDate) fromDate = cardFloor;
       }
       result.fromDate = fromDate;

@@ -24,6 +24,7 @@
  * `isCardPayment`.
  */
 
+import { addDays } from 'date-fns';
 import type { BankTransactionStatus, YearMonth } from '@/types';
 
 export interface CardTxn {
@@ -66,6 +67,11 @@ export function isCardPayment(t: CardTxn): boolean {
   if (CARD_PAYMENT_CODE_RE.test(t.bankTransactionCode ?? '')) return true;
   if (!t.merchantCategoryCode && CARD_PAYMENT_CODE_RE.test(t.counterpartyName ?? '')) return true;
   return !t.counterpartyName && !t.merchantCategoryCode;
+}
+
+/** Whether a row contributes to statement spend or open-cycle actuals. */
+export function isCardCycleSpend(t: CardTxn, includePending = false): boolean {
+  return !isCardPayment(t) && t.status !== 'other' && (includePending || t.status !== 'pending');
 }
 
 /** Project any stored bank transaction onto the billing engine's CardTxn shape. */
@@ -116,6 +122,7 @@ export interface CardBillingResult {
 
 export interface CardBillingInput {
   statementDay?: number;
+  statementCloseOverrides?: Record<YearMonth, string>;
   paymentDueDay?: number;
   outstanding?: number; // current balance from sync (preferred source)
   lastStatementBalance?: number; // explicit statement balance, if known
@@ -161,22 +168,50 @@ function yearMonthOf(d: Date): YearMonth {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-/** The statement close on-or-before `asOf`, and the prior close (cycle start). */
-function recentCloses(asOf: Date, statementDay: number): { close: Date; prevClose: Date; nextClose: Date } {
-  const y = asOf.getFullYear();
-  const m = asOf.getMonth() + 1;
-  const thisMonthClose = dateAt(y, m, statementDay);
-  const close = asOf >= thisMonthClose ? thisMonthClose : dateAt(y, m - 1, statementDay);
-  const prevClose = dateAt(close.getFullYear(), close.getMonth(), statementDay); // month before `close`
-  const nextClose = dateAt(close.getFullYear(), close.getMonth() + 2, statementDay); // month after `close`
-  return { close, prevClose, nextClose };
+function statementCloseAt(
+  year: number,
+  month1to12: number,
+  statementDay: number,
+  overrides?: CardBillingInput['statementCloseOverrides'],
+): Date {
+  const nominalClose = dateAt(year, month1to12, statementDay);
+  const month = yearMonthOf(nominalClose);
+  const override = overrides?.[month];
+  if (typeof override === 'string' && override.slice(0, 7) === month) {
+    const actualClose = new Date(`${override}T00:00:00`);
+    if (ymd(actualClose) === override) return actualClose;
+  }
+  return nominalClose;
 }
 
-/** First date strictly after `after` whose day-of-month is `day`. */
-function nextDueAfter(after: Date, day: number): Date {
-  let candidate = dateAt(after.getFullYear(), after.getMonth() + 1, day);
-  if (candidate <= after) candidate = dateAt(after.getFullYear(), after.getMonth() + 2, day);
-  return candidate;
+function recentCloses(asOf: Date, statementDay: number, overrides?: CardBillingInput['statementCloseOverrides']) {
+  const y = asOf.getFullYear();
+  const m = asOf.getMonth() + 1;
+  const thisMonthClose = statementCloseAt(y, m, statementDay, overrides);
+  const close = asOf >= thisMonthClose ? thisMonthClose : statementCloseAt(y, m - 1, statementDay, overrides);
+  const prevClose = statementCloseAt(close.getFullYear(), close.getMonth(), statementDay, overrides);
+  const nextClose = statementCloseAt(close.getFullYear(), close.getMonth() + 2, statementDay, overrides);
+  return { close, prevClose, nextClose, thisMonthClose };
+}
+
+/** Statement close on or before a booking date, or an empty string for an invalid date. */
+export function statementCloseOnOrBefore(
+  asOfYmd: string,
+  statementDay: number,
+  overrides?: CardBillingInput['statementCloseOverrides'],
+): string {
+  const day = asOfYmd.slice(0, 10);
+  const asOf = new Date(`${day}T00:00:00`);
+  return ymd(asOf) === day ? ymd(recentCloses(asOf, statementDay, overrides).close) : '';
+}
+
+/** A one-off close changes the transaction window. The configured payment schedule still applies. */
+function scheduledDueDate(close: Date, statementDay: number, paymentDueDay: number): Date {
+  const y = close.getFullYear();
+  const m = close.getMonth() + 1;
+  const nominalClose = dateAt(y, m, statementDay);
+  const sameMonthDue = dateAt(y, m, paymentDueDay);
+  return sameMonthDue > nominalClose ? sameMonthDue : dateAt(y, m + 1, paymentDueDay);
 }
 
 /**
@@ -190,8 +225,7 @@ function cycleSpend(transactions: CardTxn[], start: Date, end: Date, includePend
   const startDay = ymd(start);
   const endDay = ymd(end);
   for (const t of transactions) {
-    if (isCardPayment(t)) continue;
-    if (t.status === 'other' || (!includePending && t.status === 'pending')) continue;
+    if (!isCardCycleSpend(t, includePending)) continue;
     const day = t.bookingDate.slice(0, 10);
     if (day > startDay && day <= endDay) cents += Math.round(t.amount * 100);
   }
@@ -200,7 +234,7 @@ function cycleSpend(transactions: CardTxn[], start: Date, end: Date, includePend
 
 /**
  * The transactions that make up a statement that closed on `closeYmd`: those
- * booked in the cycle window (closeYmd − 1 month, closeYmd]. Used to drill a
+ * booked after the previous close through `closeYmd`, inclusive. Used to drill a
  * card bill down to its individual purchases. Generic over any row carrying a
  * `bookingDate`.
  */
@@ -208,11 +242,12 @@ export function transactionsForCycle<T extends { bookingDate: string }>(
   transactions: T[],
   closeYmd: string,
   statementDay?: number,
+  overrides?: CardBillingInput['statementCloseOverrides'],
 ): T[] {
   const close = new Date(`${closeYmd.slice(0, 10)}T00:00:00`);
   if (Number.isNaN(close.getTime())) return [];
   // Retain the configured day after February clamps a 29th–31st close.
-  const prev = dateAt(close.getFullYear(), close.getMonth(), statementDay ?? close.getDate());
+  const prev = statementCloseAt(close.getFullYear(), close.getMonth(), statementDay ?? close.getDate(), overrides);
   const startDay = ymd(prev);
   const endDay = ymd(close);
   return transactions.filter((t) => {
@@ -223,29 +258,24 @@ export function transactionsForCycle<T extends { bookingDate: string }>(
 
 /**
  * The due month of the current OPEN cycle's bill and the month whose tagged
- * items feed that cycle (mirrors the forecast-loop rule: a bill due in month D
- * covers spend from D−1 when the due day is on/before the statement day, else
- * from D itself). Lets callers compute `openCycleForecast` without duplicating
- * cycle math.
+ * items feed that cycle. Tagged spend comes from the month the cycle closes.
  */
 export function getOpenCycleMonths(
   statementDay: number,
   paymentDueDay: number,
-  now: Date = new Date()
+  now: Date = new Date(),
+  overrides?: CardBillingInput['statementCloseOverrides'],
 ): { dueYearMonth: YearMonth; spendYearMonth: YearMonth } {
-  const { nextClose } = recentCloses(now, statementDay);
-  const openDue = nextDueAfter(nextClose, paymentDueDay);
-  const dueYearMonth = yearMonthOf(openDue);
-  const spendDate =
-    paymentDueDay <= statementDay
-      ? new Date(openDue.getFullYear(), openDue.getMonth() - 1, 1)
-      : openDue;
-  return { dueYearMonth, spendYearMonth: yearMonthOf(spendDate) };
+  const { nextClose } = recentCloses(now, statementDay, overrides);
+  return {
+    dueYearMonth: yearMonthOf(scheduledDueDate(nextClose, statementDay, paymentDueDay)),
+    spendYearMonth: yearMonthOf(nextClose),
+  };
 }
 
 export function computeCardBilling(input: CardBillingInput): CardBillingResult {
   const now = input.now ?? new Date();
-  const { statementDay, paymentDueDay } = input;
+  const { statementDay, paymentDueDay, statementCloseOverrides } = input;
 
   // Without a cycle configured we can still report the outstanding, but no bills.
   if (!statementDay || !paymentDueDay) {
@@ -255,7 +285,7 @@ export function computeCardBilling(input: CardBillingInput): CardBillingResult {
     };
   }
 
-  const { close, prevClose, nextClose } = recentCloses(now, statementDay);
+  const { close, prevClose, nextClose, thisMonthClose } = recentCloses(now, statementDay, statementCloseOverrides);
 
   const bills: CardBill[] = [];
 
@@ -270,9 +300,9 @@ export function computeCardBilling(input: CardBillingInput): CardBillingResult {
   // even though the user may already have paid it (paid state is handled
   // downstream by current-month actualization, which needs the line to
   // exist). It ages out naturally once `prevDue`'s month is in the past.
-  const prevPrevClose = dateAt(prevClose.getFullYear(), prevClose.getMonth(), statementDay); // month before prevClose
+  const prevPrevClose = statementCloseAt(prevClose.getFullYear(), prevClose.getMonth(), statementDay, statementCloseOverrides);
   const prevBalance = cycleSpend(input.transactions, prevPrevClose, prevClose);
-  const prevDue = nextDueAfter(prevClose, paymentDueDay);
+  const prevDue = scheduledDueDate(prevClose, statementDay, paymentDueDay);
   if (prevBalance > 0.005 && yearMonthOf(prevDue) >= yearMonthOf(now)) {
     bills.push({
       billYearMonth: yearMonthOf(prevDue),
@@ -290,7 +320,7 @@ export function computeCardBilling(input: CardBillingInput): CardBillingResult {
     input.lastStatementBalance != null
       ? Math.max(0, input.lastStatementBalance)
       : cycleSpend(input.transactions, prevClose, close);
-  const closedDue = nextDueAfter(close, paymentDueDay);
+  const closedDue = scheduledDueDate(close, statementDay, paymentDueDay);
 
   if (closedBalance > 0.005) {
     bills.push({
@@ -317,7 +347,7 @@ export function computeCardBilling(input: CardBillingInput): CardBillingResult {
   const forecastGap = Math.max(0, (input.openCycleForecast ?? 0) - actualToDate);
   const openAmount = actualToDate + remainingFraction * forecastGap;
   if (openAmount > 0.005) {
-    const openDue = nextDueAfter(nextClose, paymentDueDay);
+    const openDue = scheduledDueDate(nextClose, statementDay, paymentDueDay);
     bills.push({
       billYearMonth: yearMonthOf(openDue),
       amount: openAmount,
@@ -331,14 +361,14 @@ export function computeCardBilling(input: CardBillingInput): CardBillingResult {
 
   const outstanding = Math.max(
     0,
-    input.outstanding ?? closedBalance + cycleSpend(input.transactions, close, now, true)
+    input.outstanding ?? closedBalance + actualToDate
   );
 
   return {
     bills,
     outstanding,
     currentBillYearMonth: yearMonthOf(closedDue),
-    bestShopDay: clampDay(now.getFullYear(), now.getMonth() + 1, statementDay + 1),
+    bestShopDay: addDays(thisMonthClose, 1).getDate(),
     nextStatementCloseDate: ymd(nextClose),
   };
 }
