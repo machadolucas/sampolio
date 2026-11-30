@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CURRENCY_VALUES } from '@/lib/constants';
+import { idSchema } from '@/lib/schemas/id.schema';
 
 const currencyEnum = z.enum(CURRENCY_VALUES);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date (YYYY-MM-DD)');
@@ -104,6 +105,19 @@ export const settleUpSchema = z
     note: z.string().optional(),
   })
   .refine((d) => d.fromUserId !== d.toUserId, { message: 'Payer and payee must differ' });
+
+/** Only references cross the action boundary; bank amounts and metadata are server-owned. */
+export const reviewBankRepaymentSchema = z.object({
+  linkedAccountId: idSchema,
+  txId: z.string().min(1).max(512),
+  fromUserId: idSchema,
+});
+
+export const recordBankRepaymentSchema = reviewBankRepaymentSchema.extend({
+  existingPaymentId: idSchema.optional(),
+  acknowledgedPaymentIds: z.array(idSchema).max(100).optional(),
+  expectedAmountCents: cents.positive('Amount must be positive').max(Number.MAX_SAFE_INTEGER),
+});
 
 export const createSplitRecurrenceRuleSchema = z.object({
   title: z.string().min(1),

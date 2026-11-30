@@ -576,7 +576,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     };
   }, [flushSeen]);
 
-  const openBankLink = (item: SplitExpenseItem) => {
+  const openBankLink = (item: SplitExpense) => {
     const link = item.bankLink;
     if (!link) return;
     if (link.ownerUserId === myId) {
@@ -636,7 +636,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
         message: (
           <>
             <p className="[overflow-wrap:anywhere]">Delete {title} ({amount})?</p>
-            {row.kind === "expense" && row.bankLink && (
+            {row.bankLink && (
               <p className="mt-2">The original bank transaction will remain.</p>
             )}
           </>
@@ -754,12 +754,9 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
           },
           {
             label: "View bank transaction",
-            visible:
-              menuTarget?.kind === "expense" &&
-              !!(menuTarget as SplitExpenseItem).bankLink,
+            visible: !!menuTarget?.bankLink,
             command: () => {
-              if (menuTarget?.kind === "expense")
-                openBankLink(menuTarget as SplitExpenseItem);
+              if (menuTarget) openBankLink(menuTarget);
             },
           },
           {
@@ -1065,9 +1062,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
                             : `${payers.length} people`;
                         return `${payerLabel} paid ${amt} · added by ${adder}`;
                       })();
-                  const bankLink = !isPayment
-                    ? (e as SplitExpenseItem).bankLink
-                    : undefined;
+                  const bankLink = e.bankLink;
                   const activateRow = (ev: React.SyntheticEvent) => {
                     if (isPayment) onRowMenu(ev, e);
                     else {

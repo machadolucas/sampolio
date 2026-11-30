@@ -248,7 +248,7 @@ describe('useBankSplitCandidates', () => {
       add: result.current.addConfirmedCandidate,
     };
     await act(async () => result.current.ensureCandidatesFor('account-alex', transactions));
-    expect(getCandidates).toHaveBeenLastCalledWith(['2026-09', '2026-10']);
+    expect(getCandidates).toHaveBeenLastCalledWith(['2026-09', '2026-10'], 'account-alex');
     rerender();
     act(() => result.current.ensureCandidatesFor('account-alex', transactions));
     expect(getCandidates).toHaveBeenCalledTimes(1);

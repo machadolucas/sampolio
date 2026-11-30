@@ -215,13 +215,19 @@ async function seed() {
     { name: "Synthetic history archive", currency: "EUR" },
     [{ userId: sam.id, email: sam.email, name: sam.name, role: "member" }],
   );
+  const repaymentGroup = await createSplitGroup(
+    creator,
+    { name: "Synthetic bank repayments", currency: "EUR" },
+    [{ userId: sam.id, email: sam.email, name: sam.name, role: "member" }],
+  );
   const seedHistoryExpense = (
     title: string, monthsAgo: number, enteredDaysAgo: number, amountCents: number, category: string,
+    groupId: string = historyGroup.id,
   ): SplitExpenseItem => {
     const half = amountCents / 2;
     const createdAt = addDays(now, -enteredDaysAgo).toISOString();
     return {
-      id: uuidv4(), groupId: historyGroup.id, kind: "expense", title, category,
+      id: uuidv4(), groupId, kind: "expense", title, category,
       date: format(addMonths(now, -monthsAgo), "yyyy-MM-dd"), createdAt, updatedAt: createdAt,
       currency: "EUR", amountCents, source: "manual", createdByUserId: alex.id, splitMode: "equal",
       paidBy: [{ userId: alex.id, amountCents }],
@@ -229,6 +235,8 @@ async function seed() {
       netByUserId: { [alex.id]: half, [sam.id]: -half },
     };
   };
+  const repaymentOpeningExpense = seedHistoryExpense("Synthetic repayment opening balance", 0, 0, 20000, "General", repaymentGroup.id);
+  await addExpense(repaymentGroup.id, repaymentOpeningExpense);
   const historyRows: SplitExpense[] = [
     // These two ledger dates sort in the opposite order to their creation times.
     // The train fare also falls outside the default 30-event activity feed.
@@ -326,6 +334,13 @@ async function seed() {
       lastSeenAt: timestamp,
     }),
   );
+  // Keep 125 rows and all existing fixture indices; index 18 is reserved for
+  // Bank → Split repayment coverage. The displayed date differs from booking.
+  transactions[18] = {
+    ...transactions[18], amount: 35, counterpartyName: "Sam",
+    bookingDate: today, transactionDate: format(addDays(now, -1), "yyyy-MM-dd"),
+    remittanceInfo: "Synthetic shared-cost repayment",
+  };
   await writeBankTransactions(alex.id, linkedAccountId, transactions);
   const pendingCardTransactions = {
     desktop: {
@@ -404,6 +419,10 @@ async function seed() {
       mortgageId: mortgage.id,
       groupId: group.id,
       historySearchGroupId: historyGroup.id,
+      repaymentGroupId: repaymentGroup.id,
+      repaymentOpeningExpenseId: repaymentOpeningExpense.id,
+      repaymentTransactionId: transactions[18].id,
+      repaymentDisplayDate: transactions[18].transactionDate,
       linkedAccountId,
       creditCardAccountId,
       linkedTransactionId: transactions[1].id,

@@ -2,7 +2,7 @@
 
 import { MaterialToolbar } from '@/components/ui/page-header';
 
-import { Search } from "lucide-react";
+import { HandCoins, Search } from "lucide-react";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -32,6 +32,7 @@ import {
   QuickAddSplitModal,
   type QuickAddSplitInitial,
 } from "@/components/split/quick-add-split-modal";
+import { BankRepaymentDialog } from "@/components/split/bank-repayment-dialog";
 import type { BankSplitMatch } from "@/lib/bank-split-match";
 import type {
   BankTransaction,
@@ -113,6 +114,12 @@ function SplitFlag({
 }) {
   const router = useRouter();
   const isLinked = match.kind === "linked";
+  let label = isLinked ? "split" : "split?";
+  let title = isLinked ? `Split in ${match.groupName}` : `Possibly already split in ${match.groupName}`;
+  if (match.paymentFromUserId) {
+    label = isLinked ? "Repayment recorded" : match.kind === "amount-changed" ? "Review amount" : "Review repayment";
+    title = `${label} · ${match.groupName}`;
+  }
   return (
     <button
       type="button"
@@ -130,19 +137,15 @@ function SplitFlag({
           `/split/${match.groupId}?expense=${match.expenseId}&month=${month}`,
         );
       }}
-      title={
-        isLinked
-          ? `Split in ${match.groupName}`
-          : `Possibly already split in ${match.groupName}`
-      }
+      title={title}
       className={`inline-flex min-h-[44px] min-w-[44px] justify-center items-center gap-0.5 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${
         isLinked
           ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
           : "border border-dashed border-border text-muted-foreground"
       }`}
     >
-      <MdCallSplit className="text-[11px]" />
-      {isLinked ? "split" : "split?"}
+      {match.paymentFromUserId ? <HandCoins size={13} /> : <MdCallSplit className="text-[11px]" />}
+      {label}
       {match.related?.length ? ` · ${match.related.length + 1}` : ""}
     </button>
   );
@@ -201,6 +204,8 @@ export function BankLedgerTable({
   const [splitInitial, setSplitInitial] = useState<QuickAddSplitInitial | null>(
     null,
   );
+  const [repayment, setRepayment] = useState<{ txId: string; match?: BankSplitMatch } | null>(null);
+  const repaymentTransaction = repayment && transactions.find(tx => tx.id === repayment.txId);
   const [reviewConfirm, setReviewConfirm] = useState<
     ((match: BankSplitMatch) => Promise<void> | void) | undefined
   >();
@@ -225,6 +230,10 @@ export function BankLedgerTable({
   };
 
   const openReviewFor = (t: BankTransaction, match: BankSplitMatch) => {
+    if (match.paymentFromUserId) {
+      setRepayment({ txId: t.id, match });
+      return;
+    }
     setReviewConfirm(() =>
       onConfirmSplitSuggestion
         ? (candidate: BankSplitMatch) => onConfirmSplitSuggestion(t, candidate)
@@ -491,6 +500,40 @@ export function BankLedgerTable({
       </div>
     ) : null;
 
+  const bankAction = (t: LedgerRow, expanded = false) => {
+    const match = t._splitMatch ?? splitMatches?.get(t.id);
+    const incoming = t.amount > 0 && t.status !== "other";
+    if (!incoming && t.amount >= 0) return null;
+    if (incoming && match?.paymentFromUserId && !expanded) return null;
+    const linked = incoming && match?.kind === "linked";
+    let label = incoming ? "Record repayment" : "Split this";
+    if (linked) label = "View recorded repayment";
+    else if (incoming && match?.paymentFromUserId) label = "Review repayment";
+
+    return (
+      <Button
+        label={expanded ? label : undefined}
+        aria-label={label}
+        title={label}
+        icon={incoming ? <HandCoins size={17} /> : <MdCallSplit />}
+        text={!expanded}
+        outlined={expanded}
+        size="small"
+        className="min-h-11 min-w-11 shrink-0"
+        onClick={(event) => {
+          event.stopPropagation();
+          if (linked && match) {
+            router.push(`/split/${match.groupId}?expense=${match.expenseId}&month=${match.date.slice(0, 7)}`);
+          } else if (incoming) {
+            setRepayment({ txId: t.id, match });
+          } else {
+            openSplitFor(t);
+          }
+        }}
+      />
+    );
+  };
+
   const rowExpansion = (t: BankTransaction) => (
     <div className="px-4 py-3 text-xs space-y-1 bg-muted">
       {/* Repeat the status with its full meaning here: hover tooltips don't
@@ -531,34 +574,9 @@ export function BankLedgerTable({
         <span className="text-muted-foreground w-40 shrink-0">First seen</span>
         <span>{formatDateTime(t.firstSeenAt)}</span>
       </div>
-      {t.amount < 0 && (
-        <div className="pt-2">
-          <Button
-            label="Split this"
-            icon={<MdCallSplit />}
-            size="small"
-            outlined
-            onClick={() => openSplitFor(t)}
-          />
-        </div>
-      )}
+      <div className="pt-2">{bankAction(t, true)}</div>
     </div>
   );
-
-  // Desktop row action: spend rows (amount < 0) can be sent to the split
-  // quick-add dialog prefilled. Native `title` for the hint (see statusBody).
-  const splitActionBody = (t: BankTransaction) =>
-    t.amount < 0 ? (
-      <Button
-        icon={<MdCallSplit />}
-        text
-        size="small"
-        className="!p-1"
-        title="Split this in a split group"
-        aria-label="Split this"
-        onClick={() => openSplitFor(t)}
-      />
-    ) : null;
 
   return (
     <>
@@ -646,7 +664,7 @@ export function BankLedgerTable({
           />
           <Column
             header={<span className="sr-only">Actions</span>}
-            body={splitActionBody}
+            body={(t: LedgerRow) => bankAction(t)}
             style={{ width: "4.5rem" }}
           />
         </DataTable>
@@ -720,19 +738,7 @@ export function BankLedgerTable({
                           onReview={() => openReviewFor(t, match)}
                         />
                       )}
-                      {t.amount < 0 && (
-                        <Button
-                          icon={<MdCallSplit />}
-                          text
-                          size="small"
-                          className="!w-9 !h-9 shrink-0"
-                          aria-label="Split this"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openSplitFor(t);
-                          }}
-                        />
-                      )}
+                      {bankAction(t)}
                       <button
                         type="button"
                         className="flex min-h-11 shrink-0 items-center gap-1 rounded text-right"
@@ -788,6 +794,16 @@ export function BankLedgerTable({
           </p>
         )}
       </div>
+
+      {repayment && repaymentTransaction && (
+        <BankRepaymentDialog
+          transaction={repaymentTransaction}
+          initialGroupId={repayment.match?.groupId}
+          initialFromUserId={repayment.match?.paymentFromUserId}
+          onHide={() => setRepayment(null)}
+          onSaved={(payment, group) => onSplitSaved?.(payment, group)}
+        />
+      )}
 
       {/* "Split this" — self-contained quick-add dialog, prefilled from the row */}
       <QuickAddSplitModal

@@ -250,6 +250,32 @@ a `bankLink` marks the row with a small inline bank glyph in the subtitle and ad
 (`src/components/split/bank-link-details-dialog.tsx`), a display-only dialog showing
 the member, bank, date, amount, and counterparty.
 
+**Repayments from incoming transfers.** On a positive booked or pending Bank
+row, **Record repayment** opens `BankRepaymentDialog`. Select an active group
+in the transfer currency and the member who paid you. A two-person group
+preselects the other member. The dialog shows the amount suggested by the
+group's settlement calculation and warns when a new payment exceeds it.
+`recordBankRepayment` records the full transfer in cents on its displayed bank
+date, with the signed-in account owner as recipient. The group counts it as a
+payment and displays its bank link in the row menu.
+
+`reviewBankRepayment` offers existing payments from the selected payer to the
+recipient with matching currency and cents within three calendar days. Confirming
+one attaches the bank details and preserves its original date, notes, and balance
+contribution. The user can explicitly identify a separate transfer. The save
+rechecks the bank amount, group membership, and current matches. A new payment
+emits one `payment.recorded` notification.
+
+The Bank ledger marks confirmed transfers **Repayment recorded** and opens the
+payment in Split. It reads the owner's payment links for the selected account
+across all months, including archived groups the owner can still access.
+`SplitPayment.bankLink` stores the bank status and displayed transaction date
+alongside the usual bank details. If a booked credit replaces a pending ID,
+the ledger offers a review when the account, sender, currency, and dates agree
+within three days. Reconnecting equal amounts preserves both IDs on the same
+payment. A changed amount opens a comparison with the saved payment. Deleting
+a linked payment frees the transfer for recording again.
+
 ### Overview fold-in
 
 `getMySplitNetBalance()` sums the logged-in user's net across non-archived groups —
@@ -451,7 +477,7 @@ from `.env` is ignored unless `SAMPOLIO_DEV_EXTERNAL_APIS=1` ([`docs/operations.
 | `expense.created` | `createSplitExpense`, `quickAddSplitExpense` | the acting member |
 | `expense.updated` | `updateSplitExpense` | the acting member |
 | `expense.deleted` | `deleteSplitExpense` | the acting member |
-| `payment.recorded` | `recordSettleUp` | the **recorder** (may differ from the payer) |
+| `payment.recorded` | `recordSettleUp`, `recordBankRepayment` when creating a payment | the **recorder** (may differ from the payer) |
 | `expense.generated` | `catchUpGroupRecurrences` (one per generated row) | the **rule's payer** (matches the row's `createdByUserId`) |
 
 **Recipients and opt-out.** `recipients` = the group's members **minus the author**,
@@ -1050,7 +1076,7 @@ current-vs-modified delta view on top, plus:
   — hosted inside `bank-ledger-table.tsx`, no drawer plumbing. Duplicate
   warnings, recovered pending→booked suggestions, and confirmation behavior
   are defined in §1 "Bank-transaction linking" above; the ledger shows the
-  corresponding flag pill.
+  corresponding flag pill. Positive booked and pending rows offer **Record repayment** as described in the same section.
 - **Plan check card** (Overview): `PlanCheckCard`
   (`src/components/overview/forecast-vs-actual-card.tsx`, purely presentational — the
   page passes the primary account's `monthly` + `retrospective` from the

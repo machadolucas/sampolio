@@ -342,7 +342,7 @@ function BankPageInner() {
 
   const handleSplitSaved = useCallback(
     (expense?: SplitExpense, group?: { id: string; name: string }) => {
-      const linkId = (expense?.kind === 'expense' && expense.bankLink?.linkedAccountId) || selectedLinkId;
+      const linkId = expense?.bankLink?.linkedAccountId ?? selectedLinkId;
       if (!linkId) return;
       if (expense) {
         const candidate = splitCandidateFromExpense(expense, group ?? { id: expense.groupId, name: 'Split group' });

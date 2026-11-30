@@ -1812,6 +1812,12 @@ export interface SplitExpenseBankLink {
   bankName?: string; // aspspName
 }
 
+export interface SplitPaymentBankLink extends SplitExpenseBankLink {
+  status: 'pending' | 'booked';
+  transactionDate: string; // displayed bank date when linked, independent of a manual payment's date
+  previousTxId?: string; // original pending row when the bank assigns a new booked id
+}
+
 export interface SplitExpenseItem extends SplitRowBase {
   kind: 'expense';
   title: string;
@@ -1831,6 +1837,7 @@ export interface SplitPayment extends SplitRowBase {
   fromUserId: string; // who paid (reduces what they owe)
   toUserId: string; // who received
   amountCents: number;
+  bankLink?: SplitPaymentBankLink;
 }
 
 export type SplitExpense = SplitExpenseItem | SplitPayment;
@@ -1892,6 +1899,8 @@ export interface SplitLinkCandidate {
   date: string; // YYYY-MM-DD
   amountCents: number;
   currency: Currency;
+  paymentFromUserId?: string; // present only on a linked settlement
+  archived?: boolean;
   bankLink?: {
     txId: string;
     linkedAccountId: string;
@@ -1899,7 +1908,22 @@ export interface SplitLinkCandidate {
     bookingDate?: string;
     amount?: number;
     counterpartyName?: string;
+    status?: 'pending' | 'booked';
+    transactionDate?: string;
+    previousTxId?: string;
   };
+}
+
+export interface BankRepaymentReview {
+  bankLink: SplitPaymentBankLink;
+  outstandingCents: number;
+  candidates: {
+    id: string;
+    date: string;
+    amountCents: number;
+    kind: 'manual' | 'pending' | 'amount-changed';
+    sameTransaction?: true; // a recorded payment already owns this exact bank row
+  }[];
 }
 
 // ---------- Split request types ----------

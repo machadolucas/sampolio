@@ -26,12 +26,15 @@ import {
   getSplitGroupSummary as dbGetSplitGroupSummary,
   getAllExpenses as dbGetAllExpenses,
   getRecentExpenses as dbGetRecentExpenses,
+  getBankLinkedSplitPayments,
   upsertExpenseByOccurrence as dbUpsertOccurrence,
   bulkImportExpenses as dbBulkImport,
   addRecurrenceRule as dbAddRule,
   updateRecurrenceRule as dbUpdateRule,
   deleteRecurrenceRule as dbDeleteRule,
   deleteGeneratedOccurrencesAfter as dbDeleteGeneratedOccurrencesAfter,
+  saveBankRepayment as dbSaveBankRepayment,
+  getSplitPaymentsBetween as dbGetSplitPaymentsBetween,
 } from '@/lib/db/split-groups';
 import {
   cachedGetSplitGroupsForUser,
@@ -42,6 +45,8 @@ import {
   cachedGetBankConnections,
 } from '@/lib/db/cached';
 import { getBankTransactions } from '@/lib/db/bank-transactions';
+import { getBankConnections } from '@/lib/db/bank-connections';
+import { txDisplayDate } from '@/lib/bank-utils';
 import {
   resolveSplit,
   paymentNet,
@@ -49,13 +54,14 @@ import {
   generateOccurrenceDates,
   planRecurrenceRuleUpdate,
   guessCategory,
+  toCents,
 } from '@/lib/split-utils';
 import { monthsWindow, computeSplitInsights, type SplitInsights, type SplitInsightsGroupInput } from '@/lib/split-insights';
 import { notifySplitActivity } from '@/lib/split-notify';
 import { withGroupLock } from '@/lib/split-group-lock';
 import { splitExpenseToActivityEvent } from '@/lib/split-ui-state';
 import { buildNetByUserId, paymentParties } from '@/lib/split-csv';
-import { findSplitDuplicateCandidates } from '@/lib/bank-split-match';
+import { findSplitDuplicateCandidates, getBankRepaymentCandidate, splitCandidateFromExpense, type BankTxForMatch } from '@/lib/bank-split-match';
 import {
   createSplitGroupSchema,
   updateSplitGroupSchema,
@@ -70,6 +76,8 @@ import {
   markSplitGroupSeenSchema,
   importSplitwiseSchema,
   confirmSplitBankLinkSchema,
+  reviewBankRepaymentSchema,
+  recordBankRepaymentSchema,
 } from '@/lib/schemas/split.schema';
 import type {
   ApiResponse,
@@ -88,6 +96,8 @@ import type {
   SplitLinkCandidate,
   SplitCreateResponse,
   BankTransaction,
+  SplitPaymentBankLink,
+  BankRepaymentReview,
 } from '@/types';
 
 /** Today in the server's local time zone (the app runs on Helsinki time), not UTC. */
@@ -177,6 +187,20 @@ function buildExpenseRow(
     owed,
     splitMode: input.split.splitMode,
     bankLink: extra?.bankLink,
+  };
+}
+
+function buildPaymentRow(
+  group: SplitGroup,
+  input: z.infer<typeof settleUpSchema>,
+  createdByUserId: string,
+): SplitPayment {
+  const now = new Date().toISOString();
+  return {
+    kind: 'payment', id: uuidv4(), groupId: group.id, date: input.date ?? todayISO(), currency: group.currency,
+    note: input.note, netByUserId: paymentNet(input.fromUserId, input.toUserId, input.amountCents),
+    source: 'manual', createdByUserId, createdAt: now, updatedAt: now,
+    fromUserId: input.fromUserId, toUserId: input.toUserId, amountCents: input.amountCents,
   };
 }
 
@@ -299,7 +323,7 @@ function shiftYearMonth(value: string, delta: number): string {
  * matching (see `matchTransactionsToSplits` in `src/lib/bank-split-match.ts`).
  * Read-only; skips groups whose summary has no overlap with the requested
  * months so it never reads a chunk it doesn't need. */
-export async function getMySplitLinkCandidates(months: string[]): Promise<ApiResponse<SplitLinkCandidate[]>> {
+export async function getMySplitLinkCandidates(months: string[], linkedAccountId?: string): Promise<ApiResponse<SplitLinkCandidate[]>> {
   try {
     if (!Array.isArray(months) || months.some((m) => typeof m !== 'string' || !yearMonthRe.test(m))) {
       return { success: false, error: 'Invalid months (expected YYYY-MM)' };
@@ -318,35 +342,28 @@ export async function getMySplitLinkCandidates(months: string[]): Promise<ApiRes
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     const userId = session.user.id;
-    const groups = (await cachedGetSplitGroupsForUser(userId)).filter((g) => !g.isArchived);
-
+    if (linkedAccountId !== undefined && !isSafeId(linkedAccountId)) return { success: false, error: 'Invalid account' };
+    const groups = await cachedGetSplitGroupsForUser(userId);
     const candidates: SplitLinkCandidate[] = [];
+    if (linkedAccountId) {
+      const byId = new Map(groups.map(group => [group.id, group]));
+      for (const payment of await getBankLinkedSplitPayments(userId, linkedAccountId)) {
+        const group = byId.get(payment.groupId);
+        const candidate = group && splitCandidateFromExpense(payment, group);
+        if (candidate) candidates.push(candidate);
+      }
+    }
+
     for (const g of groups) {
+      if (g.isArchived) continue;
       const summary = await cachedGetSplitGroupSummary(g.id);
       const overlap = requested.filter((m) => summary.monthsWithData.includes(m));
       if (overlap.length === 0) continue; // no chunk read needed
       const rows = await cachedGetSplitExpensesForMonths(g.id, overlap);
       for (const r of rows) {
         if (r.kind !== 'expense') continue;
-        candidates.push({
-          expenseId: r.id,
-          groupId: g.id,
-          groupName: g.name,
-          title: r.title,
-          date: r.date,
-          amountCents: r.amountCents,
-          currency: r.currency,
-          bankLink: r.bankLink
-            ? {
-                txId: r.bankLink.txId,
-                linkedAccountId: r.bankLink.linkedAccountId,
-                ownerUserId: r.bankLink.ownerUserId,
-                bookingDate: r.bankLink.bookingDate,
-                amount: r.bankLink.amount,
-                counterpartyName: r.bankLink.counterpartyName,
-              }
-            : undefined,
-        });
+        const candidate = splitCandidateFromExpense(r, g);
+        if (candidate) candidates.push(candidate);
       }
     }
     return { success: true, data: candidates };
@@ -898,23 +915,7 @@ export async function recordSettleUp(
     if (!memberIds.includes(validated.fromUserId) || !memberIds.includes(validated.toUserId)) {
       return { success: false, error: 'Both parties must be members of the group' };
     }
-    const now = new Date().toISOString();
-    const payment: SplitPayment = {
-      kind: 'payment',
-      id: uuidv4(),
-      groupId,
-      date: validated.date ?? todayISO(),
-      currency: loaded.group.currency,
-      note: validated.note,
-      netByUserId: paymentNet(validated.fromUserId, validated.toUserId, validated.amountCents),
-      source: 'manual',
-      createdByUserId: loaded.userId,
-      createdAt: now,
-      updatedAt: now,
-      fromUserId: validated.fromUserId,
-      toUserId: validated.toUserId,
-      amountCents: validated.amountCents,
-    };
+    const payment = buildPaymentRow(loaded.group, validated, loaded.userId);
     await withGroupLock(groupId, () => dbAddExpense(groupId, payment));
     invalidateGroup(loaded.group, { months: [ymOf(payment.date)] });
     notifySplitActivity({ event: 'payment.recorded', group: loaded.group, authorUserId: loaded.userId, payment });
@@ -923,6 +924,142 @@ export async function recordSettleUp(
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     console.error('Record settle-up error:', error);
     return { success: false, error: 'Failed to record payment' };
+  }
+}
+
+// ============================================================
+// BANK REPAYMENTS
+// ============================================================
+
+type RepaymentReferences = z.infer<typeof reviewBankRepaymentSchema>;
+
+function assertRepaymentParties(group: SplitGroup, userId: string, fromUserId: string): void {
+  if (!group.members.some((member) => member.userId === userId)) throw new Error('You do not have access to this group');
+  if (group.isArchived) throw new Error('Choose an active Split group');
+  if (fromUserId === userId || !group.members.some((member) => member.userId === fromUserId)) {
+    throw new Error('Choose another member of this group as the payer');
+  }
+}
+
+/** An incoming ledger row can only settle a payment received by its owner. */
+async function resolveOwnedBankRepayment(userId: string, references: RepaymentReferences): Promise<{
+  transaction: BankTransaction; transactions: BankTransaction[]; bankLink: SplitPaymentBankLink; amountCents: number;
+}> {
+  const connections = await getBankConnections(userId);
+  const connection = connections.find((candidate) => candidate.linkedAccounts.some((account) => account.id === references.linkedAccountId));
+  if (!connection) throw new Error('Bank account is not owned by the current user');
+  const transactions = await getBankTransactions(userId, references.linkedAccountId);
+  const transaction = transactions.find((candidate) => candidate.id === references.txId);
+  if (!transaction || transaction.linkedAccountId !== references.linkedAccountId) throw new Error('Bank transaction not found');
+  if (transaction.amount <= 0 || (transaction.status !== 'booked' && transaction.status !== 'pending')) {
+    throw new Error('Only positive booked or pending bank transactions can be recorded as repayments');
+  }
+  const amountCents = toCents(transaction.amount);
+  if (!Number.isSafeInteger(amountCents) || amountCents <= 0) throw new Error('Invalid bank repayment amount');
+  return {
+    transaction,
+    transactions,
+    amountCents,
+    bankLink: {
+      txId: transaction.id,
+      linkedAccountId: references.linkedAccountId,
+      ownerUserId: userId,
+      bookingDate: transaction.bookingDate.slice(0, 10),
+      transactionDate: txDisplayDate(transaction),
+      amount: transaction.amount,
+      currency: transaction.currency,
+      status: transaction.status,
+      counterpartyName: transaction.counterpartyName,
+      bankName: connection.aspspName,
+    },
+  };
+}
+
+function repaymentCandidates(
+  group: SplitGroup, rows: SplitPayment[], userId: string, fromUserId: string,
+  transaction: BankTransaction, transactions: BankTransaction[],
+): BankRepaymentReview['candidates'] {
+  const tx: BankTxForMatch = { ...transaction, ownerUserId: userId };
+  const transactionsById = new Map(transactions.map((transaction) => [transaction.id, transaction]));
+  return rows.flatMap((row) => {
+    if (row.groupId !== group.id || row.fromUserId !== fromUserId || row.toUserId !== userId) return [];
+    if (row.bankLink && (row.bankLink.ownerUserId !== userId || row.bankLink.linkedAccountId !== transaction.linkedAccountId)) return [];
+    const source = row.bankLink ? transactionsById.get(row.bankLink.txId) : undefined;
+    const kind = getBankRepaymentCandidate(tx, row, source);
+    return kind ? [{ id: row.id, date: row.date, amountCents: row.amountCents, kind,
+      ...(kind === 'amount-changed' && row.bankLink?.txId === transaction.id && { sameTransaction: true as const }),
+    }] : [];
+  });
+}
+
+export async function reviewBankRepayment(
+  groupId: string,
+  data: z.infer<typeof reviewBankRepaymentSchema>,
+): Promise<ApiResponse<BankRepaymentReview>> {
+  try {
+    const loaded = await loadGroupForMember(groupId);
+    if (!loaded.ok) return { success: false, error: loaded.error };
+    const parsed = reviewBankRepaymentSchema.parse(data);
+    return await withGroupLock(groupId, async () => {
+      const group = await dbGetSplitGroupById(groupId);
+      if (!group) return { success: false, error: 'Group not found' };
+      assertRepaymentParties(group, loaded.userId, parsed.fromUserId);
+      const resolved = await resolveOwnedBankRepayment(loaded.userId, parsed);
+      if (resolved.transaction.currency !== group.currency) throw new Error('Bank transaction currency does not match the split group');
+      const [rows, summary] = await Promise.all([dbGetSplitPaymentsBetween(groupId, parsed.fromUserId, loaded.userId), dbGetSplitGroupSummary(groupId)]);
+      const suggestions = suggestSettleUp(group.members.map((member) => ({ ...member, netCents: summary.netByUserId[member.userId] ?? 0 })));
+      const outstandingCents = suggestions.find((suggestion) => suggestion.fromUserId === parsed.fromUserId && suggestion.toUserId === loaded.userId)?.amountCents ?? 0;
+      return { success: true, data: {
+        bankLink: resolved.bankLink,
+        outstandingCents,
+        candidates: repaymentCandidates(group, rows, loaded.userId, parsed.fromUserId, resolved.transaction, resolved.transactions),
+      } };
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
+    return { success: false, error: error instanceof Error ? error.message : 'Failed to review repayment' };
+  }
+}
+
+export async function recordBankRepayment(
+  groupId: string,
+  data: z.infer<typeof recordBankRepaymentSchema>,
+): Promise<ApiResponse<SplitPayment>> {
+  try {
+    const loaded = await loadGroupForMember(groupId);
+    if (!loaded.ok) return { success: false, error: loaded.error };
+    const parsed = recordBankRepaymentSchema.parse(data);
+    const saved = await withGroupLock(groupId, async () => {
+      const resolved = await resolveOwnedBankRepayment(loaded.userId, parsed);
+      if (parsed.expectedAmountCents !== resolved.amountCents) throw new Error('The bank amount changed. Review this repayment again');
+      return dbSaveBankRepayment(groupId, resolved.bankLink, parsed.fromUserId, (group, rows) => {
+        assertRepaymentParties(group, loaded.userId, parsed.fromUserId);
+        if (resolved.transaction.currency !== group.currency) throw new Error('Bank transaction currency does not match the split group');
+        const candidates = repaymentCandidates(group, rows, loaded.userId, parsed.fromUserId, resolved.transaction, resolved.transactions);
+        if (parsed.existingPaymentId) {
+          const match = candidates.find((candidate) => candidate.id === parsed.existingPaymentId);
+          if (!match || match.kind === 'amount-changed') throw new Error('The selected payment no longer matches. Review it before recording a repayment');
+          const payment = rows.find((row) => row.id === parsed.existingPaymentId);
+          if (!payment) throw new Error('Payment not found');
+          // Preserve the superseded pending identity as well as the booked id.
+          if (payment.bankLink) resolved.bankLink.previousTxId = payment.bankLink.txId;
+          return { payment, existingPaymentId: payment.id };
+        }
+        const acknowledged = new Set(parsed.acknowledgedPaymentIds ?? []);
+        if (candidates.some((candidate) => !acknowledged.has(candidate.id))) {
+          throw new Error('Matching payments changed. Review and acknowledge every current match before creating another repayment');
+        }
+        const payment = buildPaymentRow(group, { fromUserId: parsed.fromUserId, toUserId: loaded.userId,
+          amountCents: resolved.amountCents, date: txDisplayDate(resolved.transaction) }, loaded.userId);
+        return { payment };
+      });
+    });
+    invalidateGroup(saved.group, { months: [ymOf(saved.payment.date)] });
+    if (saved.created) notifySplitActivity({ event: 'payment.recorded', group: saved.group, authorUserId: loaded.userId, payment: saved.payment });
+    return { success: true, data: saved.payment };
+  } catch (error) {
+    if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
+    return { success: false, error: error instanceof Error ? error.message : 'Failed to record repayment' };
   }
 }
 

@@ -36,7 +36,7 @@ export function useBankSplitCandidates() {
     let server: SplitLinkCandidate[] | null = months.length === 0 ? [] : null;
     if (server === null) {
       try {
-        const response = await getMySplitLinkCandidates(months);
+        const response = await getMySplitLinkCandidates(months, linkId);
         if (response.success && response.data) server = response.data;
       } catch {
         // A failed refresh must not erase either previously read or saved candidates.

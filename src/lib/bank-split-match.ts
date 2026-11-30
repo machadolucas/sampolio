@@ -1,5 +1,6 @@
 import { differenceInCalendarDays } from 'date-fns';
-import type { SplitDuplicateCandidate, SplitExpense, SplitLinkCandidate } from '@/types';
+import type { BankRepaymentReview, SplitDuplicateCandidate, SplitExpense, SplitLinkCandidate } from '@/types';
+import { toCents } from './split-utils';
 
 export interface BankTxForMatch {
   id: string;
@@ -15,7 +16,8 @@ export interface BankTxForMatch {
 }
 
 export interface BankSplitMatch {
-  kind: 'linked' | 'heuristic' | 'recovered';
+  kind: 'linked' | 'heuristic' | 'recovered' | 'amount-changed';
+  paymentFromUserId?: string;
   expenseId: string;
   groupId: string;
   groupName: string;
@@ -57,6 +59,7 @@ export function hasStrongMerchantMatch(a: string | undefined, b: string | undefi
 function toMatch(kind: BankSplitMatch['kind'], candidate: SplitLinkCandidate): BankSplitMatch {
   return {
     kind,
+    paymentFromUserId: candidate.paymentFromUserId,
     expenseId: candidate.expenseId,
     groupId: candidate.groupId,
     groupName: candidate.groupName,
@@ -65,6 +68,32 @@ function toMatch(kind: BankSplitMatch['kind'], candidate: SplitLinkCandidate): B
     amountCents: candidate.amountCents,
     currency: candidate.currency,
   };
+}
+
+/** Repayment review is scoped to the selected parties by the caller. A replacement
+ * needs the same bank sender. A common surname alone cannot identify a transfer. */
+export function getBankRepaymentCandidate(
+  tx: BankTxForMatch,
+  payment: Pick<SplitLinkCandidate, 'date' | 'currency' | 'amountCents' | 'bankLink'>,
+  source?: BankTxForMatch,
+): BankRepaymentReview['candidates'][number]['kind'] | null {
+  if (tx.amount <= 0 || tx.status === 'other' || tx.currency !== payment.currency) return null;
+  const link = payment.bankLink;
+  const equalAmount = payment.amountCents === toCents(tx.amount);
+  const txDate = toDate(tx.transactionDate ?? tx.bookingDate);
+  if (!link) {
+    const distance = Math.abs(differenceInCalendarDays(txDate, toDate(payment.date)));
+    return equalAmount && distance <= HEURISTIC_DAY_TOLERANCE ? 'manual' : null;
+  }
+  if (link.linkedAccountId !== tx.linkedAccountId || (tx.ownerUserId && link.ownerUserId !== tx.ownerUserId)) return null;
+  if (link.txId === tx.id) return equalAmount ? null : 'amount-changed';
+  if (link.previousTxId === tx.id || link.status !== 'pending' || tx.status !== 'booked') return null;
+  if (source && source.status !== 'pending') return null;
+  const sender = (name?: string) => name?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!sender(link.counterpartyName) || sender(link.counterpartyName) !== sender(tx.counterpartyName)) return null;
+  const distance = Math.abs(differenceInCalendarDays(txDate, toDate(link.transactionDate ?? payment.date)));
+  if (distance > HEURISTIC_DAY_TOLERANCE) return null;
+  return equalAmount ? 'pending' : 'amount-changed';
 }
 
 function isRecoveredLink(tx: BankTxForMatch, candidate: SplitLinkCandidate, source?: BankTxForMatch): boolean {
@@ -96,20 +125,19 @@ function setMatches(
   result.set(txId, primary);
 }
 
-/** Client-side twin of the projection in `getMySplitLinkCandidates`
- * (`src/lib/actions/split-groups.ts`) — keep the two mappings identical. Lets
- * the bank page show a just-created split's flag before the refetch lands.
- * Payments are never candidates (`null`). */
+/** Shared by the initial server read and the Bank ledger's immediate save feedback. */
 export function splitCandidateFromExpense(
   expense: SplitExpense,
-  group: { id: string; name: string },
+  group: { id: string; name: string; isArchived?: boolean },
 ): SplitLinkCandidate | null {
-  if (expense.kind !== 'expense') return null;
+  if (expense.kind === 'payment' && !expense.bankLink) return null;
   return {
     expenseId: expense.id,
     groupId: group.id,
     groupName: group.name,
-    title: expense.title,
+    title: expense.kind === 'expense' ? expense.title : 'Repayment',
+    ...(expense.kind === 'payment' && { paymentFromUserId: expense.fromUserId }),
+    ...(group.isArchived && { archived: true }),
     date: expense.date,
     amountCents: expense.amountCents,
     currency: expense.currency,
@@ -121,6 +149,11 @@ export function splitCandidateFromExpense(
           bookingDate: expense.bankLink.bookingDate,
           amount: expense.bankLink.amount,
           counterpartyName: expense.bankLink.counterpartyName,
+          ...(expense.kind === 'payment' && {
+            status: expense.bankLink?.status,
+            transactionDate: expense.bankLink?.transactionDate,
+            previousTxId: expense.bankLink?.previousTxId,
+          }),
         }
       : undefined,
   };
@@ -149,9 +182,12 @@ export function matchTransactionsToSplits(
   const candidatesByTxId = new Map<string, SplitLinkCandidate[]>();
   for (const candidate of candidates) {
     if (!candidate.bankLink) continue;
-    const rows = candidatesByTxId.get(candidate.bankLink.txId) ?? [];
-    rows.push(candidate);
-    candidatesByTxId.set(candidate.bankLink.txId, rows);
+    for (const id of [candidate.bankLink.txId, candidate.bankLink.previousTxId]) {
+      if (!id) continue;
+      const rows = candidatesByTxId.get(id) ?? [];
+      rows.push(candidate);
+      candidatesByTxId.set(id, rows);
+    }
   }
 
   const matchedTransactions = new Set<string>();
@@ -159,18 +195,34 @@ export function matchTransactionsToSplits(
 
   // Pass 1: every exact link wins, regardless of candidate order.
   for (const transaction of transactions) {
-    const exact = candidatesByTxId.get(transaction.id) ?? [];
+    const exact = (candidatesByTxId.get(transaction.id) ?? []).filter(candidate =>
+      !transaction.linkedAccountId || candidate.bankLink?.linkedAccountId === transaction.linkedAccountId);
     if (exact.length === 0) continue;
-    setMatches(result, transaction.id, exact, 'linked');
+    const changed = exact.some(candidate => candidate.paymentFromUserId
+      && candidate.bankLink?.txId === transaction.id && candidate.amountCents !== toCents(transaction.amount));
+    setMatches(result, transaction.id, exact, changed ? 'amount-changed' : 'linked');
     matchedTransactions.add(transaction.id);
     exact.forEach((candidate) => matchedExpenses.add(candidate.expenseId));
   }
 
   // Pass 2: recover links whose pending id was replaced by a booked id.
+  const transactionsById = new Map(transactions.map(transaction => [transaction.id, transaction]));
   for (const transaction of transactions) {
     if (matchedTransactions.has(transaction.id)) continue;
+    if (transaction.amount > 0) {
+      const suggestions: BankSplitMatch[] = [];
+      for (const candidate of candidates) {
+        if (!candidate.paymentFromUserId || !candidate.bankLink || candidate.archived) continue;
+        const reason = getBankRepaymentCandidate(transaction, candidate, transactionsById.get(candidate.bankLink.txId));
+        if (reason) suggestions.push(toMatch(reason === 'amount-changed' ? reason : 'recovered', candidate));
+      }
+      const [first, ...related] = suggestions;
+      if (first) result.set(transaction.id, related.length ? { ...first, related } : first);
+      continue;
+    }
     const recovered = candidates.filter((candidate) => {
-      const source = transactions.find((row) => row.id === candidate.bankLink?.txId);
+      if (!candidate.bankLink || candidate.paymentFromUserId) return false;
+      const source = transactionsById.get(candidate.bankLink.txId);
       return isRecoveredLink(transaction, candidate, source);
     });
     if (recovered.length === 0) continue;
@@ -218,7 +270,7 @@ export function findSplitDuplicateCandidates(
   const transactionCents = Math.round(Math.abs(transaction.amount) * 100);
   const transactionDate = toDate(transaction.transactionDate ?? transaction.bookingDate);
   return candidates
-    .filter((candidate) => !groupId || candidate.groupId === groupId)
+    .filter((candidate) => !candidate.paymentFromUserId && (!groupId || candidate.groupId === groupId))
     .flatMap((candidate): SplitDuplicateCandidate[] => {
       const exactLink = candidate.bankLink?.txId === transaction.id;
       if (exactLink) {

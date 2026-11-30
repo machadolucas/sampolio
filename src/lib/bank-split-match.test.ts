@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   findSplitDuplicateCandidates,
+  getBankRepaymentCandidate,
   matchTransactionsToSplits,
   splitCandidateFromExpense,
   upsertSplitCandidate,
@@ -74,6 +75,46 @@ describe('duplicate candidate detection', () => {
     const unrelated = candidate({ expenseId: 'e2', amountCents: 1000, title: 'Other shop' });
     expect(findSplitDuplicateCandidates(t, [close], 'g1')).toHaveLength(1);
     expect(findSplitDuplicateCandidates(t, [unrelated], 'g1')).toHaveLength(0);
+  });
+});
+
+describe('bank repayment matching', () => {
+  const booked = tx({ id: 'incoming', status: 'booked', linkedAccountId: 'account', ownerUserId: 'alex', amount: 35, counterpartyName: 'Sam' });
+  const payment = candidate({
+    expenseId: 'payment', paymentFromUserId: 'sam', amountCents: 3500,
+    bankLink: { txId: 'old', status: 'pending', linkedAccountId: 'account', ownerUserId: 'alex', counterpartyName: 'Sam', amount: 35 },
+  });
+
+  it('only suggests an unlinked payment with matching cents, currency and a nearby date', () => {
+    const manual = { ...payment, bankLink: undefined };
+    expect(getBankRepaymentCandidate(booked, { ...manual, date: '2026-06-28' })).toBe('manual');
+    expect(getBankRepaymentCandidate(booked, { ...manual, date: '2026-06-27' })).toBeNull();
+    expect(getBankRepaymentCandidate(booked, { ...manual, amountCents: 3501 })).toBeNull();
+    expect(getBankRepaymentCandidate(booked, { ...manual, currency: 'USD' })).toBeNull();
+  });
+
+  it('uses the pending bank date even when the original manual payment has another date', () => {
+    const earlier = { ...payment, date: '2026-06-25', bankLink: { ...payment.bankLink!, transactionDate: '2026-06-28' } };
+    expect(matchTransactionsToSplits([booked], [earlier]).get(booked.id)).toMatchObject({ kind: 'recovered', paymentFromUserId: 'sam' });
+    expect(getBankRepaymentCandidate({ ...booked, ownerUserId: 'someone' }, earlier)).toBeNull();
+    expect(getBankRepaymentCandidate({ ...booked, counterpartyName: 'Sam Lee' }, earlier)).toBeNull();
+    expect(getBankRepaymentCandidate(booked, earlier, { ...booked, id: 'old' })).toBeNull();
+  });
+
+  it('flags changed amounts on the same bank id and on a possible booked replacement', () => {
+    for (const id of ['old', 'replacement']) {
+      const changed = { ...booked, id, amount: 36 };
+      expect(getBankRepaymentCandidate(changed, payment)).toBe('amount-changed');
+      expect(matchTransactionsToSplits([changed], [payment]).get(id)?.kind).toBe('amount-changed');
+    }
+  });
+
+  it('keeps both bank ids linked after reconnection and excludes repayments from debit suggestions', () => {
+    const reconnected = { ...payment, bankLink: { ...payment.bankLink!, status: 'booked' as const, previousTxId: 'old', txId: booked.id } };
+    const all = [booked, { ...booked, id: 'old', status: 'pending' as const }, { ...booked, id: 'another' }];
+    const matches = matchTransactionsToSplits(all, [reconnected]);
+    expect([...matches.values()].map(match => match.kind)).toEqual(['linked', 'linked']);
+    expect(findSplitDuplicateCandidates({ ...booked, amount: -35 }, [payment])).toEqual([]);
   });
 });
 
@@ -237,7 +278,7 @@ describe('splitCandidateFromExpense / upsertSplitCandidate', () => {
   it('leaves bankLink undefined for manual rows and skips payments', () => {
     const manual = { ...created, bankLink: undefined } as SplitExpense;
     expect(splitCandidateFromExpense(manual, { id: 'g1', name: 'Roomies' })?.bankLink).toBeUndefined();
-    const payment = { ...created, kind: 'payment' } as unknown as SplitExpense;
+    const payment = { ...manual, kind: 'payment' } as unknown as SplitExpense;
     expect(splitCandidateFromExpense(payment, { id: 'g1', name: 'Roomies' })).toBeNull();
   });
 

@@ -26,6 +26,8 @@ import type {
   SplitGroupMemberRole,
   SplitGroupSummary,
   SplitExpense,
+  SplitPayment,
+  SplitPaymentBankLink,
   SplitRecurrenceRule,
   CreateSplitGroupRequest,
   UpdateSplitGroupRequest,
@@ -316,6 +318,21 @@ export async function getAllExpenses(groupId: string): Promise<SplitExpense[]> {
   return getExpensesForMonths(groupId, readMonths(groupId));
 }
 
+/** Exact repayment links survive archiving and are independent of the Bank
+ * expense-suggestion month window. Only return links on the viewer's account
+ * from groups they can currently access. */
+export async function getBankLinkedSplitPayments(userId: string, linkedAccountId: string) {
+  const viewer = assertSafeId(userId, 'userId');
+  const rows = getSqlite().prepare(`
+    SELECT e.data FROM split_expense AS e
+    JOIN split_group_member_index AS m ON m.groupId = e.groupId
+    WHERE m.userId = ? AND json_extract(e.data, '$.kind') = 'payment'
+      AND json_extract(e.data, '$.bankLink.ownerUserId') = ?
+      AND json_extract(e.data, '$.bankLink.linkedAccountId') = ?
+  `).all(viewer, viewer, assertSafeId(linkedAccountId, 'linkedAccountId')) as { data: string }[];
+  return rows.map(row => JSON.parse(row.data) as SplitPayment);
+}
+
 /** A row located inside its storage month (`rows` is that month's live read). */
 export interface LocatedExpense {
   ym: string;
@@ -343,17 +360,86 @@ export async function getExpenseById(groupId: string, id: string): Promise<Split
 }
 
 /** Append a brand-new row (hot path); delta-updates the summary without reading other months. */
-export async function addExpense(groupId: string, expense: SplitExpense): Promise<SplitExpense> {
-  inTx(() => {
-    const ym = ymOf(expense.date);
-    putDoc(
-      splitExpense,
-      { ...monthScope(groupId, ym), id: assertSafeId(expense.id), seq: nextSeq(splitExpense, monthScope(groupId, ym)) },
-      expense,
-    );
-    applySummaryDelta(groupId, null, expense);
-  });
+function appendExpense(groupId: string, expense: SplitExpense): SplitExpense {
+  const scope = monthScope(groupId, ymOf(expense.date));
+  putDoc(splitExpense, { ...scope, id: assertSafeId(expense.id), seq: nextSeq(splitExpense, scope) }, expense);
+  applySummaryDelta(groupId, null, expense);
   return expense;
+}
+
+export async function addExpense(groupId: string, expense: SplitExpense): Promise<SplitExpense> {
+  return inTx(() => appendExpense(groupId, expense));
+}
+
+/** Payments for this pair only, including old linked identities outside UI date windows. */
+function readPaymentsBetween(groupId: string, fromUserId: string, toUserId: string): SplitPayment[] {
+  const rows = getSqlite().prepare(
+    `SELECT "data" FROM "split_expense" WHERE "groupId" = ? AND ` +
+    `json_extract("data", '$.kind') = 'payment' AND ` +
+    `json_extract("data", '$.fromUserId') = ? AND json_extract("data", '$.toUserId') = ?`,
+  ).all(assertSafeId(groupId, 'groupId'), assertSafeId(fromUserId, 'fromUserId'), assertSafeId(toUserId, 'toUserId')) as { data: string }[];
+  return rows.map((row) => JSON.parse(row.data) as SplitPayment);
+}
+
+export async function getSplitPaymentsBetween(groupId: string, fromUserId: string, toUserId: string): Promise<SplitPayment[]> {
+  return readPaymentsBetween(groupId, fromUserId, toUserId);
+}
+
+/**
+ * A repayment link is unique across every group, including archived groups.
+ * The decision callback sees fresh group/row state in the same synchronous
+ * transaction as the global duplicate check and write. Callers also hold the
+ * group mutex around their bank-ledger read and this operation.
+ */
+export async function saveBankRepayment(
+  groupId: string,
+  bankLink: SplitPaymentBankLink,
+  fromUserId: string,
+  decide: (group: SplitGroup, rows: SplitPayment[]) => { payment: SplitPayment; existingPaymentId?: string },
+): Promise<{ group: SplitGroup; payment: SplitPayment; created: boolean }> {
+  assertSafeId(groupId, 'groupId');
+  assertSafeId(bankLink.ownerUserId, 'ownerUserId');
+  assertSafeId(bankLink.linkedAccountId, 'linkedAccountId');
+  assertSafeId(fromUserId, 'fromUserId');
+  return inTx(() => {
+    const group = readGroup(groupId);
+    if (!group) throw new Error('Group not found');
+    // Deliberately do not scope by the viewer's membership list: an old link
+    // must still prevent reuse after leaving or archiving its group.
+    const duplicate = getSqlite().prepare(
+      `SELECT 1 FROM "split_expense" WHERE ` +
+      `json_extract("data", '$.bankLink.ownerUserId') = ? AND ` +
+      `json_extract("data", '$.bankLink.linkedAccountId') = ? AND ` +
+      `(json_extract("data", '$.bankLink.txId') = ? OR json_extract("data", '$.bankLink.previousTxId') = ?) LIMIT 1`,
+    ).get(bankLink.ownerUserId, bankLink.linkedAccountId, bankLink.txId, bankLink.txId);
+    if (duplicate) throw new Error('This bank transaction is already linked to a Split entry');
+    const rows = readPaymentsBetween(groupId, fromUserId, bankLink.ownerUserId);
+    const decision = decide(group, rows);
+    const payment = decision.payment;
+    assertSafeId(payment.id, 'paymentId');
+    assertSafeId(payment.fromUserId, 'fromUserId');
+    assertSafeId(payment.toUserId, 'toUserId');
+    if (payment.groupId !== groupId || payment.kind !== 'payment' || payment.fromUserId !== fromUserId ||
+        payment.toUserId !== bankLink.ownerUserId || payment.currency !== bankLink.currency) throw new Error('Invalid repayment');
+    if (decision.existingPaymentId) {
+      const stored = listRows<SplitExpense>(splitExpense, { ...expenseScope(groupId), id: assertSafeId(decision.existingPaymentId, 'paymentId') })[0];
+      const existing = stored?.doc;
+      if (!stored || !existing || existing.kind !== 'payment') throw new Error('Payment not found');
+      if (existing.id !== payment.id || existing.fromUserId !== payment.fromUserId ||
+          existing.toUserId !== payment.toUserId || existing.amountCents !== payment.amountCents ||
+          existing.currency !== payment.currency) throw new Error('The payment no longer matches');
+      // Attaching/replacing a link cannot rewrite any balance contribution,
+      // dates, notes, attribution, or import provenance.
+      const linked = { ...existing, bankLink, updatedAt: new Date().toISOString() };
+      // A metadata-only change leaves the maintained summary untouched.
+      putDoc(splitExpense, stored.keys, linked);
+      return { group, payment: linked, created: false };
+    }
+    if (getDoc<SplitExpense>(splitExpense, { ...expenseScope(groupId), id: payment.id })) throw new Error('Payment already exists');
+    const linked = { ...payment, bankLink };
+    appendExpense(groupId, linked);
+    return { group, payment: linked, created: true };
+  });
 }
 
 /**
