@@ -5,7 +5,7 @@
  */
 
 import type { SharedMortgage, MortgageRateEntry, MortgageProjectionMonth, YearMonth } from '@/types';
-import { compareYearMonths } from './projection';
+import { addMonths, compareYearMonths, parseYearMonth } from './projection';
 
 /**
  * Derive each member's ongoing loan share from their down payments and target.
@@ -167,4 +167,17 @@ export function isEuriborUpdateDue(
   const due = withinWindow && !hasCurrentCycleRate;
 
   return { due, lastResetDate, nextResetDate, daysUntilNext, resetYearMonth };
+}
+
+/**
+ * The payment month a reset's new rate most likely starts in. Banks send notice
+ * first, so it is usually a month or two after the reset, and the same month
+ * every year: repeat the delay of the latest entered reset. The genesis entry
+ * says nothing about it, so without a later one this is the reset month itself.
+ */
+export function suggestRateMonth(rates: MortgageRateEntry[], resetYearMonth: YearMonth): YearMonth {
+  const sorted = [...rates].sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
+  if (sorted.length < 2) return resetYearMonth;
+  const lastMonth = parseYearMonth(sorted[sorted.length - 1].effectiveDate).month;
+  return addMonths(resetYearMonth, (lastMonth - parseYearMonth(resetYearMonth).month + 12) % 12);
 }

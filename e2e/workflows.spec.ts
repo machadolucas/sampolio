@@ -268,6 +268,46 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+test("mortgage terms feed the step-by-step month explanation", async ({ page }) => {
+  await page.goto("/mortgage");
+  await page.getByRole("button", { name: "Manage" }).click();
+  await page.getByRole("menuitem", { name: "Loan terms" }).click();
+  const terms = page.getByRole("dialog", { name: "Loan terms" });
+  const paymentDay = terms.getByLabel("Payment day", { exact: true });
+  await paymentDay.fill("1");
+  await expectAccessibleForm(page);
+  await terms.getByRole("button", { name: "Save terms", exact: true }).click();
+  await expect(terms).toBeHidden();
+
+  await page
+    .getByRole("button", { name: "How is this calculated? Example loan" })
+    .click();
+  const explainer = page.getByRole("dialog", { name: /^How .+ is calculated$/ });
+  const step = explainer.locator('[aria-current="step"]');
+  await expect(step).toHaveText(/Days/);
+  await expect(explainer.getByText("Interest runs every day")).toBeVisible();
+  await expectAccessibleForm(page);
+
+  await explainer.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(step).toHaveText(/Interest/);
+  await step.press("ArrowRight");
+  await expect(step).toHaveText(/Payment/);
+  await expect(step).toBeFocused();
+  await expect(
+    explainer.getByRole("img", { name: /is interest and .+ pays off the loan/ }),
+  ).toBeVisible();
+  await expectAccessibleForm(page);
+
+  // Changing month stays on the same step.
+  const title = await explainer.getByRole("heading").first().textContent();
+  await explainer.getByRole("button", { name: "Next month", exact: true }).click();
+  await expect(explainer.getByRole("heading").first()).not.toHaveText(title!);
+  await expect(step).toHaveText(/Payment/);
+  await page.screenshot({
+    path: test.info().outputPath("mortgage-explainer.png"),
+  });
+});
+
 test("split expense saves an immediately typed comma-decimal amount", async ({
   page,
 }) => {

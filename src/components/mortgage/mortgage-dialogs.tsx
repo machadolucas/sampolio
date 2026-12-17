@@ -4,7 +4,7 @@ import { ControlGroup } from '@/components/ui/page-header';
 
 import { Trash2, TriangleAlert } from 'lucide-react';
 
-import { useState, useEffect, useRef, useId } from 'react';
+import { useState, useEffect, useMemo, useRef, useId } from 'react';
 import { Dialog } from '@/components/ui/dialog';
 import { InputNumber } from '@/components/ui/input-number';
 import { InputText } from '@/components/ui/input-text';
@@ -17,9 +17,10 @@ import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { MonthPicker, HelpTip } from '@/components/ui/form-primitives';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useUserProfiles } from '@/lib/hooks/use-user-profiles';
-import { formatCurrency, formatRate } from '@/lib/constants';
+import { formatCurrency, formatDayMonth, formatRate, formatYearMonth } from '@/lib/constants';
 import { getCurrentYearMonth } from '@/lib/projection';
-import { recomputeAnnuityPayment } from '@/lib/mortgage-projection';
+import { calculateMortgageProjection } from '@/lib/mortgage-projection';
+import type { MortgageProjectionInputsResult } from '@/lib/actions/shared-mortgages';
 import {
   setMortgageRate,
   recordMortgageBalanceSnapshot,
@@ -35,29 +36,56 @@ import type { SharedMortgage, Currency, FinancialAccount } from '@/types';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 
-interface PreviewLoan {
-  label: string;
-  balance: number;
-  remainingMonths: number;
-  margin: number;
+interface RatePreview {
+  before: number;
+  after: number;
+  /** One-time correction in the first payment for days since the reset date. */
+  catchUp: number;
+  resetDate: string | null;
+}
+
+/** The installments the schedule itself would give for `effectiveDate`, with and without the new rate. */
+function previewRate(
+  inputs: MortgageProjectionInputsResult,
+  effectiveDate: string,
+  euriborRate: number
+): RatePreview | null {
+  if (!/^\d{4}-\d{2}$/.test(effectiveDate)) return null;
+  const otherRates = inputs.rates.filter((r) => r.effectiveDate !== effectiveDate);
+  // Recorded months from then on would hide the change: look at the rule instead.
+  const actuals = inputs.actuals.filter((a) => a.yearMonth < effectiveDate);
+  const rowsWith = (rates: MortgageProjectionInputsResult['rates']) =>
+    calculateMortgageProjection({ ...inputs, rates, actuals }, effectiveDate).at(-1)?.loans ?? [];
+  const before = rowsWith(otherRates);
+  const after = rowsWith([
+    ...otherRates,
+    { id: 'preview', mortgageId: inputs.mortgage.id, effectiveDate, euriborRate, createdAt: '' },
+  ]);
+  if (!after.some((l) => l.calc)) return null;
+  const installments = (rows: typeof after) => rows.reduce((sum, l) => sum + (l.calc?.installment ?? 0), 0);
+  const catchUps = after.flatMap((l) => l.calc?.segments.filter((s) => s.kind === 'catch-up') ?? []);
+  return {
+    before: installments(before),
+    after: installments(after),
+    catchUp: catchUps.reduce((sum, s) => sum + s.amount, 0),
+    resetDate: after.find((l) => l.calc?.resetDate)?.calc?.resetDate ?? null,
+  };
 }
 
 // ── Euribor update (the key yearly action) ──────────────────────────────────
 export function EuriborUpdateDialog({
   visible,
-  mortgageId,
+  inputs,
   defaultEffectiveMonth,
   lastEuribor,
-  previewLoans,
   currency,
   onClose,
   onSaved,
 }: {
   visible: boolean;
-  mortgageId: string;
+  inputs: MortgageProjectionInputsResult;
   defaultEffectiveMonth: string;
   lastEuribor: number;
-  previewLoans: PreviewLoan[];
   currency: Currency;
   onClose: () => void;
   onSaved: (msg: string) => void;
@@ -109,14 +137,17 @@ export function EuriborUpdateDialog({
     onClose();
   };
 
-  const oldTotal = previewLoans.reduce((s, l) => s + recomputeAnnuityPayment(l.balance, lastEuribor + l.margin, l.remainingMonths), 0);
-  const newTotal = previewLoans.reduce((s, l) => s + recomputeAnnuityPayment(l.balance, euribor + l.margin, l.remainingMonths), 0);
-  const delta = newTotal - oldTotal;
+  const preview = useMemo(
+    () => (visible ? previewRate(inputs, effectiveDate, euribor) : null),
+    [visible, inputs, effectiveDate, euribor]
+  );
+  const delta = preview ? Math.round((preview.after - preview.before) * 100) / 100 : 0;
+  const margin = inputs.mortgage.loans[0]?.margin ?? 0;
 
   const save = async () => {
     setSaving(true);
     setError('');
-    const res = await setMortgageRate(mortgageId, { effectiveDate, euriborRate: euribor });
+    const res = await setMortgageRate(inputs.mortgage.id, { effectiveDate, euriborRate: euribor });
     setSaving(false);
     if (res.success) {
       notifyDataChanged();
@@ -160,13 +191,14 @@ export function EuriborUpdateDialog({
         <div>
           <label htmlFor={`${uid}-effective-from`} className="text-sm font-medium">Effective from</label>
           <MonthPicker inputId={`${uid}-effective-from`} value={effectiveDate} onChange={setEffectiveDate} />
+          <HelpTip text="The first payment with the new amount. Banks usually send notice first, so it can be a month or two after the reset date." />
         </div>
 
-        <div className="p-3 rounded-lg surface-ground text-sm">
+        {preview && <div className="p-3 rounded-lg surface-ground text-sm">
           <div className="flex items-center justify-between">
             <span className="text-muted-foreground">Loan payment (principal + interest)</span>
             <span>
-              {formatCurrency(oldTotal, currency)} → <span className="font-semibold">{formatCurrency(newTotal, currency)}</span>
+              {formatCurrency(preview.before, currency)} → <span className="font-semibold">{formatCurrency(preview.after, currency)}</span>
             </span>
           </div>
           <div className="mt-2">
@@ -175,10 +207,18 @@ export function EuriborUpdateDialog({
               severity={delta > 0 ? 'danger' : delta < 0 ? 'success' : 'info'}
             />
             <span className="ml-2 text-muted-foreground">
-              {delta > 0 ? 'goes up' : delta < 0 ? 'goes down' : 'no change'} at the new rate ({formatRate(euribor + (previewLoans[0]?.margin ?? 0))})
+              {delta > 0 ? 'goes up' : delta < 0 ? 'goes down' : 'no change'} at the new rate ({formatRate(euribor + margin, 3)})
             </span>
           </div>
-        </div>
+          {preview.resetDate && preview.catchUp !== 0 && (
+            <p className="mt-2 text-muted-foreground">
+              In {formatYearMonth(effectiveDate)} the bank also {preview.catchUp > 0 ? 'adds' : 'gives back'}{' '}
+              {formatCurrency(Math.abs(preview.catchUp), currency)} of interest for the days since{' '}
+              {formatDayMonth(preview.resetDate)}, when the new rate started. The payment stays the same;{' '}
+              {preview.catchUp > 0 ? 'less' : 'more'} of it pays off the loan that month.
+            </p>
+          )}
+        </div>}
 
         {error && <Message severity="error" text={error} />}
       </div>

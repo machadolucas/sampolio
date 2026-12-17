@@ -756,6 +756,7 @@
   --animate-fade-in: fade-in 180ms var(--ease-fluid);
   --animate-rise-in: rise-in 250ms var(--ease-fluid);
   --animate-scale-in: scale-in 160ms var(--ease-fluid);
+  --animate-grow-x: grow-x 250ms var(--ease-fluid);
 
   @keyframes fade-in {
     from {
@@ -773,6 +774,12 @@
     to {
       opacity: 1;
       transform: none;
+    }
+  }
+  /* A bar filling from the left to the scaleX() its own style sets. */
+  @keyframes grow-x {
+    from {
+      transform: scaleX(0);
     }
   }
   @keyframes scale-in {

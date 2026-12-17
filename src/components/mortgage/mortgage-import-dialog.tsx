@@ -93,7 +93,7 @@ export function MortgageImportDialog({
         errors.push(`Line ${i + 1}: non-numeric value`);
         return;
       }
-      entries.push({ loanId, yearMonth: month, remaining: Math.abs(remaining), repayment: Math.abs(repayment), interest: Math.abs(interest), insurance: Math.abs(insurance), subsidy: Math.abs(subsidy) });
+      entries.push({ loanId, yearMonth: month, remaining: Math.abs(remaining), repayment: Math.abs(repayment), interest: Math.abs(interest), insurance: Math.abs(insurance), subsidy });
     });
     return { entries, errors };
   }, [text, loanLookup]);
@@ -146,7 +146,7 @@ export function MortgageImportDialog({
           <li><b>month</b>: YYYY-MM · <b>loan</b>: {loanNames}</li>
           <li><b>remaining</b>: balance left after the month · <b>repayment</b>: the bank&apos;s total charge for the loan (incl. insurance)</li>
           <li><b>interest</b> and <b>insurance</b>: that month&apos;s amounts (positive numbers)</li>
-          <li><b>subsidy</b> (optional): government ASP interest subsidy that month — leave blank or 0 when none</li>
+          <li><b>subsidy</b> (optional): government ASP interest subsidy that month — leave blank or 0 when none, negative if the bank took some back</li>
         </ul>
         <div className="mt-1">Example:<br /><code className="whitespace-pre">{example}</code></div>
       </div>

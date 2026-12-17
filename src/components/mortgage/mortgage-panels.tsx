@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { Calculator } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Tag } from "@/components/ui/tag";
 import { ProgressBar } from "@/components/ui/progress-bar";
@@ -20,6 +22,7 @@ import {
   formatDayMonth,
 } from "@/lib/constants";
 import { MortgageOwnershipSankey } from "@/components/mortgage/mortgage-sankey";
+import type { ExplainTarget } from "@/components/mortgage/mortgage-month-explainer";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
 import type {
@@ -154,12 +157,14 @@ export function MyMortgageSummaryCard({
   currency,
   currentMonth,
   currentUserId,
+  onExplain,
 }: {
   months: MortgageProjectionMonth[];
   mortgage: SharedMortgage;
   currency: Currency;
   currentMonth: string;
   currentUserId?: string;
+  onExplain: (target: ExplainTarget) => void;
 }) {
   const row = findCurrentRow(months, currentMonth);
   const pos = row?.members.find((p) => p.userId === currentUserId);
@@ -197,6 +202,14 @@ export function MyMortgageSummaryCard({
           valueClass="text-green-500"
         />
       </div>
+      <Button
+        label="How is this calculated?"
+        icon={<Calculator size={16} />}
+        outlined
+        size="small"
+        className="mt-4"
+        onClick={() => onExplain({ yearMonth: row.yearMonth })}
+      />
     </Card>
   );
 }
@@ -436,12 +449,14 @@ export function SubLoanCard({
   currency,
   currentMonth,
   isSimple,
+  onExplain,
 }: {
   loan: MortgageLoan;
   months: MortgageProjectionMonth[];
   currency: Currency;
   currentMonth: string;
   isSimple: boolean;
+  onExplain: (target: ExplainTarget) => void;
 }) {
   const row = findCurrentRow(months, currentMonth);
   const loanRow = row?.loans.find((l) => l.loanId === loan.id);
@@ -513,6 +528,17 @@ export function SubLoanCard({
           </div>
         )}
       </div>
+      {row && loanRow?.calc && (
+        <Button
+          label="How is this calculated?"
+          icon={<Calculator size={16} />}
+          outlined
+          size="small"
+          className="mt-4"
+          aria-label={`How is this calculated? ${loan.label}`}
+          onClick={() => onExplain({ yearMonth: row.yearMonth, loanId: loan.id })}
+        />
+      )}
     </Card>
   );
 }

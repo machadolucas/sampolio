@@ -9,7 +9,7 @@ mechanics live in [`features.md`](features.md), [`projections-and-reconciliation
 
 | Layer | Package | Version (package.json) |
 |---|---|---|
-| Framework | `next` | 16.4.6 (App Router, `cacheComponents: true`) |
+| Framework | `next` | 16.5.1 (App Router, `cacheComponents: true`) |
 | UI runtime | `react` / `react-dom` | 19.3.1 |
 | Language | `typescript` | 6.0.3 (strict) |
 | Components | App-owned shadcn/Base UI source | `@base-ui/react` 1.9.0; `@tanstack/react-table` 9.3.1; `@daypicker/react` 10.0.2; Lucide 1.72.0 |
@@ -710,7 +710,8 @@ motion library), and it must never gate input. The primitives:
   `ease-fluid`/`ease-snap` utilities). Never hardcode new durations/curves — consume the tokens
   (CSS files use `var(--motion-*)`).
 - **Entrance utilities** — `animate-fade-in` (180ms opacity), `animate-rise-in` (250ms opacity +
-  8px rise), `animate-scale-in` (160ms; command palette). They're *mount* animations with the
+  8px rise), `animate-scale-in` (160ms; command palette), `animate-grow-x` (250ms; a bar filling
+  from the left to its own `scaleX()`). They're *mount* animations with the
   default `none` fill — NEVER add `forwards`/`both`: a filled entrance keeps the element
   permanently promoted (own stacking context/composited layer), which breaks `backdrop-filter`
   on glass headers above it (content stays crisp instead of blurring). Apply to a wrapper that

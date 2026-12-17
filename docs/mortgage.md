@@ -34,9 +34,10 @@ mortgage_member_index      # userId → mortgageIds reverse index
 **Types** (`src/types/index.ts`): `SharedMortgage` (name, currency, `housePrice`,
 `rateResetMonth`/`rateResetDay` — default 12 / 14 set in `createMortgage`, `loans[]`,
 `members[]`, `isArchived`), `MortgageLoan` (kind `'asp' | 'regular'`, `initialPrincipal`,
-`startDate`, `originalTermMonths`, `paymentMode` `'annuity-fixed-term' | 'fixed-payment'`,
+`startDate`, `originalTermMonths` (payments from `startDate` to the last one), `paymentMode` `'annuity-fixed-term' | 'fixed-payment'`,
 `margin`, `dayCount` `'actual/360' | '30E/360'`, optional `paymentDayOfMonth`,
-`currentMonthlyPayment`, `aspSubsidy`), `MortgageMember` (denormalized `email`/`name`,
+`currentMonthlyPayment`, `aspSubsidy`). `rateResetMonth`/`rateResetDay` is the first day a
+year's new rate accrues. `MortgageMember` (denormalized `email`/`name`,
 `role` `'owner' | 'member'`, `initialPayment`, `loanSharePercent`,
 `ownershipTargetPercent`, optional `linkedAccountId`).
 
@@ -73,18 +74,29 @@ where `input = { mortgage, rates, costs, extraPayments, snapshots, actuals? }`.
   payoff get a zero row. A safety guard caps the loop at `originalTermMonths × 2 + 24`.
 - **Emission from genesis**: the schedule always starts at `getMortgageStartDate`
   (earliest loan `startDate`), so the ledger shows full history — no anchor trimming.
-- **Interest** = `balance × (rate/100) × dayCountFraction`. `dayCountFraction` is
-  `1/12` for `30E/360`; for `actual/360` it is exact debit-to-debit days `/ 360` when
-  `paymentDayOfMonth` is set (clamped to month length), else calendar days of the period
-  month `/ 360`.
+- **Interest** = `balance × rate × days / 360`, rounded to the cent in exact integer
+  arithmetic (`accrueCents`). `getInterestDays` gives the days: 30 for `30E/360`; for
+  `actual/360` with `paymentDayOfMonth` set, the days between the two real debits
+  (`getDebitDate` in `src/lib/banking-days.ts`, which rolls a weekend or Finnish bank
+  holiday to the next banking day); without a payment day, the calendar days of the period
+  month, which is only an approximation.
+- **Whole cents**: interest, principal, balance and installment are whole cents every
+  month, as the bank books them. Interest, catch-up and subsidy are rounded separately.
+- **Rate-reset catch-up** (`resetSegments`): a bank's notice period puts the first payment
+  on a new rate later than the reset date. With real debit dates, that payment also carries
+  the rate difference for the days from the reset date to the previous debit, on the
+  balances of that time (negative when the rate fell). A reset inside the current period
+  splits the period instead. A reset more than `MAX_CATCH_UP_PERIODS` (3) payments back
+  belongs to an off-cycle entry and is ignored.
 - **Rate resolution** (`getEffectiveAnnualRate`): the most recent `MortgageRateEntry`
   with `effectiveDate <= month`, plus the loan's `margin`. Months before the first entry
   fall back to the earliest entry; with no entries at all, just the margin.
   `euriborRate` is stored **excluding** the margin.
 - **Annuity reset** (`annuity-fixed-term`, Finnish *tasaerä*): whenever the effective
-  rate changes between months, the level P+I payment is recomputed via
-  `recomputeAnnuityPayment(balance, rate, originalTermMonths − monthsSinceStart)` so the
-  maturity stays fixed. Between resets the installment is constant.
+  rate changes between months, `solveLevelPayment` finds the smallest whole-cent P+I
+  payment that clears the balance by the last payment, over the real days of every
+  remaining period, so the maturity stays fixed and the last installment is slightly
+  smaller. Between resets the installment is constant.
   `fixed-payment` mode uses `currentMonthlyPayment` and never recomputes.
   `currentMonthlyPayment` also seeds month 1's level payment when present.
 - **Time-effective costs** (`getEffectiveCost`): a `MortgageCostEntry` applies from its
@@ -95,20 +107,21 @@ where `input = { mortgage, rates, costs, extraPayments, snapshots, actuals? }`.
   is per-person (see §4). `calculateMortgageProjection` charges both mortgage-level fees
   only in months where at least one loan is active (`anyLoanActive`) — never before the
   first loan starts or after the last is paid off.
-- **ASP subsidy** (`computeAspSubsidy`): only for `kind === 'asp'` loans with
+- **ASP subsidy** (`getAspSubsidyRate`): only for `kind === 'asp'` loans with
   `aspSubsidy.enabled`, within `eligibilityYears × 12` months of the loan start, and only
-  when the effective rate exceeds `thresholdRate`. Then
-  `subsidy = interestAccrued × ((rate − threshold) / rate) × subsidyShare`;
-  `interestPaid = interestAccrued − subsidy`.
-- **Payoff month**: `projectLoan` caps `scheduledPayment` at `balance + interestPaid`,
-  so the final month charges only what is left (after a shorten-term extra payment, in
-  `fixed-payment` mode, or with an `actual/360` residual at maturity).
+  when the effective rate exceeds `thresholdRate`. The state then pays
+  `(rate − threshold) × subsidyShare` of the annual rate. It lowers what is charged
+  (`scheduledPayment = installment − subsidy`) and never speeds up the principal. A
+  catch-up corrects earlier subsidy too, so a month's subsidy can be negative.
+- **Payoff month**: `projectLoan` caps the installment at `balance + interestAccrued`,
+  so the final month charges only what is left.
 - **Extra payments** (`MortgageExtraPayment`): applied in their month on top of the
   scheduled principal, capped so the balance never goes negative. `mode: 'shorten-term'`
   keeps the installment (loan finishes earlier); `'lower-payment'` re-annuitizes the
   reduced balance over the remaining term after the month, shrinking future installments.
 - **Per-month output** (`MortgageProjectionMonth`): per-loan rows
-  (`MortgageLoanProjectionMonth`, incl. `isActual`), summary totals (`totalRemaining`,
+  (`MortgageLoanProjectionMonth`, incl. `isActual` and `calc`, the debit dates, interest
+  segments and installment behind the figures), summary totals (`totalRemaining`,
   `totalRepayment` = Σ P+I, `totalCharge` = Σ full bank charge, `totalInterest`,
   `totalSubsidy`, `totalInsurance`, mortgage-level `invoicingFee`/`serviceFee`), running
   cumulatives (`cumPrincipalPaid` etc.), `isHistorical`, `isAllActual`, and per-member
@@ -119,8 +132,8 @@ where `input = { mortgage, rates, costs, extraPayments, snapshots, actuals? }`.
 
 **`MortgageActualEntry`** — one recorded bank month per loan: `remaining` (end-of-month
 balance), `repayment` (the bank's **full** charge incl. insurance + invoicing share),
-`interest` (after subsidy), `insurance`, `subsidy` (defaults to 0). All positive
-magnitudes.
+`interest` (after subsidy), `insurance`, `subsidy` (defaults to 0; negative when the bank
+takes some back). The others are positive magnitudes.
 
 When `projectLoan` finds an actual for a loan-month it uses the figures **verbatim**
 instead of computing them: `endingPrincipal = max(0, remaining)`,
@@ -128,7 +141,11 @@ instead of computing them: `endingPrincipal = max(0, remaining)`,
 `scheduledPayment = repayment − insurance − invoicingFeeShare`. This makes the historical
 ledger exact (see §7).
 
-**Forecast carry-forward**: each actual also sets `levelPayment = scheduledPayment`, so
+The row's `calc` still holds what the bank's rule gives for a recorded month, which is how
+the explainer (§6) finds a month that was saved from an estimate.
+
+**Forecast carry-forward**: each actual also sets the level payment to
+`scheduledPayment + subsidy`, so
 forecast months after the last actual hold the bank's current P+I installment until the
 next Euribor reset re-annuitizes it — forecasts do not drift back to the model's own
 annuity.
@@ -243,12 +260,24 @@ the shared currency formatter, including Demo-mode masking.
   `mortgage-history-strips.tsx`): enter the new `euriborRate` and pick its
   **effective-from month**. The engine applies a rate from its `effectiveDate` month
   with no built-in lag — banks apply a reset only after their notice period (e.g. a
-  mid-December fixing hits payments from ~February), so the user encodes that lag in the
-  chosen month. The dialog previews the new total installment via
-  `recomputeAnnuityPayment`.
+  mid-December reset hits payments from ~February), so the user encodes that lag in the
+  chosen month. `suggestRateMonth` (`mortgage-utils.ts`) prefills it with the delay of the
+  latest entered reset. The preview runs the engine with the candidate rate, so it shows the
+  installment the schedule will use plus any catch-up in the first payment.
+- **Loan terms** (`mortgage-terms-dialog.tsx`): payment day and last payment month per
+  loan, and the rate reset date, via `updateMortgageLoan` / `updateMortgage`. These are
+  what makes the schedule match the bank's payment plan to the cent.
+- **"How is this calculated?"** (`mortgage-month-explainer.tsx` over the pure
+  `src/lib/mortgage-explain.ts`): steps through one loan-month (days → interest → new rate,
+  only in a reset month → payment) with the row's own `calc` figures. Opened from each loan
+  card, the Simple-mode summary card and a month in the ledger. For a recorded month it
+  compares the bank's interest with the rule (one cent of tolerance) and links a mismatch to
+  Reconcile. The first payment is not checked, since the drawdown date isn't stored, and
+  neither is a loan without a payment day.
 - **Per-month reconcile** (`mortgage-reconcile-dialog.tsx`): the everyday path. Opened
   from a "Reconcile" button / per-row ✓ on elapsed forecast rows, prefilled with the
-  projected per-loan figures so a no-drift month is a one-click confirm. Confirm calls
+  projected per-loan figures beside the debit date and days of interest, to be compared
+  with the bank statement. Confirm calls
   `reconcileMortgageMonth(mortgageId, entries)` → `bulkSetActuals(…, replaceAll=false)`
   (upsert; other months untouched), flipping the month forecast → actual. The ↩ on an
   actual row calls `revertMortgageMonth(mortgageId, yearMonth)` →
@@ -257,7 +286,7 @@ the shared currency formatter, including Demo-mode masking.
   `month, loan, remaining, repayment, interest, insurance[, subsidy]` — the 7th
   `subsidy` column is optional (blank ⇒ €0). The loan token matches a loan **id, kind,
   or label** (case-insensitive); a header row is skipped; numbers accept fi formats
-  (`1 234,56`); values are taken as absolute magnitudes. A "Replace all existing imported
+  (`1 234,56`); values are taken as absolute magnitudes, except the signed subsidy. A "Replace all existing imported
   history" checkbox (default **on**) maps to `importMortgageActuals`'s `replaceAll`,
   which clears all actuals before writing. `clearMortgageActuals` drops everything.
 - **Correct a balance** (`DriftAdjustmentDialog` in `mortgage-dialogs.tsx`): records a
@@ -291,16 +320,22 @@ runs the same engine against a reference spreadsheet's "Loan progress" table
 spanning 41 months:
 
 - **Auto-model accuracy** (no actuals): total remaining balance within **0.7%** at every
-  checkpoint; per-loan split at the current month within **~€700**; each member's
-  `monthlyDeposit` within **~€12**. The residual is the bank's irregular early payments
-  (interest-only start) that a clean annuity cannot reproduce.
+  checkpoint; each member's `monthlyDeposit` within **~€12**. The residual is the bank's
+  irregular early payments (interest-only start) that no terms can predict.
+- **Prediction from one payment**: seeded with the first normal payment, the engine stays
+  within **€0.05** per loan for the next 37 months, through three rate resets.
+- **Bank parity** (`mortgage-bank-parity.local.test.ts`, also gitignored): every date and
+  amount of the bank's own repayment schedule to maturity (252 rows per loan), and seven
+  booked months per loan, match **to the cent**.
 - **Exactness with actuals**: with the bank's recorded rows imported, the ledger
   reproduces the spreadsheet **to the cent** (`toBeCloseTo(…, 2)`) — remaining balances,
   `totalInterest`, `totalCharge`, and member deposits — including the interest-only
   genesis month (zero principal), with `isActual`/`isAllActual` flagged.
-- **Unit behaviors**: day-count fractions (30E/360 = 1/12; actual/360 calendar-day and
-  exact debit-span variants), annuity closed form, time-effective rate/cost lookups, ASP
-  subsidy activation above threshold (and zero below / for regular loans), both
+- **Unit behaviors**: interest days (30E/360 = 30; actual/360 calendar-day and
+  debit-to-debit variants, weekend and holiday rolls), the level-payment solver, rate-reset
+  catch-up, split period and off-cycle entry, time-effective rate/cost lookups, ASP
+  subsidy activation above threshold (and zero below / for regular loans) and its effect on
+  the charge only, the explainer's steps and recorded-month check, both
   extra-payment modes, drift snapshots re-basing the month while leaving earlier history
   untouched, ownership identities (stakes sum to house price; `equity = stake − liability`
   exactly; ownership converges to 50/50 at payoff).

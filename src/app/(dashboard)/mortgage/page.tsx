@@ -2,7 +2,7 @@
 
 import { PageHeader, ControlGroup } from '@/components/ui/page-header';
 
-import { CirclePlus, Percent, RefreshCw, Trash2, TriangleAlert, Upload, Users } from 'lucide-react';
+import { CirclePlus, FileText, Percent, RefreshCw, Trash2, TriangleAlert, Upload, Users } from 'lucide-react';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
@@ -22,7 +22,7 @@ import { useToast } from '@/components/providers/toast-provider';
 import { getMyMortgages, getMortgageProjectionInputs, deleteMortgage, revertMortgageMonth } from '@/lib/actions/shared-mortgages';
 import type { MortgageProjectionInputsResult } from '@/lib/actions/shared-mortgages';
 import { calculateMortgageProjection, getMortgageStartDate, getPayoffMonth } from '@/lib/mortgage-projection';
-import { isEuriborUpdateDue } from '@/lib/mortgage-utils';
+import { isEuriborUpdateDue, suggestRateMonth } from '@/lib/mortgage-utils';
 import { addMonths, compareYearMonths, getCurrentYearMonth, getMonthsBetween } from '@/lib/projection';
 import type { TimeHorizon } from '@/types';
 import { MortgageHeroCard, MyMortgageSummaryCard, OwnershipBalancePanel, SubLoanCard } from '@/components/mortgage/mortgage-panels';
@@ -32,6 +32,8 @@ import { MortgageTransferComparison } from '@/components/mortgage/mortgage-trans
 import { MortgageSetupWizard } from '@/components/mortgage/mortgage-setup-wizard';
 import { MortgageImportDialog } from '@/components/mortgage/mortgage-import-dialog';
 import { MortgageReconcileDialog } from '@/components/mortgage/mortgage-reconcile-dialog';
+import { LoanTermsDialog } from '@/components/mortgage/mortgage-terms-dialog';
+import { MortgageMonthExplainer, type ExplainTarget } from '@/components/mortgage/mortgage-month-explainer';
 import { EuriborUpdateDialog, DriftAdjustmentDialog, ExtraPaymentDialog, MortgageMembersDialog } from '@/components/mortgage/mortgage-dialogs';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
 // The mortgage page renders seven Chart.js charts. Code-split them into a single
@@ -79,6 +81,8 @@ export default function MortgagePage() {
   const [setupOpen, setSetupOpen] = useState(false);
   const [euriborOpen, setEuriborOpen] = useState(false);
   const [driftOpen, setDriftOpen] = useState(false);
+  const [termsOpen, setTermsOpen] = useState(false);
+  const [explain, setExplain] = useState<ExplainTarget | null>(null);
   const [extraOpen, setExtraOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -144,20 +148,6 @@ export default function MortgagePage() {
     () => months.find((m) => m.yearMonth === currentMonth) ?? [...months].reverse().find((m) => m.isHistorical),
     [months, currentMonth]
   );
-
-  const previewLoans = useMemo(() => {
-    if (!inputs || !currentRow) return [];
-    return inputs.mortgage.loans.map((loan) => {
-      const lr = currentRow.loans.find((l) => l.loanId === loan.id);
-      const monthsSinceStart = getMonthsBetween(loan.startDate, currentMonth);
-      return {
-        label: loan.label,
-        balance: lr?.endingPrincipal ?? loan.initialPrincipal,
-        remainingMonths: Math.max(1, loan.originalTermMonths - monthsSinceStart),
-        margin: loan.margin,
-      };
-    });
-  }, [inputs, currentRow, currentMonth]);
 
   const expectedByLoan = useMemo(() => {
     const map: Record<string, number> = {};
@@ -234,6 +224,7 @@ export default function MortgagePage() {
         { label: 'Update Euribor rate', icon: <Percent size={16} />, command: () => setEuriborOpen(true) },
         { label: 'Make an extra payment', icon: <CirclePlus size={16} />, command: () => setExtraOpen(true) },
         { label: 'Correct a balance', icon: <RefreshCw size={16} />, command: () => setDriftOpen(true) },
+        { label: 'Loan terms', icon: <FileText size={16} />, command: () => setTermsOpen(true) },
       ],
     },
     {
@@ -286,14 +277,14 @@ export default function MortgagePage() {
             {/* Simple mode leads with the member's personal picture; the per-loan
                 detail cards stay in Advanced (the Charts/Schedule tabs cover them). */}
             {isSimple && (
-              <MyMortgageSummaryCard months={months} mortgage={mortgage} currency={mortgage.currency} currentMonth={currentMonth} currentUserId={userId} />
+              <MyMortgageSummaryCard months={months} mortgage={mortgage} currency={mortgage.currency} currentMonth={currentMonth} currentUserId={userId} onExplain={setExplain} />
             )}
             <MortgageHeroCard months={months} mortgage={mortgage} currency={mortgage.currency} currentMonth={currentMonth} nextResetDate={euriborDue?.nextResetDate ?? new Date()} payoffMonth={payoffMonth} />
             <OwnershipBalancePanel months={months} mortgage={mortgage} currency={mortgage.currency} currentUserId={userId} currentMonth={currentMonth} isSimple={!!isSimple} />
             {!isSimple && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {mortgage.loans.map((loan) => (
-                  <SubLoanCard key={loan.id} loan={loan} months={months} currency={mortgage.currency} currentMonth={currentMonth} isSimple={!!isSimple} />
+                  <SubLoanCard key={loan.id} loan={loan} months={months} currency={mortgage.currency} currentMonth={currentMonth} isSimple={!!isSimple} onExplain={setExplain} />
                 ))}
               </div>
             )}
@@ -362,6 +353,7 @@ export default function MortgagePage() {
                 isSimple={!!isSimple}
                 onReconcile={setReconcileYM}
                 onRevert={handleRevert}
+                onExplain={(yearMonth) => setExplain({ yearMonth })}
               />
             </Card>
             {!isSimple && (
@@ -390,10 +382,9 @@ export default function MortgagePage() {
       {/* Dialogs */}
       <EuriborUpdateDialog
         visible={euriborOpen}
-        mortgageId={mortgage.id}
-        defaultEffectiveMonth={euriborDue?.resetYearMonth ?? currentMonth}
+        inputs={inputs}
+        defaultEffectiveMonth={euriborDue ? suggestRateMonth(inputs.rates, euriborDue.resetYearMonth) : currentMonth}
         lastEuribor={inputs.rates[inputs.rates.length - 1]?.euriborRate ?? 0}
-        previewLoans={previewLoans}
         currency={mortgage.currency}
         onClose={() => setEuriborOpen(false)}
         onSaved={(msg) => { setEuriborOpen(false); toast(msg); }}
@@ -436,6 +427,21 @@ export default function MortgagePage() {
         currency={mortgage.currency}
         onClose={() => setReconcileYM(null)}
         onSaved={(msg) => { setReconcileYM(null); toast(msg); }}
+      />
+      <LoanTermsDialog
+        visible={termsOpen}
+        mortgage={mortgage}
+        onClose={() => setTermsOpen(false)}
+        onSaved={(msg) => { setTermsOpen(false); toast(msg); }}
+      />
+      <MortgageMonthExplainer
+        target={explain}
+        months={months}
+        mortgage={mortgage}
+        currency={mortgage.currency}
+        onClose={() => setExplain(null)}
+        onReconcile={(yearMonth) => { setExplain(null); setReconcileYM(yearMonth); }}
+        onOpenTerms={() => { setExplain(null); setTermsOpen(true); }}
       />
     </div>
   );

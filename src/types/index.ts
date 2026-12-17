@@ -713,11 +713,11 @@ export interface MortgageLoan {
   kind: MortgageLoanKind;
   initialPrincipal: number; // genesis principal, e.g. 100000 / 120000
   startDate: YearMonth; // first amortization month
-  originalTermMonths: number; // used to recompute the annuity at each reset
+  originalTermMonths: number; // number of monthly payments from startDate to maturity
   paymentMode: MortgagePaymentMode;
   margin: number; // pp added on top of Euribor, e.g. 0.4
   dayCount: MortgageDayCount;
-  paymentDayOfMonth?: number; // day the bank debits (e.g. 14); drives exact actual/360 spans
+  paymentDayOfMonth?: number; // agreed debit day (rolls to the next banking day); drives exact actual/360 spans
   currentMonthlyPayment?: number; // last known principal+interest payment; seeds/overrides month 1
   aspSubsidy?: MortgageAspSubsidyConfig; // meaningful only when kind === 'asp'
 }
@@ -795,7 +795,7 @@ export interface MortgageActualEntry {
   repayment: number; // the bank's total charge for the loan this month (incl insurance + invoicing share)
   interest: number; // interest paid this month (after any subsidy)
   insurance: number; // insurance paid this month
-  subsidy: number; // government interest subsidy this month (e.g. ASP)
+  subsidy: number; // government interest subsidy this month (e.g. ASP); negative when the bank takes some back
   createdAt: string;
 }
 
@@ -805,7 +805,7 @@ export interface SharedMortgage {
   currency: Currency;
   housePrice: number;
   rateResetMonth: number; // 1-12, e.g. 12 (December)
-  rateResetDay: number; // 1-31, e.g. 14
+  rateResetDay: number; // 1-31, first day a new rate accrues, e.g. 15
   loans: MortgageLoan[];
   members: MortgageMember[];
   isArchived: boolean;
@@ -940,6 +940,37 @@ export interface ImportMortgageActualsRequest {
 }
 
 // ---------- Projection output types ----------
+/** One stretch of days that interest was charged for, at one rate on one balance. */
+export interface MortgageInterestSegment {
+  /** 'catch-up' re-prices days an earlier payment already charged at the old rate. */
+  kind: 'period' | 'catch-up';
+  periodFrom: string; // YYYY-MM-DD, start of the interest period these days belong to
+  from: string; // YYYY-MM-DD, first day that counts
+  to: string; // YYYY-MM-DD, not counted
+  days: number;
+  rate: number; // annual %; for a catch-up, the difference from the rate already charged
+  balance: number;
+  amount: number; // rounded to the cent
+}
+
+/**
+ * How the bank's rules arrive at a loan-month, for the "How is this calculated?"
+ * explainer. Present for recorded months too, where `interest` is what the rule
+ * gives and the row's own figures are what the bank recorded.
+ */
+export interface MortgageLoanCalculation {
+  usesDebitDates: boolean; // false ⇒ no payment day set, days are the calendar month's
+  isFirstPayment: boolean; // the first period really starts at the drawdown, which isn't stored
+  nominalDebit: string; // agreed payment date, YYYY-MM-DD
+  debit: string; // the banking day it is charged, YYYY-MM-DD
+  nominalDayOff: string | null; // 'weekend' or a holiday's name when the agreed date isn't a banking day
+  segments: MortgageInterestSegment[];
+  resetDate: string | null; // set in the first month on a new rate, when the reset date applied
+  interest: number; // sum of the segments, before any subsidy
+  subsidy: number; // by the rule; negative when a catch-up takes earlier subsidy back
+  installment: number; // principal + interest, before any subsidy
+}
+
 export interface MortgageLoanProjectionMonth {
   loanId: string;
   startingPrincipal: number;
@@ -947,7 +978,7 @@ export interface MortgageLoanProjectionMonth {
   periodDays: number;
   scheduledPayment: number; // principal + interest portion for the month
   interestAccrued: number;
-  subsidy: number; // ASP subsidy applied this month (reduces interest paid)
+  subsidy: number; // ASP subsidy applied this month (lowers the charge, not the principal)
   interestPaid: number; // interestAccrued - subsidy
   principalPaid: number;
   extraPayment: number;
@@ -956,6 +987,7 @@ export interface MortgageLoanProjectionMonth {
   monthlyCharge: number; // total bank charge for the loan = P+I + invoicing share + insurance + extra
   endingPrincipal: number;
   isActual: boolean; // true when this row came from a recorded actual
+  calc?: MortgageLoanCalculation; // absent for months the loan isn't running
 }
 
 export interface MortgageMemberPosition {

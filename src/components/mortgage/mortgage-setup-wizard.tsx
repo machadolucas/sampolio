@@ -29,14 +29,15 @@ interface LoanDraft {
   paymentMode: MortgagePaymentMode;
   margin: number;
   dayCount: MortgageDayCount;
+  paymentDay: number | null;
   insuranceMonthly: number;
   aspEnabled: boolean;
 }
 
 function defaultLoans(startMonth: string): LoanDraft[] {
   return [
-    { label: 'ASP loan', kind: 'asp', initialPrincipal: 0, startDate: startMonth, termYears: 25, paymentMode: 'annuity-fixed-term', margin: 0.4, dayCount: 'actual/360', insuranceMonthly: 0, aspEnabled: false },
-    { label: 'Regular loan', kind: 'regular', initialPrincipal: 0, startDate: startMonth, termYears: 25, paymentMode: 'annuity-fixed-term', margin: 0.4, dayCount: 'actual/360', insuranceMonthly: 0, aspEnabled: false },
+    { label: 'ASP loan', kind: 'asp', initialPrincipal: 0, startDate: startMonth, termYears: 25, paymentMode: 'annuity-fixed-term', margin: 0.4, dayCount: 'actual/360', paymentDay: 1, insuranceMonthly: 0, aspEnabled: false },
+    { label: 'Regular loan', kind: 'regular', initialPrincipal: 0, startDate: startMonth, termYears: 25, paymentMode: 'annuity-fixed-term', margin: 0.4, dayCount: 'actual/360', paymentDay: 1, insuranceMonthly: 0, aspEnabled: false },
   ];
 }
 
@@ -98,7 +99,7 @@ export function MortgageSetupWizard({
       loans: activeLoans.map((l) => ({
         label: l.label, kind: l.kind, initialPrincipal: l.initialPrincipal, startDate: l.startDate,
         originalTermMonths: l.termYears * 12, paymentMode: l.paymentMode, margin: l.margin, dayCount: l.dayCount,
-        insuranceMonthly: l.insuranceMonthly, aspEnabled: l.aspEnabled,
+        paymentDayOfMonth: l.paymentDay, insuranceMonthly: l.insuranceMonthly, aspEnabled: l.aspEnabled,
       })),
     });
     if (!parsed.success) {
@@ -120,6 +121,7 @@ export function MortgageSetupWizard({
       loans: activeLoans.map((l) => ({
         label: l.label, kind: l.kind, initialPrincipal: l.initialPrincipal, startDate: l.startDate,
         originalTermMonths: l.termYears * 12, paymentMode: l.paymentMode, margin: l.margin, dayCount: l.dayCount,
+        paymentDayOfMonth: l.paymentDay ?? undefined,
         aspSubsidy: l.kind === 'asp' && l.aspEnabled ? { enabled: true, thresholdRate: 3.8, subsidyShare: 0.7, eligibilityYears: 10 } : undefined,
       })),
       rates: [{ effectiveDate: genesis, euriborRate: initialEuribor }],
@@ -258,6 +260,10 @@ export function MortgageSetupWizard({
                 <div>
                   <label htmlFor={`${uid}-term-years-${i}`} className="text-xs text-muted-foreground">Term (years)</label>
                   <InputNumber inputId={`${uid}-term-years-${i}`} value={loan.termYears} onValueChange={(e) => updateLoan(i, { termYears: e.value ?? 25 })} className="w-full" />
+                </div>
+                <div>
+                  <label htmlFor={`${uid}-payment-day-${i}`} className="text-xs text-muted-foreground">Payment day of the month</label>
+                  <InputNumber inputId={`${uid}-payment-day-${i}`} value={loan.paymentDay} onValueChange={(e) => updateLoan(i, { paymentDay: e.value })} min={1} max={31} maxFractionDigits={0} className="w-full" />
                 </div>
                 <div>
                   <label htmlFor={`${uid}-margin-${i}`} className="text-xs text-muted-foreground">Margin</label>

@@ -3,11 +3,12 @@
  *
  * Auto-amortizes a Finnish-style mortgage made of one or more sub-loans
  * (e.g. an interest-subsidized ASP loan + a regular loan) from its genesis,
- * driven only by a yearly Euribor rate schedule. Interest accrues actual/360,
- * payments are level annuities recomputed at each rate reset to keep maturity
- * fixed (tasaerä). Time-effective fee/insurance schedules and one-off extra
- * payments are supported, and an observed balance ("drift snapshot") re-bases
- * the schedule from that month forward.
+ * driven only by a yearly Euribor rate schedule. Interest accrues actual/360
+ * between real debit dates and is rounded to the cent; payments are level
+ * installments re-solved at each rate reset to keep maturity fixed (tasaerä).
+ * Time-effective fee/insurance schedules and one-off extra payments are
+ * supported, and an observed balance ("drift snapshot") re-bases the schedule
+ * from that month forward.
  *
  * Pure functions, no I/O. Modeled on src/lib/wealth-projection.ts.
  */
@@ -22,10 +23,13 @@ import type {
   MortgageBalanceSnapshot,
   MortgageActualEntry,
   MortgageCostType,
+  MortgageInterestSegment,
   MortgageLoanProjectionMonth,
   MortgageProjectionMonth,
   MortgageMemberPosition,
 } from '@/types';
+import { format, isAfter } from 'date-fns';
+import { daysBetween, getBankHolidayName, getDebitDate } from './banking-days';
 import {
   parseYearMonth,
   addMonths,
@@ -44,34 +48,41 @@ function daysInMonth(yearMonth: YearMonth): number {
   return new Date(year, month, 0).getDate();
 }
 
-/** Calendar days between two debit dates (paymentDayOfMonth clamped to month length). */
-function daysBetweenDebits(prevMonth: YearMonth, periodMonth: YearMonth, day: number): number {
-  const { year: py, month: pm } = parseYearMonth(prevMonth);
-  const { year: cy, month: cm } = parseYearMonth(periodMonth);
-  const pd = Math.min(day, new Date(py, pm, 0).getDate());
-  const cd = Math.min(day, new Date(cy, cm, 0).getDate());
-  const prev = new Date(py, pm - 1, pd);
-  const cur = new Date(cy, cm - 1, cd);
-  return Math.round((cur.getTime() - prev.getTime()) / 86_400_000);
-}
-
 /**
- * Fraction of a year an interest period covers.
- * - 30E/360 → exactly 1/12.
- * - actual/360 → days/360 (exact day-span when paymentDayOfMonth is set,
- *   otherwise a calendar-month approximation that still captures 31-day-heavier
- *   and February-lighter months).
+ * Days of interest a period carries, on a 360-day year.
+ * - 30E/360 → always 30.
+ * - actual/360 → exact days between the two debits when paymentDayOfMonth is
+ *   set (each debit rolled to a banking day), otherwise the calendar days of
+ *   the period month, which is only an approximation.
  */
-export function dayCountFraction(
+export function getInterestDays(
   loan: Pick<MortgageLoan, 'dayCount' | 'paymentDayOfMonth'>,
   prevMonth: YearMonth,
   periodMonth: YearMonth
 ): number {
-  if (loan.dayCount === '30E/360') return 1 / 12;
-  const days = loan.paymentDayOfMonth
-    ? daysBetweenDebits(prevMonth, periodMonth, loan.paymentDayOfMonth)
-    : daysInMonth(periodMonth);
-  return days / 360;
+  if (loan.dayCount === '30E/360') return 30;
+  if (!loan.paymentDayOfMonth) return daysInMonth(periodMonth);
+  return daysBetween(
+    getDebitDate(prevMonth, loan.paymentDayOfMonth).debit,
+    getDebitDate(periodMonth, loan.paymentDayOfMonth).debit
+  );
+}
+
+// ============================================================
+// CENT ARITHMETIC
+// ============================================================
+
+const toCents = (amount: number) => Math.round(amount * 100);
+const roundCents = (amount: number) => toCents(amount) / 100;
+
+/**
+ * `balance × rate% × days / 360` in whole cents, rounded half away from zero.
+ * Balance, rate (1e-5 %) and days are multiplied as exact integers, so a value
+ * that sits on half a cent never rounds the wrong way through float drift.
+ */
+function accrueCents(balanceCents: number, annualRatePct: number, days: number): number {
+  const product = balanceCents * Math.round(annualRatePct * 1e5) * days;
+  return Math.sign(product) * Math.round(Math.abs(product) / 3.6e9);
 }
 
 // ============================================================
@@ -119,38 +130,149 @@ export function getEffectiveCost(
 // ============================================================
 
 /**
- * Standard level annuity payment (principal + interest) that amortizes
- * `balance` over `remainingMonths` at the given annual rate.
+ * The level installment (principal + interest) a bank sets at a rate reset: the
+ * smallest whole-cent payment that clears `balance` by the last payment, when
+ * interest accrues over the real number of days of each period.
+ *
+ * @param firstInterest interest due with the first payment (it can include a
+ *   rate-reset catch-up, so the caller computes it).
+ * @param laterPeriodDays interest days of every payment after the first.
  */
-export function recomputeAnnuityPayment(
+export function solveLevelPayment(
   balance: number,
   annualRatePct: number,
-  remainingMonths: number
+  firstInterest: number,
+  laterPeriodDays: number[]
 ): number {
-  const n = Math.max(1, Math.round(remainingMonths));
-  const i = annualRatePct / 100 / 12;
-  if (i <= 0) return balance / n;
-  return (balance * i) / (1 - Math.pow(1 + i, -n));
+  const startCents = toCents(balance);
+  const firstInterestCents = toCents(firstInterest);
+  const clearsLoan = (paymentCents: number): boolean => {
+    let due = startCents + firstInterestCents;
+    for (const days of laterPeriodDays) {
+      const remaining = due - paymentCents;
+      if (remaining <= 0) return true;
+      due = remaining + accrueCents(remaining, annualRatePct, days);
+    }
+    return due <= paymentCents;
+  };
+
+  let low = 1;
+  let high = Math.max(1, startCents + firstInterestCents); // one payment always clears it
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (clearsLoan(middle)) high = middle;
+    else low = middle + 1;
+  }
+  return low / 100;
 }
 
 /**
- * Government ASP interest subsidy for a month. Zero unless the loan is an
- * enabled ASP loan, still within its eligibility window, and the effective
- * rate exceeds the threshold — then the state pays `subsidyShare` of the
- * interest attributable to the rate above the threshold.
+ * The part of the annual rate (%) the state pays on an ASP loan. Zero unless
+ * the loan is an enabled ASP loan, still within its eligibility window, and the
+ * effective rate exceeds the threshold — then `subsidyShare` of the excess.
  */
-export function computeAspSubsidy(
-  loan: MortgageLoan,
+export function getAspSubsidyRate(
+  loan: Pick<MortgageLoan, 'kind' | 'aspSubsidy'>,
   effectiveAnnualRate: number,
-  interestAccrued: number,
   monthsSinceStart: number
 ): number {
   const cfg = loan.aspSubsidy;
   if (loan.kind !== 'asp' || !cfg?.enabled) return 0;
   if (monthsSinceStart >= cfg.eligibilityYears * 12) return 0;
-  if (effectiveAnnualRate <= cfg.thresholdRate || effectiveAnnualRate <= 0) return 0;
-  const excessFraction = (effectiveAnnualRate - cfg.thresholdRate) / effectiveAnnualRate;
-  return interestAccrued * excessFraction * cfg.subsidyShare;
+  return Math.max(0, effectiveAnnualRate - cfg.thresholdRate) * cfg.subsidyShare;
+}
+
+// ============================================================
+// RATE RESET
+// ============================================================
+
+/** A rate entered this many payments after its reset date is still caught up. */
+const MAX_CATCH_UP_PERIODS = 3;
+
+interface InterestPeriod {
+  from: Date;
+  to: Date;
+  balance: number;
+  rate: number;
+}
+
+type RateResetAnchor = Pick<SharedMortgage, 'rateResetMonth' | 'rateResetDay'>;
+
+/** The latest yearly reset date on or before `date`. */
+function latestResetDate({ rateResetMonth, rateResetDay }: RateResetAnchor, date: Date): Date {
+  const inYear = (year: number) =>
+    new Date(year, rateResetMonth - 1, Math.min(rateResetDay, new Date(year, rateResetMonth, 0).getDate()));
+  const sameYear = inYear(date.getFullYear());
+  return isAfter(sameYear, date) ? inYear(date.getFullYear() - 1) : sameYear;
+}
+
+const isoDate = (date: Date) => format(date, 'yyyy-MM-dd');
+
+function interestSegment(
+  kind: MortgageInterestSegment['kind'],
+  periodFrom: Date,
+  from: Date,
+  to: Date,
+  balance: number,
+  rate: number
+): MortgageInterestSegment {
+  const days = daysBetween(from, to);
+  return {
+    kind,
+    periodFrom: isoDate(periodFrom),
+    from: isoDate(from),
+    to: isoDate(to),
+    days,
+    rate,
+    balance,
+    amount: accrueCents(toCents(balance), rate, days) / 100,
+  };
+}
+
+/**
+ * Interest for the first payment on a new rate. The rate runs from the reset
+ * date, which a bank's notice period usually puts one or more payments earlier:
+ * those days were charged at the old rate, so their difference is added here.
+ * A reset inside the current period splits that period instead. Returns null
+ * when the reset is too far back to belong to this change (an off-cycle entry).
+ */
+function resetSegments(
+  period: InterestPeriod,
+  history: InterestPeriod[],
+  anchor: RateResetAnchor
+): { segments: MortgageInterestSegment[]; resetDate: Date } | null {
+  const resetDate = latestResetDate(anchor, period.to);
+  const previousRate = history[history.length - 1]?.rate;
+  if (previousRate === undefined) return null;
+
+  if (isAfter(resetDate, period.from)) {
+    return {
+      resetDate,
+      segments: [
+        interestSegment('period', period.from, period.from, resetDate, period.balance, previousRate),
+        interestSegment('period', period.from, resetDate, period.to, period.balance, period.rate),
+      ].filter((s) => s.days > 0),
+    };
+  }
+
+  const recent = history.slice(-MAX_CATCH_UP_PERIODS);
+  if (isAfter(recent[0].from, resetDate)) return null;
+  const catchUps = recent
+    .filter((past) => isAfter(past.to, resetDate))
+    .map((past) =>
+      interestSegment(
+        'catch-up',
+        past.from,
+        isAfter(resetDate, past.from) ? resetDate : past.from,
+        past.to,
+        past.balance,
+        period.rate - past.rate
+      )
+    );
+  return {
+    resetDate,
+    segments: [interestSegment('period', period.from, period.from, period.to, period.balance, period.rate), ...catchUps],
+  };
 }
 
 // ============================================================
@@ -165,6 +287,7 @@ interface LoanProjectionInput {
   snapshots: MortgageBalanceSnapshot[];
   actuals: MortgageActualEntry[];
   loanCount: number; // to split the mortgage-level invoicing fee
+  resetAnchor: RateResetAnchor;
 }
 
 interface LoanRowWithMonth {
@@ -182,7 +305,7 @@ function projectLoan(
   input: LoanProjectionInput,
   endDate: YearMonth
 ): LoanRowWithMonth[] {
-  const { loan, rates, costs, extraPayments, snapshots, actuals, loanCount } = input;
+  const { loan, rates, costs, extraPayments, snapshots, actuals, loanCount, resetAnchor } = input;
   const rows: LoanRowWithMonth[] = [];
 
   const extrasByMonth = new Map<YearMonth, MortgageExtraPayment[]>();
@@ -196,18 +319,29 @@ function projectLoan(
   const actualByMonth = new Map<YearMonth, MortgageActualEntry>();
   for (const ac of actuals) actualByMonth.set(ac.yearMonth, ac);
 
+  // Real debit dates exist only with a payment day; 30E/360 ignores them.
+  const paymentDay = loan.paymentDayOfMonth;
+  const usesDebitDates = paymentDay !== undefined && loan.dayCount === 'actual/360';
+  const debitOf = (month: YearMonth) => getDebitDate(month, paymentDay ?? 1);
+
+  /** Level payment that clears `fromBalance` by maturity, first paid in `month`. */
+  const solveFrom = (month: YearMonth, fromBalance: number, rate: number, firstInterest?: number): number => {
+    const payments = Math.max(1, loan.originalTermMonths - getMonthsBetween(loan.startDate, month));
+    const days = Array.from({ length: payments }, (_, i) =>
+      getInterestDays(loan, addMonths(month, i - 1), addMonths(month, i))
+    );
+    const interest = firstInterest ?? accrueCents(toCents(fromBalance), rate, days[0]) / 100;
+    return solveLevelPayment(fromBalance, rate, interest, days.slice(1));
+  };
+
   let currentDate = loan.startDate;
-  let balance = loan.initialPrincipal;
+  let balance = roundCents(loan.initialPrincipal);
   let prevDate = addMonths(loan.startDate, -1);
   const step = createMonthStepper(); // forward-only, bounded (on top of the term guard)
   let prevRate = NaN;
-  let levelPayment =
-    loan.currentMonthlyPayment ??
-    recomputeAnnuityPayment(
-      balance,
-      getEffectiveAnnualRate(loan, rates, currentDate),
-      loan.originalTermMonths
-    );
+  const history: InterestPeriod[] = []; // past interest periods, for rate-reset catch-ups
+  // The level installment, before any ASP subsidy. null ⇒ solve it when needed.
+  let levelPayment: number | null = loan.currentMonthlyPayment ?? null;
 
   // Safety cap: never loop past 2x the original term.
   let guard = loan.originalTermMonths * 2 + 24;
@@ -215,35 +349,58 @@ function projectLoan(
   while (compareYearMonths(currentDate, endDate) <= 0 && balance > 0.005 && guard-- > 0) {
     // Apply a drift correction at the start of its month.
     const snap = snapByMonth.get(currentDate);
-    if (snap != null) balance = snap;
+    if (snap != null) balance = roundCents(snap);
 
     const startingPrincipal = balance;
     const rate = getEffectiveAnnualRate(loan, rates, currentDate);
-    const frac = dayCountFraction(loan, prevDate, currentDate);
-    const periodDays = Math.round(frac * 360);
+    const rateChanged = !Number.isNaN(prevRate) && rate !== prevRate;
     const monthsSinceStart = getMonthsBetween(loan.startDate, currentDate);
     const actual = actualByMonth.get(currentDate);
     const invShare = loanCount > 0 ? getEffectiveCost(costs, 'invoicing-fee', undefined, currentDate) / loanCount : 0;
 
-    // Recompute the level annuity at each rate reset (keeps maturity fixed). The
-    // bank only changes the installment at a reset — between resets it's fixed.
-    if (
-      loan.paymentMode !== 'fixed-payment' &&
-      !Number.isNaN(prevRate) &&
-      rate !== prevRate
-    ) {
-      const remaining = loan.originalTermMonths - monthsSinceStart;
-      levelPayment = recomputeAnnuityPayment(balance, rate, remaining);
-    }
+    // The interest this period carries by the bank's rule. Computed for recorded
+    // months too, so the two can be compared.
+    const periodDays = getInterestDays(loan, prevDate, currentDate);
+    const { nominal, debit } = debitOf(currentDate);
+    const period: InterestPeriod = { from: debitOf(prevDate).debit, to: debit, balance, rate };
+    const reset = usesDebitDates && rateChanged ? resetSegments(period, history, resetAnchor) : null;
+    const segments: MortgageInterestSegment[] = reset?.segments ?? [
+      {
+        kind: 'period',
+        periodFrom: isoDate(period.from),
+        from: isoDate(period.from),
+        to: isoDate(period.to),
+        days: periodDays,
+        rate,
+        balance,
+        amount: accrueCents(toCents(balance), rate, periodDays) / 100,
+      },
+    ];
+    const interestAccrued = roundCents(segments.reduce((sum, s) => sum + s.amount, 0));
+    const subsidyRate = getAspSubsidyRate(loan, rate, monthsSinceStart);
+    const ruleSubsidy = roundCents(
+      segments.reduce((sum, s) => {
+        // A catch-up corrects the subsidy already given at the old rate as well.
+        const segmentRate =
+          s.kind === 'catch-up'
+            ? subsidyRate - getAspSubsidyRate(loan, rate - s.rate, monthsSinceStart)
+            : getAspSubsidyRate(loan, s.rate, monthsSinceStart);
+        return sum + accrueCents(toCents(s.balance), segmentRate, s.days) / 100;
+      }, 0)
+    );
+
+    // The bank only changes the installment at a reset — between resets it's fixed.
+    if (rateChanged && loan.paymentMode !== 'fixed-payment') levelPayment = null;
 
     let interestPaid: number;
     let subsidy: number;
     let insurance: number;
     let principalPaid: number;
-    let scheduledPayment: number; // principal + interest installment (excl. insurance/fees)
+    let scheduledPayment: number; // principal + interest actually paid (after subsidy, excl. insurance/fees)
     let extraPayment = 0;
     let endingPrincipal: number;
     let monthlyCharge: number; // full bank charge: P+I + invoicing share + insurance + extra
+    let installment: number; // principal + interest before subsidy
     let recomputeAfter = false;
 
     if (actual) {
@@ -254,37 +411,39 @@ function projectLoan(
       endingPrincipal = Math.max(0, actual.remaining);
       principalPaid = Math.max(0, startingPrincipal - endingPrincipal);
       monthlyCharge = actual.repayment; // full bank charge incl insurance + invoicing share
-      scheduledPayment = Math.max(0, monthlyCharge - insurance - invShare); // P+I installment
+      scheduledPayment = Math.max(0, monthlyCharge - insurance - invShare); // P+I paid
       // Carry the bank's installment forward — forecasts hold it until the next reset.
-      levelPayment = scheduledPayment;
+      installment = roundCents(scheduledPayment + subsidy);
+      levelPayment = installment;
     } else {
-      const interestAccrued = balance * (rate / 100) * frac;
-      subsidy = computeAspSubsidy(loan, rate, interestAccrued, monthsSinceStart);
-      interestPaid = interestAccrued - subsidy;
-      scheduledPayment =
-        loan.paymentMode === 'fixed-payment'
-          ? loan.currentMonthlyPayment ?? levelPayment
-          : levelPayment;
+      levelPayment ??= solveFrom(currentDate, balance, rate, interestAccrued);
+      subsidy = ruleSubsidy;
+      interestPaid = roundCents(interestAccrued - subsidy);
+      installment =
+        loan.paymentMode === 'fixed-payment' ? loan.currentMonthlyPayment ?? levelPayment : levelPayment;
       // The payoff month only charges what is left: the remaining balance plus
       // this month's interest (after a shorten-term extra payment, in
-      // fixed-payment mode, or with the actual/360 residual at maturity).
-      scheduledPayment = Math.min(scheduledPayment, Math.max(0, balance + interestPaid));
-      principalPaid = Math.min(balance, Math.max(0, scheduledPayment - interestPaid));
+      // fixed-payment mode, or the slightly smaller last installment).
+      installment = roundCents(Math.min(installment, Math.max(0, balance + interestAccrued)));
+      principalPaid = roundCents(Math.min(balance, Math.max(0, installment - interestAccrued)));
+      // The subsidy lowers what is charged; it does not pay the loan off faster.
+      scheduledPayment = roundCents(installment - subsidy);
 
       const extras = extrasByMonth.get(currentDate);
       if (extras) {
         for (const e of extras) {
-          const applied = Math.max(0, Math.min(balance - principalPaid, e.amount));
+          const applied = roundCents(Math.max(0, Math.min(balance - principalPaid, e.amount)));
           extraPayment += applied;
           principalPaid += applied;
           if (e.mode === 'lower-payment') recomputeAfter = true;
         }
       }
-      endingPrincipal = Math.max(0, startingPrincipal - principalPaid);
+      endingPrincipal = roundCents(Math.max(0, startingPrincipal - principalPaid));
       insurance = getEffectiveCost(costs, 'loan-insurance', loan.id, currentDate);
       monthlyCharge = scheduledPayment + invShare + insurance + extraPayment;
     }
 
+    const isWeekendDebit = nominal.getDay() === 0 || nominal.getDay() === 6;
     rows.push({
       yearMonth: currentDate,
       row: {
@@ -303,15 +462,25 @@ function projectLoan(
         monthlyCharge,
         endingPrincipal,
         isActual: !!actual,
+        calc: {
+          usesDebitDates,
+          isFirstPayment: rows.length === 0,
+          nominalDebit: isoDate(nominal),
+          debit: isoDate(debit),
+          nominalDayOff: isWeekendDebit ? 'weekend' : getBankHolidayName(nominal),
+          segments,
+          resetDate: reset ? isoDate(reset.resetDate) : null,
+          interest: interestAccrued,
+          subsidy: ruleSubsidy,
+          installment,
+        },
       },
     });
 
     // A 'lower-payment' extra keeps the maturity but shrinks future installments.
-    if (recomputeAfter && loan.paymentMode !== 'fixed-payment') {
-      const remaining = loan.originalTermMonths - monthsSinceStart - 1;
-      levelPayment = recomputeAnnuityPayment(endingPrincipal, rate, remaining);
-    }
+    if (recomputeAfter && loan.paymentMode !== 'fixed-payment') levelPayment = null;
 
+    history.push(period);
     balance = endingPrincipal;
     prevRate = rate;
     prevDate = currentDate;
@@ -391,6 +560,7 @@ export function calculateMortgageProjection(
         snapshots: snapshots.filter((s) => s.loanId === loan.id),
         actuals: actuals.filter((a) => a.loanId === loan.id),
         loanCount: loans.length,
+        resetAnchor: mortgage,
       },
       endDate
     );

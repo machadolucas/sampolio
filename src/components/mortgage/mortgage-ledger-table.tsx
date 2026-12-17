@@ -29,6 +29,7 @@ interface LedgerRow {
   label: string;
   isActual: boolean;
   isHistorical: boolean;
+  hasCalc: boolean; // some loan is running, so the month can be explained
   rate: number;
   totalRemaining: number;
   totalCharge: number;
@@ -71,6 +72,7 @@ export function MortgageLedgerTable({
   isSimple,
   onReconcile,
   onRevert,
+  onExplain,
 }: {
   months: MortgageProjectionMonth[];
   mortgage: SharedMortgage;
@@ -82,6 +84,7 @@ export function MortgageLedgerTable({
   onReconcile?: (yearMonth: string) => void;
   /** Revert a recorded actual month back to a forecast. */
   onRevert?: (yearMonth: string) => void;
+  onExplain?: (yearMonth: string) => void;
 }) {
   const cur = (v: number) => formatCurrency(v, currency);
   const currentMonth = getCurrentYearMonth();
@@ -99,6 +102,7 @@ export function MortgageLedgerTable({
         label: formatYearMonthShort(m.yearMonth),
         isActual: m.isAllActual,
         isHistorical: m.isHistorical,
+        hasCalc: m.loans.some((l) => l.calc),
         rate: m.loans[0]?.effectiveAnnualRate ?? 0,
         totalRemaining: m.totalRemaining,
         totalCharge: m.totalCharge,
@@ -305,7 +309,18 @@ export function MortgageLedgerTable({
       alignFrozen="left"
       body={(r: LedgerRow) => (
         <span className="whitespace-nowrap inline-flex items-center gap-1">
-          {r.label}
+          {onExplain && r.hasCalc ? (
+            <button
+              type="button"
+              className="min-h-11 rounded-md px-1 -mx-1 underline decoration-dotted underline-offset-4 transition-colors active:bg-muted"
+              aria-label={`How ${r.label} is calculated`}
+              onClick={() => onExplain(r.yearMonth)}
+            >
+              {r.label}
+            </button>
+          ) : (
+            r.label
+          )}
           <Tag
             value={r.isActual ? "actual" : "forecast"}
             severity={r.isActual ? "success" : "info"}

@@ -297,11 +297,15 @@ export function formatDayMonth(value: Date | string, opts: { year?: boolean; sho
   return `${d.getDate()} ${month}${opts.year ? ` ${d.getFullYear()}` : ''}`;
 }
 
-/** Format a percentage rate with two decimals, fi-FI style (e.g. "2,71 %"). */
-export function formatRate(rate: number): string {
+/**
+ * Format a percentage rate with two decimals, fi-FI style (e.g. "2,71 %").
+ * `maxDecimals: 3` keeps a Euribor's third decimal where the figure is used in
+ * a visible calculation (e.g. "3,706 %").
+ */
+export function formatRate(rate: number, maxDecimals = 2): string {
   return `${new Intl.NumberFormat(LOCALE, {
     minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: maxDecimals,
   }).format(rate)} %`;
 }
 

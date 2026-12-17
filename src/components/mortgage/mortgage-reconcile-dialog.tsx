@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Message } from '@/components/ui/message';
 import { Tag } from '@/components/ui/tag';
 import { HelpTip } from '@/components/ui/form-primitives';
-import { formatCurrency, formatYearMonthShort } from '@/lib/constants';
+import { formatCurrency, formatDate, formatYearMonthShort } from '@/lib/constants';
 import { reconcileMortgageMonth } from '@/lib/actions/shared-mortgages';
 import type { SharedMortgage, MortgageProjectionMonth, Currency } from '@/types';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
@@ -25,6 +25,8 @@ interface LoanDraft {
   interest: number;
   insurance: number;
   subsidy: number;
+  /** When the bank charges it and how many days of interest it covers. */
+  charged: string | null;
 }
 
 /**
@@ -70,6 +72,9 @@ export function MortgageReconcileDialog({
           interest: round2(lr?.interestPaid ?? 0),
           insurance: round2(lr?.insurance ?? 0),
           subsidy: round2(lr?.subsidy ?? 0),
+          charged: lr?.calc?.usesDebitDates
+            ? `Charged ${formatDate(lr.calc.debit)} · ${lr.periodDays} days of interest`
+            : null,
         };
       })
     );
@@ -112,15 +117,24 @@ export function MortgageReconcileDialog({
       style={{ width: '40rem' }}
     >
       <p className="text-sm text-muted-foreground mb-3">
-        These are Sampolio&apos;s projected figures for <b>{label}</b>. If they match your bank statement, just confirm —
-        the month becomes an <b className="text-green-600">actual</b> and future forecasts continue from it. Adjust any
-        value that drifted before confirming.
+        {month?.isAllActual ? (
+          <>These are the figures recorded for <b>{label}</b>. Correct anything that differs from your bank statement.</>
+        ) : (
+          <>
+            Open your bank statement for <b>{label}</b> and compare. These figures are Sampolio&apos;s estimate, so change
+            any that differ, even by a cent. The month then becomes an <b className="text-green-600">actual</b> and future
+            forecasts continue from it.
+          </>
+        )}
       </p>
 
       <div className="space-y-4">
         {drafts.map((d) => (
           <div key={d.loanId} className="p-3 rounded-lg surface-ground">
-            <div className="font-medium mb-2">{d.label}</div>
+            <div className="mb-2">
+              <div className="font-medium">{d.label}</div>
+              {d.charged && <div className="text-xs text-muted-foreground">{d.charged}</div>}
+            </div>
             <div className={`grid gap-3 ${d.showSubsidy ? 'grid-cols-2 md:grid-cols-3' : 'grid-cols-2'}`}>
               <div>
                 <label htmlFor={`${uid}-remaining-balance-${d.loanId}`} className="text-xs text-muted-foreground">Remaining balance</label>
@@ -146,7 +160,7 @@ export function MortgageReconcileDialog({
                 <div>
                   <label htmlFor={`${uid}-asp-subsidy-${d.loanId}`} className="text-xs text-muted-foreground">ASP subsidy</label>
                   <InputNumber inputId={`${uid}-asp-subsidy-${d.loanId}`} value={d.subsidy} onValueChange={(e) => update(d.loanId, 'subsidy', e.value ?? 0)} mode="currency" currency={currency} locale="fi-FI" className="w-full" />
-                  <HelpTip text="Government interest subsidy this month (only when the rate is above the ASP threshold)." />
+                  <HelpTip text="Government interest subsidy this month (only when the rate is above the ASP threshold). Negative when the bank takes some back." />
                 </div>
               )}
             </div>

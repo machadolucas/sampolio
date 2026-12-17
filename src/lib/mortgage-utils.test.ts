@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { deriveLoanShares, isEuriborUpdateDue, buildMortgageSankeySnapshot } from './mortgage-utils';
+import { deriveLoanShares, isEuriborUpdateDue, suggestRateMonth, buildMortgageSankeySnapshot } from './mortgage-utils';
 import { calculateMortgageProjection } from './mortgage-projection';
 import { createMockSharedMortgage, createMockMortgageRate, createMockMortgageCost } from '@/test/mocks';
 
@@ -127,5 +127,16 @@ describe('isEuriborUpdateDue', () => {
     expect(info.due).toBe(false);
     expect(info.nextResetDate.getFullYear()).toBe(2026);
     expect(info.nextResetDate.getMonth()).toBe(11);
+  });
+});
+
+describe('suggestRateMonth', () => {
+  const rates = (...months: string[]) => months.map((effectiveDate) => createMockMortgageRate({ effectiveDate }));
+  it('repeats the delay of earlier resets', () => {
+    expect(suggestRateMonth(rates('2023-02', '2025-02', '2026-02'), '2026-12')).toBe('2027-02');
+    expect(suggestRateMonth(rates('2023-05', '2025-06'), '2026-06')).toBe('2026-06');
+  });
+  it('falls back to the reset month when only the first rate is known', () => {
+    expect(suggestRateMonth(rates('2023-02'), '2026-12')).toBe('2026-12');
   });
 });

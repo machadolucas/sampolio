@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   calculateMortgageProjection,
-  dayCountFraction,
-  recomputeAnnuityPayment,
+  getInterestDays,
+  solveLevelPayment,
   getEffectiveAnnualRate,
   getEffectiveCost,
-  computeAspSubsidy,
+  getAspSubsidyRate,
   getPayoffMonth,
   getMemberPositionForMonth,
   type MortgageProjectionInput,
@@ -18,6 +18,7 @@ import {
   createMockMortgageSnapshot,
   createMockMortgageLoan,
   createMockMortgageMember,
+  createMockMortgageActual,
 } from '@/test/mocks';
 import type { MortgageRateEntry } from '@/types';
 
@@ -46,28 +47,36 @@ function buildInput(overrides?: Partial<MortgageProjectionInput>): MortgageProje
 }
 
 describe('mortgage-projection engine', () => {
-  describe('day-count fraction', () => {
-    it('30E/360 is exactly 1/12', () => {
-      expect(dayCountFraction({ dayCount: '30E/360' }, '2026-01', '2026-02')).toBeCloseTo(1 / 12, 10);
+  describe('interest days', () => {
+    it('30E/360 always counts 30 days', () => {
+      expect(getInterestDays({ dayCount: '30E/360' }, '2026-01', '2026-02')).toBe(30);
+      expect(getInterestDays({ dayCount: '30E/360', paymentDayOfMonth: 1 }, '2026-07', '2026-08')).toBe(30);
     });
-    it('actual/360 uses calendar days of the period month', () => {
-      expect(dayCountFraction({ dayCount: 'actual/360' }, '2026-02', '2026-03')).toBeCloseTo(31 / 360, 10);
-      expect(dayCountFraction({ dayCount: 'actual/360' }, '2026-01', '2026-02')).toBeCloseTo(28 / 360, 10);
+    it('actual/360 falls back to the calendar days of the period month', () => {
+      expect(getInterestDays({ dayCount: 'actual/360' }, '2026-02', '2026-03')).toBe(31);
+      expect(getInterestDays({ dayCount: 'actual/360' }, '2026-01', '2026-02')).toBe(28);
     });
-    it('actual/360 uses exact day-spans when a payment day is set', () => {
-      // 14 Jan → 14 Feb = 31 days
-      const frac = dayCountFraction({ dayCount: 'actual/360', paymentDayOfMonth: 14 }, '2026-01', '2026-02');
-      expect(frac).toBeCloseTo(31 / 360, 10);
+    it('actual/360 counts real debit-to-debit days when a payment day is set', () => {
+      const loan = { dayCount: 'actual/360', paymentDayOfMonth: 1 } as const;
+      expect(getInterestDays(loan, '2026-06', '2026-07')).toBe(30); // 1 Jun → 1 Jul, not July's 31
+      expect(getInterestDays(loan, '2026-07', '2026-08')).toBe(33); // 1 Aug is a Saturday → Mon 3 Aug
+      expect(getInterestDays(loan, '2026-08', '2026-09')).toBe(29); // the late August debit shortens September
+      expect(getInterestDays(loan, '2026-12', '2027-01')).toBe(34); // New Year's Day, then a weekend
     });
   });
 
-  describe('annuity payment', () => {
-    it('zero rate splits the balance evenly over the term', () => {
-      expect(recomputeAnnuityPayment(120000, 0, 240)).toBeCloseTo(500, 6);
+  describe('level payment', () => {
+    it('splits a zero-rate balance evenly over the term', () => {
+      expect(solveLevelPayment(120000, 0, 0, Array(239).fill(30))).toBe(500);
     });
-    it('positive rate matches the closed-form annuity', () => {
-      // 100000 @ 6%/yr over 360 months ≈ 599.55
-      expect(recomputeAnnuityPayment(100000, 6, 360)).toBeCloseTo(599.55, 1);
+    it('is the closed-form annuity rounded up to the cent on 30-day months', () => {
+      // 100000 @ 6%/yr over 360 months = 599.5505…
+      expect(solveLevelPayment(100000, 6, 500, Array(359).fill(30))).toBe(599.56);
+    });
+    it('rises when the periods are longer than 30 days', () => {
+      const flat = solveLevelPayment(100000, 4, 333.33, Array(239).fill(30));
+      const actual = solveLevelPayment(100000, 4, 333.33, Array.from({ length: 239 }, (_, i) => (i % 2 ? 31 : 30)));
+      expect(actual).toBeGreaterThan(flat);
     });
   });
 
@@ -173,9 +182,10 @@ describe('mortgage-projection engine', () => {
       const regularRow = months[2].loans.find((l) => l.loanId === 'loan-regular')!;
       // ASP gets a subsidy proportional to the rate above the threshold; regular never does.
       const expectedFraction = (5.0 - 3.8) / 5.0; // 0.24
-      expect(aspRow.subsidy).toBeCloseTo(aspRow.interestAccrued * expectedFraction * 0.7, 4);
+      expect(aspRow.subsidy).toBeCloseTo(aspRow.interestAccrued * expectedFraction * 0.7, 1);
       expect(regularRow.subsidy).toBe(0);
-      expect(computeAspSubsidy(mortgage.loans[1], 5.0, 100, 0)).toBe(0); // regular loan helper
+      expect(getAspSubsidyRate(mortgage.loans[1], 5.0, 0)).toBe(0); // never for a regular loan
+      expect(getAspSubsidyRate(mortgage.loans[0], 5.0, 120)).toBe(0); // nor after the 10-year window
     });
   });
 
@@ -289,6 +299,130 @@ describe('mortgage-projection engine', () => {
         expect(m.invoicingFee).toBe(0);
         for (const p of m.members) expect(p.monthlyDeposit).toBe(0);
       }
+    });
+  });
+
+  // A synthetic €100k loan that debits on the 1st, with a yearly reset on
+  // 15 December whose new rate reaches the installment in February.
+  describe("the bank's calendar and rate resets", () => {
+    const aspSubsidy = { enabled: true, thresholdRate: 3.8, subsidyShare: 0.7, eligibilityYears: 10 };
+    const project = (
+      rates: [string, number][],
+      { loan = {}, actuals = [] as MortgageProjectionInput['actuals'], resetDay = 15 } = {}
+    ) => {
+      const months = calculateMortgageProjection(
+        {
+          mortgage: createMockSharedMortgage({
+            rateResetMonth: 12,
+            rateResetDay: resetDay,
+            loans: [
+              createMockMortgageLoan({
+                id: 'loan', initialPrincipal: 100000, startDate: '2026-06', originalTermMonths: 240, margin: 0.5, paymentDayOfMonth: 1, ...loan,
+              }),
+            ],
+          }),
+          rates: rates.map(([effectiveDate, euriborRate]) => createMockMortgageRate({ effectiveDate, euriborRate })),
+          costs: [],
+          extraPayments: [],
+          snapshots: [],
+          actuals,
+        },
+        '2050-12'
+      );
+      return (ym: string) => months.find((m) => m.yearMonth === ym)!.loans[0];
+    };
+    const cents = (n: number) => Math.round(n * 100) / 100;
+
+    it('rolls debits to a banking day and charges the extra days', () => {
+      const at = project([['2026-06', 2.5]]);
+      const aug = at('2026-08');
+      expect(aug.calc).toMatchObject({ nominalDebit: '2026-08-01', debit: '2026-08-03', nominalDayOff: 'weekend' });
+      expect(aug.periodDays).toBe(33);
+      expect(aug.interestPaid).toBe(cents((aug.startingPrincipal * 0.03 * 33) / 360));
+      expect(at('2027-01').calc).toMatchObject({ debit: '2027-01-04', nominalDayOff: "New Year's Day" });
+    });
+
+    it('keeps every figure in whole cents', () => {
+      const at = project([['2026-06', 2.5], ['2027-02', 3.1]]);
+      for (const ym of ['2026-06', '2027-02', '2031-07', '2040-10']) {
+        const r = at(ym);
+        for (const value of [r.interestPaid, r.principalPaid, r.scheduledPayment, r.endingPrincipal]) {
+          expect(value).toBe(cents(value));
+        }
+        expect(cents(r.startingPrincipal - r.principalPaid)).toBe(r.endingPrincipal);
+      }
+    });
+
+    it('pays off exactly at maturity with a last installment no larger than the rest', () => {
+      const at = project([['2026-06', 2.5], ['2027-02', 3.1]]);
+      const last = at('2046-05'); // 240th payment
+      expect(last.endingPrincipal).toBe(0);
+      expect(at('2046-04').endingPrincipal).toBeGreaterThan(0);
+      expect(last.scheduledPayment).toBeLessThanOrEqual(at('2046-04').scheduledPayment);
+      expect(at('2046-04').scheduledPayment - last.scheduledPayment).toBeLessThan(5);
+    });
+
+    it('catches up the days between the reset date and the last old-rate payment', () => {
+      const at = project([['2026-06', 2.5], ['2027-02', 3.5]]);
+      const feb = at('2027-02');
+      expect(feb.calc!.resetDate).toBe('2026-12-15');
+      // January was charged at 3 %; 15 Dec → 4 Jan is 20 days at 4 % − 3 %.
+      expect(feb.calc!.segments).toEqual([
+        { kind: 'period', periodFrom: '2027-01-04', from: '2027-01-04', to: '2027-02-01', days: 28, rate: 4, balance: feb.startingPrincipal, amount: cents((feb.startingPrincipal * 0.04 * 28) / 360) },
+        { kind: 'catch-up', periodFrom: '2026-12-01', from: '2026-12-15', to: '2027-01-04', days: 20, rate: 1, balance: at('2027-01').startingPrincipal, amount: cents((at('2027-01').startingPrincipal * 0.01 * 20) / 360) },
+      ]);
+      expect(feb.interestPaid).toBe(cents(feb.calc!.segments[0].amount + feb.calc!.segments[1].amount));
+      expect(at('2027-03').calc!.segments).toHaveLength(1); // one time only
+      expect(feb.scheduledPayment).toBe(at('2027-03').scheduledPayment); // the installment doesn't move
+    });
+
+    it('gives interest back when the rate falls', () => {
+      const feb = project([['2026-06', 2.5], ['2027-02', 1.5]])('2027-02');
+      expect(feb.calc!.segments[1].amount).toBeLessThan(0);
+    });
+
+    it('splits the period when the new rate starts inside it', () => {
+      const jan = project([['2026-06', 2.5], ['2027-01', 3.5]])('2027-01');
+      expect(jan.calc!.segments.map((s) => [s.kind, s.days, s.rate])).toEqual([
+        ['period', 14, 3],
+        ['period', 20, 4],
+      ]);
+    });
+
+    it('does not catch up a rate entered off the yearly cycle', () => {
+      const sep = project([['2026-06', 2.5], ['2027-09', 3.5]])('2027-09');
+      expect(sep.calc!.segments).toHaveLength(1);
+      expect(sep.calc!.resetDate).toBeNull();
+    });
+
+    it('an ASP subsidy lowers the charge without paying the loan off faster', () => {
+      const rates: [string, number][] = [['2026-06', 4.5]]; // 5 %, above the 3.8 % threshold
+      const asp = project(rates, { loan: { kind: 'asp', aspSubsidy } })('2026-07');
+      const plain = project(rates)('2026-07');
+      expect(asp.subsidy).toBeGreaterThan(0);
+      expect(asp.principalPaid).toBe(plain.principalPaid);
+      expect(asp.endingPrincipal).toBe(plain.endingPrincipal);
+      expect(asp.scheduledPayment).toBe(cents(plain.scheduledPayment - asp.subsidy));
+    });
+
+    it('takes back subsidy for the caught-up days when the rate drops below the threshold', () => {
+      const at = project([['2026-06', 4.5], ['2027-02', 2.5]], { loan: { kind: 'asp', aspSubsidy } });
+      expect(at('2027-02').subsidy).toBe(-cents((at('2027-01').startingPrincipal * 0.0084 * 20) / 360));
+      expect(at('2027-02').scheduledPayment).toBeGreaterThan(at('2027-03').scheduledPayment);
+      expect(at('2027-03').subsidy).toBe(0);
+    });
+
+    it('keeps what the bank recorded, and what the rule gives beside it', () => {
+      const actual = createMockMortgageActual({ loanId: 'loan', yearMonth: '2026-06', remaining: 99700, repayment: 560, interest: 260, insurance: 0 });
+      const june = project([['2026-06', 2.5]], { actuals: [actual] })('2026-06');
+      expect(june.interestPaid).toBe(260);
+      expect(june.calc!.interest).toBe(cents((100000 * 0.03 * 28) / 360)); // May Day is a Friday, so 4 May → 1 Jun
+    });
+
+    it('adds the subsidy back when carrying a recorded installment forward', () => {
+      const actual = createMockMortgageActual({ loanId: 'loan', yearMonth: '2026-06', remaining: 99700, repayment: 650, interest: 350, insurance: 0, subsidy: 50 });
+      const july = project([['2026-06', 4.5]], { loan: { kind: 'asp', aspSubsidy }, actuals: [actual] })('2026-07');
+      expect(july.calc!.installment).toBe(700);
     });
   });
 });

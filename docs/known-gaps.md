@@ -34,6 +34,9 @@ tradeoff) live in `AGENTS.md` §Safety, testing, and operations; forward-looking
 | 21 | **A Playground amount change on an already-paid item loses its match.** The modified run re-matches its own lines, so changing a paid item's amount beyond the tolerance turns it unpaid and forecasts it again in the anchor month. | `src/lib/actions/scenario.ts`, `src/lib/current-month-actuals.ts` |
 
 | 22 | **Booked-reference detection is deliberately narrow.** Changed transaction details or sparse rows can evade the guard; existing duplicates are not repaired. A flagged connection requires reviewed maintenance to clear its warning. | `src/lib/bank/reference-drift.ts`; [bank-sync safeguards](bank-sync.md#booked-reference-safeguards) |
+| 23 | **Bank holidays are only verified for a payment day on the 1st.** Weekends, New Year's Day, May Day and Easter Monday are checked against a real bank payment plan. The other holidays (Epiphany, Good Friday, Ascension Day, Midsummer Eve, Independence Day, Christmas Eve to St Stephen's Day) follow the Finnish banking-day definition but have not been compared with a bank's debits. | `src/lib/banking-days.ts` |
+| 24 | **A mortgage loan without a payment day is approximate.** Its interest uses the calendar days of the payment month and gets no rate-reset catch-up, so single months can be off by tens of euros; the explainer says so and links to Loan terms. | `getInterestDays` in `src/lib/mortgage-projection.ts` |
+| 25 | **The drawdown date isn't stored.** Interest for the first payment is counted from the month before `startDate`, not from the day the money was paid out, and the ASP eligibility window also starts at `startDate`. Recording the first month as an actual corrects the balance. | `projectLoan` in `src/lib/mortgage-projection.ts` |
 
 ## Housekeeping
 

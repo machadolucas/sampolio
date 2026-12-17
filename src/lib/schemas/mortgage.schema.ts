@@ -12,6 +12,7 @@ export const mortgageLoanSchema = z.object({
   paymentMode: z.enum(['annuity-fixed-term', 'fixed-payment']),
   margin: z.number().min(0).max(100),
   dayCount: z.enum(['actual/360', '30E/360']),
+  paymentDayOfMonth: z.number('Enter the payment day').int().min(1, 'Payment day must be 1–31').max(31, 'Payment day must be 1–31'),
   currentMonthlyPayment: z.number().positive().optional(),
   insuranceMonthly: z.number().min(0).optional(),
   aspEnabled: z.boolean().optional(),

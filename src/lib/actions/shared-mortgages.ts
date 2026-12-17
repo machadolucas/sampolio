@@ -123,7 +123,7 @@ const actualInputSchema = z.object({
   repayment: z.number().min(0),
   interest: z.number().min(0),
   insurance: z.number().min(0),
-  subsidy: z.number().min(0).optional(),
+  subsidy: z.number().optional(), // negative when the bank takes earlier subsidy back
 });
 const importActualsSchema = z.object({
   entries: z.array(actualInputSchema).min(1, 'No rows to import'),
