@@ -143,9 +143,10 @@ async function getRetrospectiveForAccount(
   bankData: BankDataLoader
 ): Promise<MonthlyProjection[]> {
   try {
-    const [transactions, cardPayments] = await Promise.all([
+    const [transactions, cardPayments, categorize] = await Promise.all([
       getLinkedCashBankTransactions(userId, accountId, bankData),
       getCardPaymentSourcesForAccount(userId, accountId, bankData),
+      bankData.categorizer(),
     ]);
     if (transactions.length === 0) return [];
 
@@ -155,6 +156,7 @@ async function getRetrospectiveForAccount(
       transactions,
       anchor,
       cardPayments,
+      categorize,
       anchorLiveAsOf,
       anchorMonthStartBalance,
     });

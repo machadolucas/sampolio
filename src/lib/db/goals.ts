@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import type {
   Goal,
+  GoalMilestone,
   CreateGoalRequest,
   UpdateGoalRequest,
 } from '@/types';
@@ -35,6 +36,7 @@ export async function createGoal(userId: string, data: CreateGoalRequest): Promi
     id,
     userId,
     name: data.name,
+    emoji: data.emoji,
     description: data.description,
     targetAmount: data.targetAmount,
     currency: data.currency,
@@ -66,14 +68,42 @@ export async function updateGoal(
       return null;
     }
 
+    // A new target means new quarters to reach.
+    const targetChanged = updates.targetAmount !== undefined && updates.targetAmount !== goal.targetAmount;
     const updatedGoal: Goal = {
       ...goal,
       ...updates,
+      ...(targetChanged ? { celebratedMilestone: undefined } : {}),
       updatedAt: new Date().toISOString(),
     };
 
     putDoc(goalTable, goalKey(userId, goalId), updatedGoal);
     return updatedGoal;
+  });
+}
+
+/** Add to (or take from) a manual goal's saved amount; never below zero. */
+export async function addToGoal(userId: string, goalId: string, delta: number): Promise<Goal | null> {
+  return inTx(() => {
+    const goal = getDoc<Goal>(goalTable, goalKey(userId, goalId));
+    if (!goal || goal.trackingMethod !== 'manual') return null;
+    const updated: Goal = {
+      ...goal,
+      currentManualAmount: Math.max(0, Math.round(((goal.currentManualAmount ?? 0) + delta) * 100) / 100),
+      updatedAt: new Date().toISOString(),
+    };
+    putDoc(goalTable, goalKey(userId, goalId), updated);
+    return updated;
+  });
+}
+
+/** Remember a celebrated quarter. Only ever moves up; returns whether it did. */
+export async function recordGoalMilestone(userId: string, goalId: string, milestone: GoalMilestone): Promise<boolean> {
+  return inTx(() => {
+    const goal = getDoc<Goal>(goalTable, goalKey(userId, goalId));
+    if (!goal || (goal.celebratedMilestone ?? -1) >= milestone) return false;
+    putDoc(goalTable, goalKey(userId, goalId), { ...goal, celebratedMilestone: milestone });
+    return true;
   });
 }
 

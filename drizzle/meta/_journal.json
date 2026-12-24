@@ -15,6 +15,13 @@
       "when": 1793117646039,
       "tag": "0001_finance_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798072707135,
+      "tag": "0002_spending_alerts_trash",
+      "breakpoints": true
     }
   ]
 }

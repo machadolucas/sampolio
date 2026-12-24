@@ -45,6 +45,7 @@
  *   user:{userId}:split-groups                        – a user's split-group membership list
  */
 
+import { getMerchantRules, getTransactionCategories } from './spending';
 import { cacheTag, cacheLife } from 'next/cache';
 
 // DB layer imports
@@ -99,6 +100,8 @@ import {
 import { latestSnapshotsByEntity } from '@/lib/latest-snapshots';
 
 import type {
+  MerchantRule,
+  TransactionCategory,
   FinancialAccount,
   RecurringItem,
   PlannedItem,
@@ -353,6 +356,20 @@ export async function cachedGetRepayments(
 // ============================================================
 // GOALS
 // ============================================================
+
+export async function cachedGetMerchantRules(userId: string): Promise<MerchantRule[]> {
+  'use cache';
+  cacheTag('all-data', `user:${userId}`, `user:${userId}:spending`);
+  cacheLife('indefinite');
+  return getMerchantRules(userId);
+}
+
+export async function cachedGetTransactionCategories(userId: string): Promise<TransactionCategory[]> {
+  'use cache';
+  cacheTag('all-data', `user:${userId}`, `user:${userId}:spending`);
+  cacheLife('indefinite');
+  return getTransactionCategories(userId);
+}
 
 export async function cachedGetGoals(userId: string): Promise<Goal[]> {
   'use cache';

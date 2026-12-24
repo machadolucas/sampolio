@@ -892,7 +892,17 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
 
       {/* Last-30-days snapshot (hidden until the group has any expense) */}
       {summary && summary.expenseCount > 0 && (
-        <GroupPeriodCard group={group} expenses={expenses} myUserId={myId} />
+        <GroupPeriodCard
+          group={group}
+          expenses={expenses}
+          myUserId={myId}
+          onOpenExpense={(id) => {
+            const row = expenses.find((e) => e.id === id);
+            if (row?.kind !== "expense") return;
+            setEditExpense(row);
+            setShowExpense(true);
+          }}
+        />
       )}
 
       {/* Recurring rules */}

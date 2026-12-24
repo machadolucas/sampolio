@@ -4,6 +4,7 @@ import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import {
+  MdAdd,
   MdFlag,
   MdEdit,
   MdArchive,
@@ -37,6 +38,7 @@ export function GoalCard({
   progress,
   warning,
   plan,
+  onAddMoney,
   onEdit,
   onToggleArchive,
   onDelete,
@@ -51,6 +53,8 @@ export function GoalCard({
     requiredMonthlySaving: number | null;
     targetDatePassed: boolean;
   };
+  /** Set for active goals the user updates by hand. */
+  onAddMoney?: () => void;
   onEdit: () => void;
   onToggleArchive: () => void;
   onDelete: () => void;
@@ -62,13 +66,18 @@ export function GoalCard({
 
   return (
     <div
+      data-highlight-id={goal.id}
       className={`rounded-xl border p-4 transition-colors ${
         "border-border bg-card"
       } ${goal.isArchived ? "opacity-60" : ""}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <MdFlag size={20} className="opacity-50 shrink-0" />
+          {goal.emoji ? (
+            <span className="shrink-0 text-2xl leading-none" aria-hidden>{goal.emoji}</span>
+          ) : (
+            <MdFlag size={20} className="opacity-50 shrink-0" />
+          )}
           <h3 className="text-base font-semibold truncate">{goal.name}</h3>
         </div>
         <Tag value={tag.value} severity={tag.severity} className="shrink-0" />
@@ -113,6 +122,14 @@ export function GoalCard({
           showValue={false}
           style={{ height: "0.5rem" }}
         />
+        {/* Quarter marks: the next small win is always in sight. */}
+        <div className="mt-1 flex justify-between px-[1%] text-[11px] text-muted-foreground" aria-hidden>
+          {[25, 50, 75, 100].map((mark) => (
+            <span key={mark} className={percent >= mark ? "font-semibold text-foreground" : ""}>
+              {percent >= mark ? "✓ " : ""}{mark}%
+            </span>
+          ))}
+        </div>
       </div>
 
       {plan && plan.competingGoalIds.length > 0 && (
@@ -147,7 +164,17 @@ export function GoalCard({
           </p>
         )}
 
-      <div className="flex justify-end gap-1 mt-3">
+      <div className="mt-3 flex flex-wrap items-center gap-1">
+        {onAddMoney && (
+          <Button
+            label="Add money"
+            icon={<MdAdd />}
+            size="small"
+            outlined
+            onClick={onAddMoney}
+          />
+        )}
+        <div className="ml-auto flex gap-1">
         <Button
           icon={<MdEdit />}
           text
@@ -175,6 +202,7 @@ export function GoalCard({
           aria-label="Delete goal"
           onClick={onDelete}
         />
+        </div>
       </div>
     </div>
   );

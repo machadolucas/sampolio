@@ -11,6 +11,7 @@
 import type { BankConnection } from '@/types';
 import { deleteBankTransactionsForAccount } from '@/lib/db/bank-transactions';
 import { deleteBankSyncRuns } from '@/lib/db/bank-sync-runs';
+import { deleteTransactionCategoriesForAccount } from '@/lib/db/spending';
 import {
   deleteBankConnection as dbDeleteConnection,
   getBankSessionSecret,
@@ -34,6 +35,7 @@ export async function teardownBankConnection(
 
   for (const link of connection.linkedAccounts) {
     await deleteBankTransactionsForAccount(userId, link.id);
+    await deleteTransactionCategoriesForAccount(userId, link.id);
   }
   await deleteBankSyncRuns(userId, connection.id);
   await dbDeleteConnection(userId, connection.id);

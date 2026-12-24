@@ -31,6 +31,7 @@ import { getProjection } from '@/lib/actions/projection';
 import { getCardStatementBreakdownForAccount } from '@/lib/actions/bank';
 import { getReconciliationSessions } from '@/lib/actions/reconciliation';
 import { OccurrenceOverrideDialog } from '@/components/modals/occurrence-override-dialog';
+import { lineHref } from '@/lib/line-links';
 import { LoadError } from '@/components/ui/load-error';
 import { ChartsPageSkeleton } from '@/components/ui/skeletons';
 import { CashflowHeader } from '@/components/cashflow/cashflow-header';
@@ -415,41 +416,11 @@ export default function CashflowPage() {
     );
 
     const handleEditItem = (itemId: string, source: string, itemType?: string) => {
-        // Mortgage transfers are computed from the mortgage (single source of truth);
-        // editing happens on the mortgage page, not here.
-        if (source === 'mortgage-payment') {
-            router.push('/mortgage');
-            return;
-        }
-
-        // Budget transfers likewise: the itemId is the budgetId, edited on its own page.
-        if (source === 'budget') {
-            router.push(`/budgets/${itemId}`);
-            return;
-        }
-
-        // Goal transfers: the itemId is the goalId, edited on /goals.
-        if (source === 'goal') {
-            router.push('/goals');
-            return;
-        }
-
-        // Trip transfers: the itemId is the tripId, edited on the Trips & Budgets page.
-        if (source === 'trip') {
-            router.push('/budgets#trips');
-            return;
-        }
-
-        // Credit-card bills are computed from the bank sync; manage them on /bank.
-        if (source === 'credit-card') {
-            router.push('/bank');
-            return;
-        }
-
-        // Retrospective lines are real, read-only bank transactions; the full
-        // ledger lives on /bank.
-        if (source === 'bank-actual') {
-            router.push('/bank');
+        // Lines computed from another feature (mortgage, budget, goal, trip, card
+        // bill, bank row) are edited there, never here.
+        const href = lineHref(source, itemId);
+        if (href) {
+            router.push(href);
             return;
         }
 

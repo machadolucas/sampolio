@@ -70,6 +70,7 @@ export function TripCard({
 
   return (
     <div
+      data-highlight-id={trip.id}
       className={`rounded-xl border p-4 transition-colors ${
         "border-border bg-card"
       } ${trip.status === "reimbursed" ? "text-muted-foreground" : ""}`}

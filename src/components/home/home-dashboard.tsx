@@ -6,10 +6,8 @@ import { useRouter } from "next/navigation";
 import { useAppContext } from "@/components/layout/app-layout";
 import { useSession } from "@/lib/auth-client";
 import { PageHeader } from '@/components/ui/page-header';
-import { Dialog } from "@/components/ui/dialog";
 import {
   MdAccountBalance,
-  MdChevronRight,
   MdCreditCard,
   MdSavings,
 } from "react-icons/md";
@@ -19,19 +17,25 @@ import { LoadError } from "@/components/ui/load-error";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
 import { SplitActivityFeed } from "@/components/split/split-activity-feed";
-import { BankAttentionBanner } from "@/components/bank/bank-attention-banner";
+import { BannerStack } from "@/components/overview/banner-stack";
+import { ComingUpCard } from "@/components/home/coming-up-card";
+import { OutlookCard } from "@/components/home/outlook-card";
+import { splitExpenseHref } from "@/lib/line-links";
+import { getCurrentYearMonth } from "@/lib/projection";
 import { catchUpGroupRecurrences } from "@/lib/actions/split-groups";
 import {
   getHomeData,
   type HomeData,
   type HomeGlance,
+  type HomeReminders,
+  type HomeUpcomingItem,
 } from "@/lib/actions/dashboard-data";
 import type {
   ConnectionAttention,
   HomeBankAccountGlance,
 } from "@/lib/actions/bank";
 import { aggregatePairwiseNets } from "@/lib/split-insights";
-import { formatCents, formatCurrency, formatYearMonth } from "@/lib/constants";
+import { formatCents, formatCurrency } from "@/lib/constants";
 import { isReferenceReviewRequired } from "@/lib/bank-sync-display";
 import type {
   BankAccountRole,
@@ -70,7 +74,8 @@ function roleIconSmall(role: BankAccountRole) {
 }
 
 export function HomeDashboard() {
-  const { demoMasked = false } = useAppContext() ?? {};
+  const appContext = useAppContext();
+  const demoMasked = appContext?.demoMasked ?? false;
   const router = useRouter();
   const { data: session } = useSession();
   const myId = session?.user?.id ?? "";
@@ -89,14 +94,16 @@ export function HomeDashboard() {
   // not) — the region's geometry depends on bank rows and the glance, so the
   // skeleton must wait for it or the layout jumps right after paint.
   const [regionLoaded, setRegionLoaded] = useState(false);
-  // Plain-words "how we get this number" breakdown, opened by tapping the glance tile.
-  const [explainOpen, setExplainOpen] = useState(false);
+  const [upcoming, setUpcoming] = useState<HomeUpcomingItem[]>([]);
+  const [reminders, setReminders] = useState<HomeReminders | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const hasData = useRef(false);
 
   const applyHomeData = useCallback(
     (data: HomeData) => {
       setGlance(data.glance);
+      setUpcoming(data.upcoming);
+      setReminders(data.reminders);
       setBankRows(data.bankGlance);
       setBankAttention(data.bankAttention);
       setLines(
@@ -242,26 +249,30 @@ export function HomeDashboard() {
           className="mb-5"
         />
 
-        {/* Bank consent/sync attention — same banner as Overview (see
-          BankAttentionBanner). Fetched independently of the glance/split data so
-          it never delays them, and rendered outside the regionLoaded/animate-fade-in
-          wrapper below so a refetch never remounts that wrapper. */}
-        {bankAttention.length > 0 && (
-          <div className="mb-4">
-            <BankAttentionBanner
-              attention={bankAttention}
-              // The Bank page explains data that needs review; reconnecting
-              // (also for a connection that just keeps failing) lives in Settings.
-              onAction={() =>
-                router.push(
-                  bankAttention.some((c) => isReferenceReviewRequired(c.lastError))
-                    ? "/bank"
-                    : "/settings?tab=banking",
-                )
-              }
-            />
-          </div>
-        )}
+        {/* The reminders Overview shows too. Outside the region below, so a
+            refetch never remounts it. */}
+        <div className="space-y-3 empty:hidden [&:not(:empty)]:mb-4">
+          <BannerStack
+            checkInRemindersEnabled={reminders?.checkInRemindersEnabled ?? false}
+            lastReconciled={reminders?.lastReconciledMonth ?? null}
+            currentYearMonth={getCurrentYearMonth()}
+            onStartCheckIn={() => appContext?.openReconcile()}
+            euriborDue={reminders?.euriborDue ?? null}
+            onUpdateEuribor={() => router.push("/mortgage?dialog=euribor")}
+            bankAttention={bankAttention}
+            // The Bank page explains data that needs review; reconnecting (also
+            // for a connection that just keeps failing) lives in Settings.
+            onReconnectBank={() =>
+              router.push(
+                bankAttention.some((c) => isReferenceReviewRequired(c.lastError))
+                  ? "/bank"
+                  : "/settings?tab=banking",
+              )
+            }
+            budgetBanner={reminders?.budgetBanner ?? null}
+            onOpenBudget={(id) => router.push(`/budgets/${id}`)}
+          />
+        </div>
 
         {loadFailed && (
           <LoadError
@@ -296,7 +307,7 @@ export function HomeDashboard() {
                       {bankRows.map((a) => (
                         <Link
                           key={a.linkId}
-                          href="/bank"
+                          href={`/bank?account=${a.linkId}`}
                           className="pressable no-underline rounded-lg border border-border bg-card px-2.5 py-2 min-w-0"
                         >
                           <div className="flex items-center gap-1.5 text-xs text-muted-foreground min-w-0">
@@ -345,144 +356,11 @@ export function HomeDashboard() {
                   </div>
                 )}
 
-                {/* "This month" glance — the one number Overview's hero answers, without a tap */}
-                {glance && (
-                  <button
-                    type="button"
-                    data-slot="home-projected-card" onClick={() => setExplainOpen(true)}
-                    aria-haspopup="dialog"
-                    title="Explain the projected month-end balance"
-                    className={`pressable text-left cursor-pointer rounded-xl border p-3 ${bankRows.length > 0 ? "sm:w-64 sm:shrink-0" : "w-full"} ${
-                      glance.endingBalance < 0
-                        ? "bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800"
-                        : "bg-accent border-primary/25"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2 min-w-0">
-                      <div className="min-w-0">
-                        <div className="text-xs text-muted-foreground truncate">
-                          Projected end of {formatYearMonth(glance.yearMonth)}
-                        </div>
-                        <div
-                          className={`text-lg font-bold ${glance.endingBalance < 0 ? "text-red-700 dark:text-red-300" : "text-foreground"}`}
-                        >
-                          {formatCurrency(
-                            glance.endingBalance,
-                            glance.currency,
-                          )}
-                        </div>
-                        <div className="mt-0.5 text-xs text-muted-foreground line-clamp-2">
-                          {glance.endingBalance < 0
-                            ? "Heads up — this month ends in the red."
-                            : glance.netChange >= 0
-                              ? "You're on track this month."
-                              : `Spending ${formatCurrency(-glance.netChange, glance.currency)} more than you earn this month.`}
-                        </div>
-                      </div>
-                      {bankRows.length === 0 && (
-                        <MdChevronRight
-                          className="text-muted-foreground shrink-0 self-center"
-                          size={22}
-                        />
-                      )}
-                    </div>
-                  </button>
-                )}
+                {glance && <OutlookCard glance={glance} fullWidth={bankRows.length === 0} />}
               </div>
             )}
 
-            {/* Plain-words breakdown of the glance number */}
-            {glance && (
-              <Dialog
-                header="What does this number mean?"
-                visible={explainOpen}
-                onHide={() => setExplainOpen(false)}
-                dismissableMask
-                className="w-full max-w-lg"
-              >
-                <div className="space-y-3 text-muted-foreground text-foreground">
-                  <p>
-                    {glance.isActualized ? (
-                      <>
-                        You have about{" "}
-                        <b className="text-foreground">
-                          {formatCurrency(
-                            glance.startingBalance,
-                            glance.currency,
-                          )}
-                        </b>{" "}
-                        in your account right now.
-                      </>
-                    ) : (
-                      <>
-                        You start {formatYearMonth(glance.yearMonth)} with about{" "}
-                        <b className="text-foreground">
-                          {formatCurrency(
-                            glance.startingBalance,
-                            glance.currency,
-                          )}
-                        </b>
-                        .
-                      </>
-                    )}
-                  </p>
-                  <p>
-                    {glance.isActualized ? (
-                      <>
-                        What&apos;s still left to come in this month adds about{" "}
-                        <b className="text-green-600 dark:text-green-400">
-                          +{formatCurrency(glance.totalIncome, glance.currency)}
-                        </b>
-                        , and what&apos;s still left to go out takes about{" "}
-                        <b className="text-red-600 dark:text-red-400">
-                          −
-                          {formatCurrency(
-                            glance.totalExpenses,
-                            glance.currency,
-                          )}
-                        </b>
-                        .
-                      </>
-                    ) : (
-                      <>
-                        Your income adds about{" "}
-                        <b className="text-green-600 dark:text-green-400">
-                          +{formatCurrency(glance.totalIncome, glance.currency)}
-                        </b>
-                        , and your bills and spending take about{" "}
-                        <b className="text-red-600 dark:text-red-400">
-                          −
-                          {formatCurrency(
-                            glance.totalExpenses,
-                            glance.currency,
-                          )}
-                        </b>
-                        .
-                      </>
-                    )}
-                  </p>
-                  <p>
-                    So we expect about{" "}
-                    <b className="text-foreground">
-                      {formatCurrency(glance.endingBalance, glance.currency)}
-                    </b>{" "}
-                    in your account at the end of the month.
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    {glance.isActualized
-                      ? "This accounts for what's already happened this month — it updates as things change."
-                      : "This is a forecast based on your regular income, bills and plans — it updates as things change."}
-                  </p>
-                  <Link
-                    href="/overview"
-                    className="inline-block text-sm text-accent-600 dark:text-accent-400 no-underline"
-                    onClick={() => setExplainOpen(false)}
-                  >
-                    See the full picture on Overview →
-                  </Link>
-                </div>
-              </Dialog>
-            )}
+            <ComingUpCard items={upcoming} />
 
             {/* Split: per-group balances + recent activity in one card */}
             {(lines.length > 0 || events.length > 0) && (
@@ -552,7 +430,7 @@ export function HomeDashboard() {
                   events={events}
                   myId={myId}
                   emptyText="No recent activity"
-                  onEventClick={(e) => router.push("/split/" + e.groupId)}
+                  onEventClick={(e) => router.push(splitExpenseHref(e))}
                 />
               </div>
             )}

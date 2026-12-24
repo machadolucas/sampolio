@@ -59,12 +59,14 @@ interface GroupPeriodCardProps {
   /** The group's already-loaded rows (any window; the card filters). */
   expenses: SplitExpense[];
   myUserId: string;
+  onOpenExpense: (expenseId: string) => void;
 }
 
 export function GroupPeriodCard({
   group,
   expenses,
   myUserId,
+  onOpenExpense,
 }: GroupPeriodCardProps) {
   const [open, setOpen] = useState(true);
   // The sentences bake money into strings inside a memo, so the demo-mask flag
@@ -331,7 +333,12 @@ export function GroupPeriodCard({
             {insights.topExpenses.length > 0 && (
               <ul className="flex flex-col gap-1 text-sm">
                 {insights.topExpenses.map((e) => (
-                  <li key={e.id} className="flex items-baseline gap-2">
+                  <li key={e.id}>
+                    <button
+                      type="button"
+                      onClick={() => onOpenExpense(e.id)}
+                      className="-mx-2 flex min-h-11 w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-muted"
+                    >
                     <span className="min-w-0 flex-1 truncate">{e.title}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">
                       {formatDayMonth(e.date, { short: true })}
@@ -339,6 +346,7 @@ export function GroupPeriodCard({
                     <span className="shrink-0 tabular-nums font-medium">
                       {formatCents(e.cents, group.currency)}
                     </span>
+                    </button>
                   </li>
                 ))}
               </ul>

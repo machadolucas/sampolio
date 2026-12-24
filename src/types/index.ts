@@ -158,6 +158,7 @@ export interface RecurringItem {
   paidByCardLinkId?: string;
   /** Expense is always exactly this amount — current-month actualization never estimates a partial remainder for it. */
   isFixedAmount?: boolean;
+  dueDay?: number; // usual day of the month (1-31); absent = learned from the bank or unknown
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -185,6 +186,7 @@ export interface PlannedItem {
   paidByCardLinkId?: string;
   /** Expense is always exactly this amount — current-month actualization never estimates a partial remainder for it. */
   isFixedAmount?: boolean;
+  dueDay?: number; // usual day of the month (1-31); absent = learned from the bank or unknown
   // Reimbursement tracking (one-off items only)
   isReimbursable?: boolean;
   reimbursementStatus?: 'pending' | 'received';
@@ -260,6 +262,10 @@ export interface ProjectionLineItem {
   category?: string;
   source: 'recurring' | 'planned-one-off' | 'planned-repeating' | 'salary' | 'taxed-income' | 'mortgage-payment' | 'budget' | 'credit-card' | 'bank-actual' | 'goal' | 'trip';
   isOverridden?: boolean; // true when a recurring item has an occurrence override for this month
+  /** `bank-actual` lines: where most of this shop's spending belongs (`category` is the bank's own code there). */
+  spendingCategory?: string;
+  /** Known day the money moves ('YYYY-MM-DD'): an item's due day, a card bill's due date or the mortgage debit. */
+  dueDate?: string;
   /** Current (anchor) month only, bank-linked accounts: the part of this line still expected to hit the balance. Absent ⇒ equals `amount`. */
   remainingAmount?: number;
   /** Current month only: exact-matched to a booked bank transaction — already inside the live anchor balance. Implies remainingAmount === 0. */
@@ -314,6 +320,7 @@ export interface CreateRecurringItemRequest {
   shareRatio?: number;
   paidByCardLinkId?: string;
   isFixedAmount?: boolean;
+  dueDay?: number; // usual day of the month (1-31); absent = learned from the bank or unknown
   isActive?: boolean;
 }
 
@@ -335,6 +342,7 @@ export interface CreatePlannedItemRequest {
   shareRatio?: number;
   paidByCardLinkId?: string;
   isFixedAmount?: boolean;
+  dueDay?: number; // usual day of the month (1-31); absent = learned from the bank or unknown
   isReimbursable?: boolean;
   expectedReimbursementMonth?: YearMonth;
   // For recurring item occurrence overrides
@@ -1088,10 +1096,13 @@ export type UpdateTaxedIncomeRequest = Partial<CreateTaxedIncomeRequest>;
 // GOALS
 // ============================================================
 
+export type GoalMilestone = 0 | 25 | 50 | 75 | 100;
+
 export interface Goal {
   id: string;
   userId: string;
   name: string;
+  emoji?: string;
   description?: string;
   targetAmount: number;
   currency: Currency;
@@ -1115,10 +1126,13 @@ export interface Goal {
   isArchived?: boolean;
   createdAt: string;
   updatedAt: string;
+  /** Highest progress milestone already celebrated; absent = not looked at yet. */
+  celebratedMilestone?: GoalMilestone;
 }
 
 export interface CreateGoalRequest {
   name: string;
+  emoji?: string;
   description?: string;
   targetAmount: number;
   currency: Currency;
@@ -1605,6 +1619,25 @@ export interface BankTransaction {
   note?: string;
   firstSeenAt: string;
   lastSeenAt: string;
+}
+
+/** "Always put this shop in …" — applies to every purchase with this merchant key. */
+export interface MerchantRule {
+  id: string;
+  userId: string;
+  merchantKey: string; // merchantKey() of the shop (src/lib/spending.ts)
+  merchantName: string; // as shown when the rule was made
+  category: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** The category chosen for one bank transaction; wins over any rule. */
+export interface TransactionCategory {
+  txId: string;
+  linkedAccountId: string;
+  category: string;
+  updatedAt: string;
 }
 
 export interface BankSyncRunAccountResult {

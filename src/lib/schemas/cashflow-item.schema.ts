@@ -39,6 +39,9 @@ export const cashflowItemSchema = z
     // Fixed-price expense (never gap-estimated by current-month actualization)
     isFixedAmount: z.boolean().optional(),
 
+    // Usual day of the month, for "Coming up"
+    dueDay: z.number().int('Use a whole day').min(1, 'Use a day from 1 to 31').max(31, 'Use a day from 1 to 31').nullish(),
+
     // One-off schedule
     scheduledDate: ymField,
 

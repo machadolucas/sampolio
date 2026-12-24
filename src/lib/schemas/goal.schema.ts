@@ -3,6 +3,7 @@ import { CURRENCY_VALUES } from '@/lib/constants';
 
 export const goalSchema = z.object({
   name: z.string().min(1, 'Name is required'),
+  emoji: z.string().max(16).optional(),
   description: z.string().optional().or(z.literal('')),
   targetAmount: z.number().positive('Target amount must be positive'),
   currency: z.enum(CURRENCY_VALUES),

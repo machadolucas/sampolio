@@ -66,6 +66,7 @@ export function insertRecurringItem(userId: string, data: CreateRecurringItemReq
     shareRatio: data.shareRatio,
     paidByCardLinkId: data.paidByCardLinkId,
     isFixedAmount: data.isFixedAmount,
+    dueDay: data.dueDay,
     isActive: data.isActive ?? true,
     createdAt: now,
     updatedAt: now,

@@ -26,7 +26,7 @@ vi.mock('@/lib/db/cached', async () => {
 
 import { auth } from '@/lib/auth';
 import { updateTag } from 'next/cache';
-import { getGoals, createGoal, updateGoal, deleteGoal } from './goals';
+import { getGoals, createGoal, updateGoal, deleteGoal, addToGoal, recordGoalMilestone } from './goals';
 import { createPlannedItem } from './planned';
 import { createAccount } from '@/lib/db/accounts';
 import { getPlannedItems } from '@/lib/db/planned-items';
@@ -157,6 +157,38 @@ describe('server actions: auth guard + validation + persistence', () => {
       expect(updated.success).toBe(true);
       expect(updated.data?.name).toBe('Legacy goal renamed');
       expect(updated.data?.goalType).toBeUndefined();
+    });
+  });
+
+  describe('goal money and milestones', () => {
+    const manual = { name: 'Trip', targetAmount: 1000, currency: 'EUR' as const, trackingMethod: 'manual' as const, currentManualAmount: 100 };
+
+    it('adds and takes out money, never below zero, on manual goals only', async () => {
+      const { data: goal } = await createGoal(manual);
+      expect((await addToGoal(goal!.id, 50.5)).data?.currentManualAmount).toBe(150.5);
+      expect((await addToGoal(goal!.id, -500)).data?.currentManualAmount).toBe(0);
+      expect((await addToGoal(goal!.id, 0)).success).toBe(false);
+      const { data: tracked } = await createGoal({ ...manual, trackingMethod: 'net-worth', currentManualAmount: undefined });
+      expect((await addToGoal(tracked!.id, 10)).success).toBe(false);
+    });
+
+    it('lets one caller celebrate a quarter, and starts over for a new target', async () => {
+      const { data: goal } = await createGoal(manual);
+      expect((await recordGoalMilestone(goal!.id, 25)).data?.recorded).toBe(true);
+      expect((await recordGoalMilestone(goal!.id, 25)).data?.recorded).toBe(false);
+      expect((await recordGoalMilestone(goal!.id, 0)).data?.recorded).toBe(false);
+      await updateGoal(goal!.id, { name: 'Long trip' });
+      expect((await recordGoalMilestone(goal!.id, 25)).data?.recorded).toBe(false);
+      expect((await updateGoal(goal!.id, { targetAmount: 2000 })).data?.celebratedMilestone).toBeUndefined();
+      expect((await recordGoalMilestone(goal!.id, 25)).data?.recorded).toBe(true);
+    });
+
+    it('really clears an emptied date, description and emoji', async () => {
+      const { data: goal } = await createGoal({ ...manual, targetDate: '2027-06', description: 'Lapland', emoji: '🎯' });
+      const kept = await updateGoal(goal!.id, { name: 'Renamed' });
+      expect(kept.data).toMatchObject({ targetDate: '2027-06', description: 'Lapland', emoji: '🎯' });
+      const cleared = (await updateGoal(goal!.id, { targetDate: null, description: null, emoji: null })).data!;
+      expect([cleared.targetDate, cleared.description, cleared.emoji]).toEqual([undefined, undefined, undefined]);
     });
   });
 

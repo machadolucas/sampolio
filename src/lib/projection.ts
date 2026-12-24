@@ -21,6 +21,7 @@ export interface MortgageTransfer {
   mortgageId: string;
   mortgageName: string;
   amount: number;
+  dueDate?: string; // the bank's debit day, when the loan's payment day is known
 }
 
 /** A confirmed budget's aggregated flow for one month (planned costs out,
@@ -49,6 +50,7 @@ export interface CardBillTransfer {
    * pro-rata forecast, 'forecast' = flat estimate for a data-less future cycle.
    * Optional for safety; missing falls back to isEstimate-driven labeling. */
   basis?: 'statement' | 'open-cycle' | 'forecast';
+  dueDate?: string;
 }
 
 /** A spend-goal's target amount for its target month, injected into the
@@ -92,6 +94,16 @@ export interface CurrentMonthActuals {
    */
   openingBalance?: number;
 }
+
+/** A day of the month as a date, clamped to the month's last day. */
+export function dateInMonth(yearMonth: YearMonth, day: number): string {
+  const { year, month } = parseYearMonth(yearMonth);
+  const last = new Date(year, month, 0).getDate();
+  return `${yearMonth}-${String(Math.min(Math.max(1, day), last)).padStart(2, '0')}`;
+}
+
+const dueDateIn = (yearMonth: YearMonth, day: number | undefined): { dueDate?: string } =>
+  day !== undefined && Number.isInteger(day) ? { dueDate: dateInMonth(yearMonth, day) } : {};
 
 // Year-Month utility functions
 export function parseYearMonth(yearMonth: YearMonth): { year: number; month: number } {
@@ -488,6 +500,7 @@ export function calculateProjection(
         amount: effectiveAmount,
         category: effectiveCategory,
         source: 'recurring',
+        ...dueDateIn(yearMonth, item.dueDay),
         isOverridden: !!override,
       };
       // The RECURRING item's flag governs even when an override supplies this
@@ -528,6 +541,7 @@ export function calculateProjection(
         amount: effectiveOneOffAmount,
         category: item.category,
         source: 'planned-one-off',
+        ...dueDateIn(yearMonth, item.dueDay),
       };
       if (item.isFixedAmount) fixedAmountLines.add(lineItem);
 
@@ -566,6 +580,7 @@ export function calculateProjection(
         amount: effectiveRepeatingAmount,
         category: item.category,
         source: 'planned-repeating',
+        ...dueDateIn(yearMonth, item.dueDay),
       };
       if (item.isFixedAmount) fixedAmountLines.add(lineItem);
 
@@ -638,6 +653,7 @@ export function calculateProjection(
           amount: t.amount,
           category: 'Housing',
           source: 'mortgage-payment',
+          ...(t.dueDate ? { dueDate: t.dueDate } : {}),
         });
       }
     }
@@ -683,6 +699,7 @@ export function calculateProjection(
           amount: b.amount,
           category: 'Credit cards',
           source: 'credit-card',
+          ...(b.dueDate ? { dueDate: b.dueDate } : {}),
         };
         expenseBreakdown.push(lineItem);
         // Only a closed statement is firm enough to exact-match against a

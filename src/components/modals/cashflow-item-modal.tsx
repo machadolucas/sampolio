@@ -345,6 +345,7 @@ export function CashflowItemModal({
       isActive: true,
       paidByCardLinkId: '',
       isFixedAmount: false,
+      dueDay: null,
       scheduledDate: newItemMonth,
       isReimbursable: false,
       expectedReimbursementMonth: '',
@@ -636,6 +637,7 @@ export function CashflowItemModal({
           isActive: r.isActive,
           paidByCardLinkId: r.paidByCardLinkId || '',
           isFixedAmount: r.isFixedAmount ?? false,
+          dueDay: r.dueDay ?? null,
         });
       } else if (item.sourceType === 'planned') {
         const p = orig as PlannedItem;
@@ -653,6 +655,7 @@ export function CashflowItemModal({
           endDate: p.endDate || '',
           paidByCardLinkId: p.paidByCardLinkId || '',
           isFixedAmount: p.isFixedAmount ?? false,
+          dueDay: p.dueDay ?? null,
           isReimbursable: !!p.isReimbursable,
           expectedReimbursementMonth: p.expectedReimbursementMonth || '',
           reimbursementStatus: p.reimbursementStatus || 'pending',
@@ -869,6 +872,7 @@ export function CashflowItemModal({
             data.type === 'expense'
               ? data.isFixedAmount || undefined
               : undefined,
+          dueDay: data.dueDay ?? undefined,
           // Explicit false on update clears status + expected month in the db layer.
           isReimbursable: wantsReimbursement,
           expectedReimbursementMonth: wantsReimbursement
@@ -882,6 +886,7 @@ export function CashflowItemModal({
             paidByCardLinkId:
               data.type === 'expense' ? data.paidByCardLinkId || null : null,
             isFixedAmount: data.type === 'expense' && !!data.isFixedAmount,
+            dueDay: data.dueDay ?? null,
             reimbursementStatus: wantsReimbursement
               ? data.reimbursementStatus
               : undefined,
@@ -909,6 +914,7 @@ export function CashflowItemModal({
             data.type === 'expense'
               ? data.isFixedAmount || undefined
               : undefined,
+          dueDay: data.dueDay ?? undefined,
         };
         const clearedOnUpdate = {
           category: data.category || null,
@@ -916,6 +922,7 @@ export function CashflowItemModal({
           paidByCardLinkId:
             data.type === 'expense' ? data.paidByCardLinkId || null : null,
           isFixedAmount: data.type === 'expense' && !!data.isFixedAmount,
+          dueDay: data.dueDay ?? null,
         };
         if (editingItem?.sourceType === 'recurring') {
           res = await updateRecurringItem(selectedAccountId, editingItem.id, {
@@ -1884,6 +1891,36 @@ export function CashflowItemModal({
                 <HelpTip text="If this is charged to a credit card, pick it here. The expense then stops hitting cash directly — it rolls into that card's statement (real bills when synced, forecast bills for future months), so it isn't double-counted with your card transactions." />
               </div>
             )}
+
+          {/* Usual day (recurring / one-off) — feeds Home's "Coming up" */}
+          {showMore && showAmountAndCategory && (
+            <div>
+              <label htmlFor={`${uid}-due-day`} className="text-sm font-medium">
+                Day of the month (optional)
+              </label>
+              <Controller
+                name="dueDay"
+                control={control}
+                render={({ field }) => (
+                  <InputNumber
+                    inputId={`${uid}-due-day`}
+                    aria-invalid={!!errors.dueDay}
+                    value={field.value ?? null}
+                    onValueChange={(e) => field.onChange(e.value)}
+                    min={1}
+                    max={31}
+                    maxFractionDigits={0}
+                    placeholder="e.g. 15"
+                    className="w-full"
+                  />
+                )}
+              />
+              {errors.dueDay && (
+                <small role="alert" className="text-red-500">{errors.dueDay.message}</small>
+              )}
+              <HelpTip text="Shown under Coming up on Home. Leave empty to use the day it usually appears in your bank history." />
+            </div>
+          )}
 
           {/* Fixed amount (expenses only) */}
           {showMore && type === 'expense' && showAmountAndCategory && (

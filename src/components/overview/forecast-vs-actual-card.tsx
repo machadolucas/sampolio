@@ -214,7 +214,7 @@ export function PlanCheckCard({
       .filter((i) => i.source !== "credit-card")
       .map((i) => ({
         ...i,
-        category: guessItemCategory(i.name, "expense") ?? undefined,
+        category: i.spendingCategory ?? guessItemCategory(i.name, "expense") ?? undefined,
       }));
     return comparePlanToActual(plan, actuals);
   }, [current, lastActual]);

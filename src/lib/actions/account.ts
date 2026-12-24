@@ -338,7 +338,7 @@ export async function deleteMyAccount(input: { confirmationText: string }): Prom
 // Groups wiped by "Start fresh" — every OWNED financial data group. Deliberately
 // excludes preferences and the avatar, and never touches shared split groups /
 // shared mortgages (not user-scoped at all).
-const RESET_GROUPS: UserDataGroup[] = ['accounts', 'investments', 'receivables', 'debts', 'goals', 'budgets', 'trips', 'reconciliation', 'bank'];
+const RESET_GROUPS: UserDataGroup[] = ['accounts', 'investments', 'receivables', 'debts', 'goals', 'budgets', 'trips', 'reconciliation', 'bank', 'spendingRules', 'housekeeping'];
 
 /** "Start fresh": wipes all of the current user's own financial data (incl.
  * disconnecting + revoking bank consents) but keeps the account itself,

@@ -2,6 +2,7 @@ import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { assertSafeId } from './encryption';
 import { deleteRows, inTx } from './sqlite/docs';
 import {
+  alertLog,
   balanceSnapshot,
   bankConnection,
   bankSessionSecret,
@@ -15,6 +16,7 @@ import {
   goal,
   investment,
   investmentContribution,
+  merchantRule,
   plannedItem,
   receivable,
   receivableRepayment,
@@ -23,6 +25,8 @@ import {
   recurringItem,
   salaryConfig,
   taxedIncome,
+  transactionCategory,
+  trash,
   trip,
   USER_SCOPED_TABLES,
 } from './sqlite/schema';
@@ -42,7 +46,10 @@ export const USER_DATA_GROUPS = {
   budgets: [budget],
   trips: [trip],
   reconciliation: [balanceSnapshot, reconciliationAdjustment, reconciliationSession],
-  bank: [bankConnection, bankSessionSecret, bankTransaction, bankSyncRun],
+  bank: [bankConnection, bankSessionSecret, bankTransaction, bankSyncRun, transactionCategory],
+  spendingRules: [merchantRule],
+  // Undo copies and the alert history describe the data above.
+  housekeeping: [trash, alertLog],
 } satisfies Record<string, SQLiteTable[]>;
 
 export type UserDataGroup = keyof typeof USER_DATA_GROUPS;

@@ -2,7 +2,8 @@
 
 import { PageHeader } from '@/components/ui/page-header';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { Suspense, useState, useEffect, useCallback, useRef } from 'react';
+import { useHighlightParam } from '@/lib/hooks/use-highlight-param';
 import { LoadError } from '@/components/ui/load-error';
 import { ListPageSkeleton } from '@/components/ui/skeletons';
 import { useAppContext } from '@/components/layout/app-layout';
@@ -20,7 +21,16 @@ import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
  * are fetched together here and share one first-load skeleton + refresh
  * callback; each section owns its own dialogs and mutation flows.
  */
+/** `useSearchParams` (exact links to a trip) needs a Suspense boundary. */
 export default function TripsAndBudgetsPage() {
+  return (
+    <Suspense fallback={null}>
+      <TripsAndBudgets />
+    </Suspense>
+  );
+}
+
+function TripsAndBudgets() {
   const appContext = useAppContext();
 
   const [isLoading, setIsLoading] = useState(true);
@@ -53,6 +63,7 @@ export default function TripsAndBudgetsPage() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
   useDataRefresh(fetchData);
+  useHighlightParam('trip', hasData);
 
   if (isLoading) {
     return <div className="space-y-4 max-w-5xl mx-auto p-4 md:p-6"><PageHeader title="Trips & Budgets" /><ListPageSkeleton showTitle={false} /></div>;

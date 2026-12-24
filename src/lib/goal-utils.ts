@@ -1,4 +1,4 @@
-import type { Goal, MonthlyProjection, WealthProjectionMonth, YearMonth } from '@/types';
+import type { Goal, GoalMilestone, MonthlyProjection, WealthProjectionMonth, YearMonth } from '@/types';
 import { compareYearMonths, getCurrentYearMonth, getMonthsBetween } from '@/lib/projection';
 
 export interface GoalProgress {
@@ -313,4 +313,27 @@ export function computeGoalPlan(
   }
 
   return { entries };
+}
+
+/** The last quarter a goal has reached: 0, 25, 50, 75 or 100. */
+export function reachedMilestone(percentComplete: number): GoalMilestone {
+  if (percentComplete >= 100) return 100;
+  if (percentComplete >= 75) return 75;
+  if (percentComplete >= 50) return 50;
+  if (percentComplete >= 25) return 25;
+  return 0;
+}
+
+/**
+ * What to do with a goal's progress: remember it silently the first time it is
+ * seen, celebrate a newly reached quarter once, and stay quiet otherwise (also
+ * when progress falls back and climbs again).
+ */
+export function milestoneToRecord(
+  goal: Pick<Goal, 'celebratedMilestone'>,
+  percentComplete: number
+): { milestone: GoalMilestone; celebrate: boolean } | null {
+  const reached = reachedMilestone(percentComplete);
+  if (goal.celebratedMilestone === undefined) return { milestone: reached, celebrate: false };
+  return reached > goal.celebratedMilestone ? { milestone: reached, celebrate: true } : null;
 }

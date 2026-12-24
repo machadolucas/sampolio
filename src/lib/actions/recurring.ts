@@ -14,6 +14,8 @@ import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import type { ApiResponse, RecurringItem } from '@/types';
 
+const dueDaySchema = z.number().int().min(1).max(31);
+
 const createRecurringItemSchema = z.object({
   type: z.enum(['income', 'expense']),
   name: z.string().min(1, 'Name is required'),
@@ -25,6 +27,7 @@ const createRecurringItemSchema = z.object({
   endDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
   paidByCardLinkId: z.string().optional(),
   isFixedAmount: z.boolean().optional(),
+  dueDay: dueDaySchema.optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -39,6 +42,7 @@ const updateRecurringItemSchema = z.object({
   endDate: z.string().regex(/^\d{4}-\d{2}$/).optional().nullable(),
   paidByCardLinkId: z.string().optional().nullable(),
   isFixedAmount: z.boolean().optional(),
+  dueDay: dueDaySchema.nullable().optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -134,7 +138,7 @@ export async function updateRecurringItem(
 
     const parsedData = updateRecurringItemSchema.parse(data);
     // Only keys the caller sent are touched; `null` clears the field.
-    const updateData = clearNullsInPatch(parsedData, ['category', 'endDate', 'paidByCardLinkId']);
+    const updateData = clearNullsInPatch(parsedData, ['category', 'endDate', 'paidByCardLinkId', 'dueDay']);
 
     const item = await dbUpdateRecurringItem(session.user.id, accountId, itemId, updateData);
     if (!item) {

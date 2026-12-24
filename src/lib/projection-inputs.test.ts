@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BankConnection, BankTransaction } from '@/types';
 
 const mocks = vi.hoisted(() => ({
+  getMerchantRules: vi.fn(async (): Promise<unknown[]> => []),
   getAccountById: vi.fn(),
   getAccountProjectionData: vi.fn(),
   getLatestSnapshot: vi.fn(),
@@ -15,6 +16,8 @@ vi.mock('@/lib/db/cached', () => ({
   cachedGetLatestSnapshot: mocks.getLatestSnapshot,
   cachedGetBankConnections: mocks.getBankConnections,
   cachedGetBankTransactions: mocks.getBankTransactions,
+  cachedGetMerchantRules: mocks.getMerchantRules,
+  cachedGetTransactionCategories: vi.fn(async () => []),
   cachedGetMortgagesForUser: vi.fn(async () => []),
   cachedGetMortgageProjectionData: vi.fn(async () => null),
   cachedGetBudgets: vi.fn(async () => []),
@@ -79,6 +82,7 @@ beforeEach(() => {
     taxedIncomes: [],
   });
   mocks.getBankConnections.mockResolvedValue([connection]);
+  mocks.getMerchantRules.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -94,6 +98,30 @@ describe('shouldActualizeAnchorMonth', () => {
   it('actualizes an earlier month only for a live bank-sync anchor', () => {
     expect(shouldActualizeAnchorMonth('2026-08', '2026-08-20', '2026-09')).toBe(true);
     expect(shouldActualizeAnchorMonth('2026-08', null, '2026-09')).toBe(false);
+  });
+});
+
+describe('spending categories on bank rows', () => {
+  const shopRow = () => tx({ bookingDate: '2026-09-05', amount: -40, counterpartyName: 'Corner Shop' });
+  beforeEach(() => {
+    mocks.getLatestSnapshot.mockResolvedValue(
+      createMockSnapshot({ entityId: 'acc', yearMonth: '2026-09', actualBalance: 1000, source: 'manual' })
+    );
+    mocks.getBankTransactions.mockImplementation(async (_u: string, linkId: string) => (linkId === 'link-cash' ? [shopRow()] : []));
+  });
+
+  it("follow the user's rule for the shop", async () => {
+    mocks.getMerchantRules.mockResolvedValue([{ id: 'r', merchantKey: 'corner shop', category: 'Food & Groceries' }]);
+    const inputs = await gatherProjectionInputs('user-alex', 'acc');
+    expect(inputs!.currentMonthActuals?.transactions).toMatchObject([{ amount: -40, spendingCategory: 'Food & Groceries' }]);
+  });
+
+  it('never cost the forecast its bank rows when they cannot be read', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.getMerchantRules.mockRejectedValue(new Error('locked'));
+    const inputs = await gatherProjectionInputs('user-alex', 'acc');
+    expect(inputs!.currentMonthActuals?.transactions.map((t) => t.amount)).toEqual([-40]);
+    log.mockRestore();
   });
 });
 

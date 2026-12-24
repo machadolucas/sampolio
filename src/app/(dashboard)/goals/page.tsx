@@ -1,7 +1,7 @@
 'use client';
 import { Trash2 as UiTrashIcon } from 'lucide-react';
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAppContext } from '@/components/layout/app-layout';
 import { Button } from '@/components/ui/button';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
@@ -15,11 +15,23 @@ import { assembleWealthProjection } from '@/lib/wealth-assembly';
 import { AlertBanner } from '@/components/ui/alert-banner';
 import { PageHeader } from '@/components/ui/page-header';
 import { GoalCard } from '@/components/goals/goal-card';
+import { AddMoneyDialog } from '@/components/goals/add-money-dialog';
+import { useGoalMilestones } from '@/lib/hooks/use-goal-milestones';
+import { useHighlightParam } from '@/lib/hooks/use-highlight-param';
 import { GoalDialog } from '@/components/goals/goal-dialog';
 import type { FinancialAccount, Goal, MonthlyProjection, WealthProjectionMonth } from '@/types';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
 
+/** `useSearchParams` (exact links to a goal) needs a Suspense boundary. */
 export default function GoalsPage() {
+  return (
+    <Suspense fallback={null}>
+      <GoalsPageInner />
+    </Suspense>
+  );
+}
+
+function GoalsPageInner() {
   // Route children retain their identity when AppLayout changes; subscribe so
   // displayed money updates immediately without remounting drafts or details.
   useAppContext();
@@ -33,6 +45,7 @@ export default function GoalsPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [addingTo, setAddingTo] = useState<Goal | null>(null);
   const hasLoadedOnce = useRef(false);
   // True once any load succeeded — a failed FIRST load must not render the
   // "Set your first goal" empty state as if the user had no goals.
@@ -109,6 +122,9 @@ export default function GoalsPage() {
     [activeGoals.map((g) => g.id).join(','), activeGoals.map((g) => g.updatedAt).join(','), cashProjections, wealthMonths]
   );
 
+  useGoalMilestones(goalPlan.entries);
+  useHighlightParam('goal', !isLoading && hasLoadedData);
+
   const openCreate = () => { setEditingGoal(null); setDialogOpen(true); };
   const openEdit = (goal: Goal) => { setEditingGoal(goal); setDialogOpen(true); };
 
@@ -163,6 +179,7 @@ export default function GoalsPage() {
           progress={progress}
           warning={warningFor(g)}
           plan={{ competingGoalIds, requiredMonthlySaving, targetDatePassed }}
+          onAddMoney={g.trackingMethod === 'manual' ? () => setAddingTo(g) : undefined}
           onEdit={() => openEdit(g)}
           onToggleArchive={() => handleToggleArchive(g)}
           onDelete={() => handleDelete(g)}
@@ -230,6 +247,8 @@ export default function GoalsPage() {
           )}
         </>
       )}
+
+      <AddMoneyDialog goal={addingTo} onHide={() => setAddingTo(null)} />
 
       <GoalDialog
         visible={dialogOpen}

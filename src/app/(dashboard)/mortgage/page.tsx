@@ -4,7 +4,8 @@ import { PageHeader, ControlGroup } from '@/components/ui/page-header';
 
 import { CirclePlus, FileText, Percent, RefreshCw, Trash2, TriangleAlert, Upload, Users } from 'lucide-react';
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { useSession } from '@/lib/auth-client';
 import { Card } from '@/components/ui/card';
@@ -72,7 +73,18 @@ function ChartCard({ title, children }: { title: string; children: React.ReactNo
   );
 }
 
+/** `useSearchParams` (the "update the rate" link) needs a Suspense boundary. */
 export default function MortgagePage() {
+  return (
+    <Suspense fallback={null}>
+      <MortgagePageInner />
+    </Suspense>
+  );
+}
+
+function MortgagePageInner() {
+  const router = useRouter();
+  const requestedDialog = useSearchParams().get('dialog');
   const { data: session } = useSession();
   const appContext = useAppContext();
   const isSimple = appContext?.displayMode === 'simple';
@@ -132,6 +144,15 @@ export default function MortgagePage() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
   useDataRefresh(fetchData);
+
+  // "Update rate" on Home and Overview opens the rate dialog right away.
+  const mortgageLoaded = inputs !== null;
+  useEffect(() => {
+    if (requestedDialog !== 'euribor' || !mortgageLoaded) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot deep link
+    setEuriborOpen(true);
+    router.replace('/mortgage', { scroll: false });
+  }, [requestedDialog, mortgageLoaded, router]);
 
   const toast = (msg: string, severity: 'success' | 'error' = 'success') =>
     severity === 'success' ? appToast.success('Done', msg) : appToast.error('Error', msg);

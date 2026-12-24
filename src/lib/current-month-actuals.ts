@@ -38,6 +38,8 @@ export interface ActualTxLike {
   counterpartyName?: string;
   remittanceInfo?: string;
   bankTransactionCode?: string;
+  /** Resolved category (user choice, shop rule or card code); absent = guess from the name. */
+  spendingCategory?: string;
 }
 
 /**
@@ -158,7 +160,7 @@ export function applyCurrentMonthActuals(
   for (const tx of transactions) {
     if (matchedTxIds.has(tx.id)) continue;
     if (tx.amount >= 0) continue;
-    const category = guessItemCategory(txLabel(tx), 'expense');
+    const category = tx.spendingCategory ?? guessItemCategory(txLabel(tx), 'expense');
     if (!category) continue;
     unmatchedSpendByCategory.set(category, (unmatchedSpendByCategory.get(category) ?? 0) + Math.abs(tx.amount));
   }

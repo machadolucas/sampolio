@@ -1,0 +1,138 @@
+/**
+ * Undo storage. Deleting something moves its rows here in the same transaction;
+ * Undo puts them back exactly as they were, ids included, so every link to them
+ * still works. Kept for a day, inside the same encrypted database.
+ *
+ * Never cached. Rows of shared Split groups are not restored here: their
+ * summary and membership rules live in the action (`undoDelete`).
+ */
+
+import { v4 as uuidv4 } from 'uuid';
+import { getTableName } from 'drizzle-orm';
+import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { assertSafeId } from './encryption';
+import { deleteRows, getDoc, getRawData, inTx, listDocs, listRows, putDoc, type Keys } from './sqlite/docs';
+import {
+  budget,
+  debt,
+  debtExtraPayment,
+  debtReferenceRate,
+  finAccount,
+  goal,
+  investment,
+  investmentContribution,
+  plannedItem,
+  receivable,
+  receivableRepayment,
+  recurringItem,
+  salaryConfig,
+  taxedIncome,
+  trash,
+  trip,
+} from './sqlite/schema';
+import type { SplitExpense } from '@/types';
+
+export const TRASH_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Tables Undo may write to — all owned by the user whose trash it is. */
+const RESTORABLE: SQLiteTable[] = [
+  finAccount, recurringItem, plannedItem, salaryConfig, taxedIncome, investment, investmentContribution,
+  debt, debtReferenceRate, debtExtraPayment, receivable, receivableRepayment, budget, goal, trip,
+];
+const TABLE_BY_NAME = new Map(RESTORABLE.map((t) => [getTableName(t), t]));
+
+export interface TrashEntry {
+  id: string;
+  deletedAt: string;
+  /** What to call it in "… is back". */
+  label: string;
+  rows: { table: string; keys: Keys; doc: unknown }[];
+  /** A row of a shared Split group, restored through the group's own code. */
+  splitExpense?: { groupId: string; row: SplitExpense };
+}
+
+const trashKey = (userId: string, id: string) => ({ userId: assertSafeId(userId, 'userId'), id: assertSafeId(id) });
+
+function store(userId: string, entry: Omit<TrashEntry, 'id' | 'deletedAt'>): string {
+  const id = uuidv4();
+  putDoc(trash, trashKey(userId, id), { id, deletedAt: new Date().toISOString(), ...entry } satisfies TrashEntry);
+  return id;
+}
+
+/**
+ * Delete rows, keeping a copy for Undo. Each selection is one table plus the
+ * keys to match (always including the owner). Returns the undo id, or null when
+ * nothing matched.
+ */
+export function moveToTrash(
+  userId: string,
+  label: string,
+  selections: { table: SQLiteTable; where: Keys }[]
+): string | null {
+  const owner = assertSafeId(userId, 'userId');
+  return inTx(() => {
+    const rows: TrashEntry['rows'] = [];
+    for (const { table, where } of selections) {
+      const name = getTableName(table);
+      if (!TABLE_BY_NAME.has(name)) throw new Error(`Rows of ${name} cannot be moved to the trash`);
+      const scope = { ...where, userId: owner };
+      for (const { keys, doc } of listRows(table, scope)) rows.push({ table: name, keys, doc });
+      deleteRows(table, scope);
+    }
+    return rows.length > 0 ? store(owner, { label, rows }) : null;
+  });
+}
+
+/** Keep a copy of a Split row that its own code has just deleted. */
+export function rememberSplitExpense(userId: string, label: string, groupId: string, row: SplitExpense): string {
+  return store(assertSafeId(userId, 'userId'), { label, rows: [], splitExpense: { groupId, row } });
+}
+
+/** The user's own entry, or null when it is gone or older than a day. */
+export function getTrashEntry(userId: string, id: string, now: Date = new Date()): TrashEntry | null {
+  const entry = getDoc<TrashEntry>(trash, trashKey(userId, id));
+  if (!entry || now.getTime() - Date.parse(entry.deletedAt) > TRASH_RETENTION_MS) return null;
+  return entry;
+}
+
+export function discardTrashEntry(userId: string, id: string): void {
+  deleteRows(trash, trashKey(userId, id));
+}
+
+/**
+ * Put an entry's rows back and drop the entry. A row that exists again in the
+ * meantime is left alone. Returns the restored table names, or null when there
+ * is nothing to restore.
+ */
+export function restoreFromTrash(userId: string, id: string, now: Date = new Date()): string[] | null {
+  const owner = assertSafeId(userId, 'userId');
+  return inTx(() => {
+    const entry = getTrashEntry(owner, id, now);
+    if (!entry) return null;
+    const restored = new Set<string>();
+    for (const { table: name, keys, doc } of entry.rows) {
+      const table = TABLE_BY_NAME.get(name);
+      if (!table || keys.userId !== owner) continue;
+      if (getRawData(table, keys) !== undefined) continue;
+      putDoc(table, keys, doc);
+      restored.add(name);
+    }
+    discardTrashEntry(owner, id);
+    return [...restored];
+  });
+}
+
+/** Drop entries older than a day. Without a user, everyone's (maintenance). */
+export function pruneTrash(now: Date = new Date()): number {
+  const cutoff = new Date(now.getTime() - TRASH_RETENTION_MS).toISOString();
+  return inTx(() =>
+    listRows<TrashEntry>(trash).reduce(
+      (removed, { keys, doc }) => (doc.deletedAt < cutoff ? removed + deleteRows(trash, keys) : removed),
+      0
+    )
+  );
+}
+
+export function listTrash(userId: string): TrashEntry[] {
+  return listDocs<TrashEntry>(trash, { userId: assertSafeId(userId, 'userId') });
+}

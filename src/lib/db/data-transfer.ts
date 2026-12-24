@@ -11,6 +11,7 @@ import {
   goal,
   investment,
   investmentContribution,
+  merchantRule,
   plannedItem,
   receivable,
   receivableRepayment,
@@ -34,6 +35,7 @@ import { getReceivables, getRepayments } from './receivables';
 import { getGoals } from './goals';
 import { getBudgets } from './budgets';
 import { getTrips } from './trips';
+import { getMerchantRules } from './spending';
 import { getUserPreferences } from './user-preferences';
 import { getBalanceSnapshots, getAllAdjustments, getReconciliationSessions } from './reconciliation';
 import { mergeById } from '@/lib/data-transfer-utils';
@@ -48,8 +50,8 @@ import type { BalanceSnapshot, ReconciliationAdjustment, ReconciliationSession }
 // not part of the backup.
 
 // Groups owned by the export payload — the ONLY ones replace mode may remove.
-// `trips` is removed only when the payload carries a `trips` array (export
-// v2+): a v1 backup predates trips, so replacing from it keeps existing trips.
+// `trips` (export v2+) and `merchantRules` (v3+) are removed only when the
+// payload carries them: replacing from an older backup keeps what it predates.
 const EXPORTED_GROUPS: UserDataGroup[] = ['accounts', 'investments', 'receivables', 'debts', 'goals', 'budgets', 'reconciliation'];
 
 /**
@@ -58,7 +60,7 @@ const EXPORTED_GROUPS: UserDataGroup[] = ['accounts', 'investments', 'receivable
  * some nested writes don't invalidate the aggregate caches' tags).
  */
 export async function readUserDataForExport(userId: string): Promise<DataExport['entities']> {
-  const [accounts, investments, debts, receivables, goals, budgets, trips, snapshots, adjustments, sessions, preferences] =
+  const [accounts, investments, debts, receivables, goals, budgets, trips, merchantRules, snapshots, adjustments, sessions, preferences] =
     await Promise.all([
       getAccounts(userId),
       getInvestmentAccounts(userId),
@@ -67,6 +69,7 @@ export async function readUserDataForExport(userId: string): Promise<DataExport[
       getGoals(userId),
       getBudgets(userId),
       getTrips(userId),
+      getMerchantRules(userId),
       getBalanceSnapshots(userId),
       getAllAdjustments(userId),
       getReconciliationSessions(userId),
@@ -106,6 +109,7 @@ export async function readUserDataForExport(userId: string): Promise<DataExport[
     goals,
     budgets,
     trips,
+    merchantRules,
     reconciliation: { snapshots, adjustments, sessions },
     preferences,
   };
@@ -137,6 +141,7 @@ function assertExportIds(data: DataExport): void {
   check(e.goals);
   check(e.budgets);
   check(e.trips ?? []);
+  check(e.merchantRules ?? []);
 }
 
 /** Merge rows into a former aggregate list (existing order kept, new rows appended). */
@@ -186,7 +191,10 @@ export async function writeUserDataFromExport(
 
   inTx(() => {
     if (mode === 'replace') {
-      deleteUserDataGroups(uid, e.trips !== undefined ? [...EXPORTED_GROUPS, 'trips'] : EXPORTED_GROUPS);
+      const groups = [...EXPORTED_GROUPS];
+      if (e.trips !== undefined) groups.push('trips');
+      if (e.merchantRules !== undefined) groups.push('spendingRules');
+      deleteUserDataGroups(uid, groups);
     }
 
     const user = { userId: uid };
@@ -230,6 +238,7 @@ export async function writeUserDataFromExport(
     if (e.trips !== undefined) {
       counts.trips = writeRows(trip, user, e.trips as unknown as Row[], uid);
     }
+    if (e.merchantRules !== undefined) writeRows(merchantRule, user, e.merchantRules as unknown as Row[], uid);
 
     // Reconciliation rows keep the former aggregate lists' order (`seq`).
     const stampUser = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, userId: uid }));

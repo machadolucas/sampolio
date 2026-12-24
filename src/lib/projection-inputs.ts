@@ -12,6 +12,8 @@
  * the server-only `src/lib/bank/*` modules).
  */
 
+import { format } from 'date-fns';
+import { getDebitDate } from '@/lib/banking-days';
 import {
   cachedGetAccountById,
   cachedGetAccountProjectionData,
@@ -21,9 +23,12 @@ import {
   cachedGetBudgets,
   cachedGetBankConnections,
   cachedGetBankTransactions,
+  cachedGetMerchantRules,
+  cachedGetTransactionCategories,
   cachedGetGoals,
   cachedGetTrips,
 } from '@/lib/db/cached';
+import { createCategorizer, type Categorize } from '@/lib/spending';
 import {
   addMonths,
   compareYearMonths,
@@ -37,6 +42,7 @@ import {
   type CurrentMonthActuals,
   type GoalTransfer,
   type TripTransfer,
+  dateInMonth,
 } from '@/lib/projection';
 import { calculateMortgageProjection, getMortgageStartDate } from '@/lib/mortgage-projection';
 import { computeBudgetTransfers, hydrateBudgetFundingFromTrips, tripIdsFundedByActiveBudgets } from '@/lib/budget-utils';
@@ -76,12 +82,31 @@ export { shouldActualizeAnchorMonth };
 export interface BankDataLoader {
   connections(): Promise<BankConnection[]>;
   ledger(linkId: string): Promise<BankTransaction[]>;
+  /** Decides a transaction's spending category, the user's own choices included.
+   * Never rejects: categories are a refinement, so a failed read falls back to
+   * guessing instead of costing the caller its bank rows. */
+  categorizer(): Promise<Categorize>;
+}
+
+async function loadCategorizer(userId: string): Promise<Categorize> {
+  try {
+    const [rules, choices] = await Promise.all([cachedGetMerchantRules(userId), cachedGetTransactionCategories(userId)]);
+    return createCategorizer(rules, choices);
+  } catch (error) {
+    console.error('Spending categories failed to load, guessing instead:', error);
+    return createCategorizer([], []);
+  }
 }
 
 export function createBankDataLoader(userId: string): BankDataLoader {
   let connectionsPromise: Promise<BankConnection[]> | null = null;
   const ledgers = new Map<string, Promise<BankTransaction[]>>();
+  let categorizerPromise: Promise<Categorize> | null = null;
   return {
+    categorizer() {
+      categorizerPromise ??= loadCategorizer(userId);
+      return categorizerPromise;
+    },
     connections() {
       connectionsPromise ??= cachedGetBankConnections(userId);
       return connectionsPromise;
@@ -306,8 +331,12 @@ export async function getCurrentMonthActualsForAccount(
   // account with no linked ledger, never actualizes.
   if (compareYearMonths(anchor.startMonth, currentMonth) > 0) return null;
   let transactions: BankTransaction[] = [];
+  let categorize: Categorize | null = null;
   try {
-    transactions = await getLinkedCashBankTransactions(userId, accountId, bankData);
+    [transactions, categorize] = await Promise.all([
+      getLinkedCashBankTransactions(userId, accountId, bankData),
+      bankData.categorizer(),
+    ]);
   } catch (error) {
     console.error('Current-month actuals gathering failed:', error);
   }
@@ -315,7 +344,16 @@ export async function getCurrentMonthActualsForAccount(
     return null;
   }
   const opening = anchorMonthOpeningBalance(account.startingDate, account.startingBalance, storedSnapshot, transactions);
-  return anchorMonthActuals(anchor.startMonth, opening, transactions);
+  const actuals = anchorMonthActuals(anchor.startMonth, opening, transactions);
+  if (!categorize) return actuals;
+  const byId = new Map(transactions.map((t) => [t.id, t]));
+  return {
+    ...actuals,
+    transactions: actuals.transactions.map((t) => ({
+      ...t,
+      spendingCategory: categorize(byId.get(t.id)!).category ?? undefined,
+    })),
+  };
 }
 
 /**
@@ -344,10 +382,14 @@ export async function getMortgageTransfersForAccount(userId: string, accountId: 
         const maxTerm = Math.max(...inputs.mortgage.loans.map((l) => l.originalTermMonths), 12);
         const end = addMonths(genesis, maxTerm + 24);
         const months = calculateMortgageProjection(inputs, end);
+        const paymentDay = inputs.mortgage.loans.find((l) => l.paymentDayOfMonth)?.paymentDayOfMonth;
         return months.flatMap((mm) => {
           const pos = mm.members.find((p) => p.userId === userId);
           return pos && pos.monthlyDeposit > 0.005
-            ? [{ yearMonth: mm.yearMonth, mortgageId: m.id, mortgageName: inputs.mortgage.name, amount: pos.monthlyDeposit }]
+            ? [{
+                yearMonth: mm.yearMonth, mortgageId: m.id, mortgageName: inputs.mortgage.name, amount: pos.monthlyDeposit,
+                ...(paymentDay ? { dueDate: format(getDebitDate(mm.yearMonth, paymentDay).debit, 'yyyy-MM-dd') } : {}),
+              }]
             : [];
         });
       }),
@@ -488,6 +530,7 @@ export async function computeCardBillTransfersForAccount(
             amount: bill.amount,
             isEstimate: bill.isEstimate,
             basis: bill.basis,
+            dueDate: bill.dueDate,
           });
           if (compareYearMonths(bill.billYearMonth, lastCoveredDue) > 0) lastCoveredDue = bill.billYearMonth;
         }
@@ -501,7 +544,10 @@ export async function computeCardBillTransfersForAccount(
             const spendMonth = link.paymentDueDay <= link.statementDay ? addMonths(due, -1) : due;
             const amount = taggedSpendForMonth(recurring, planned, spendMonth, link.id) + buffer;
             if (amount > 0.005) {
-              transfers.push({ yearMonth: due, linkId: link.id, cardName, amount, isEstimate: true, basis: 'forecast' });
+              transfers.push({
+                yearMonth: due, linkId: link.id, cardName, amount, isEstimate: true, basis: 'forecast',
+                dueDate: dateInMonth(due, link.paymentDueDay),
+              });
             }
             due = addMonths(due, 1);
           }

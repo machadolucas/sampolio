@@ -15,6 +15,8 @@ import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import type { ApiResponse, PlannedItem, YearMonth } from '@/types';
 
+const dueDaySchema = z.number().int().min(1).max(31);
+
 const createPlannedItemSchema = z.object({
   type: z.enum(['income', 'expense']),
   kind: z.enum(['one-off', 'repeating']),
@@ -28,6 +30,7 @@ const createPlannedItemSchema = z.object({
   endDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
   paidByCardLinkId: z.string().optional(),
   isFixedAmount: z.boolean().optional(),
+  dueDay: dueDaySchema.optional(),
   isReimbursable: z.boolean().optional(),
   expectedReimbursementMonth: z.string().regex(/^\d{4}-\d{2}$/).optional(),
 }).refine(
@@ -60,6 +63,7 @@ const updatePlannedItemSchema = z.object({
   endDate: z.string().regex(/^\d{4}-\d{2}$/).optional().nullable(),
   paidByCardLinkId: z.string().optional().nullable(),
   isFixedAmount: z.boolean().optional(),
+  dueDay: dueDaySchema.nullable().optional(),
   isReimbursable: z.boolean().optional(),
   expectedReimbursementMonth: z.string().regex(/^\d{4}-\d{2}$/).optional(),
   reimbursementStatus: z.enum(['pending', 'received']).optional(),
@@ -162,7 +166,7 @@ export async function updatePlannedItem(
 
     const parsedData = updatePlannedItemSchema.parse(data);
     // Only keys the caller sent are touched; `null` clears the field.
-    const updateData = clearNullsInPatch(parsedData, ['category', 'endDate', 'paidByCardLinkId']);
+    const updateData = clearNullsInPatch(parsedData, ['category', 'endDate', 'paidByCardLinkId', 'dueDay']);
 
     const item = await dbUpdatePlannedItem(session.user.id, accountId, itemId, updateData);
     if (!item) {

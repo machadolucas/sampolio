@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { format } from 'date-fns';
+import { addMonths, format } from 'date-fns';
 
 vi.mock('@/lib/auth', () => ({ auth: vi.fn() }));
 vi.mock('@/lib/db/cached', () => ({
   cachedGetAccounts: vi.fn(),
   cachedGetGoals: vi.fn(),
   cachedGetLatestCompletedSession: vi.fn(),
+  cachedGetMortgagesForUser: vi.fn(async () => []),
+  cachedGetMortgageProjectionData: vi.fn(async () => null),
+  cachedGetBankConnections: vi.fn(async () => []),
   cachedGetUserPreferences: vi.fn(),
 }));
 vi.mock('@/lib/account-projection', () => ({ computeAccountProjection: vi.fn() }));
@@ -43,6 +46,7 @@ beforeEach(() => {
   vi.mocked(auth).mockResolvedValue({ user: { id: 'alex', email: 'alex@example.com', name: 'Alex', role: 'user' } } as any);
   vi.mocked(gatherWealthInputs).mockResolvedValue(wealth);
   vi.mocked(gatherWealthWithHistory).mockResolvedValue({ wealth, history: [] });
+  vi.mocked(cachedGetGoals).mockResolvedValue([]);
   vi.mocked(cachedGetLatestCompletedSession).mockResolvedValue(null);
   vi.mocked(cachedGetUserPreferences).mockResolvedValue({ checkInRemindersEnabled: false } as never);
   vi.mocked(getBudgets).mockResolvedValue({ success: true, data: [] });
@@ -110,21 +114,50 @@ describe('getGoalsPageData', () => {
 });
 
 describe('getHomeData', () => {
-  it('projects the primary account only up to the current month, without a retrospective', async () => {
+  it('projects each active account only to the end of next month, without a retrospective', async () => {
     const ym = format(new Date(), 'yyyy-MM');
     vi.mocked(cachedGetAccounts).mockResolvedValue([
       createMockAccount({ id: 'archived', isArchived: true }),
       createMockAccount({ id: 'main', startingDate: '2020-01' }),
     ]);
     vi.mocked(computeAccountProjection).mockResolvedValue({
-      monthly: [{ yearMonth: ym, startingBalance: 10, totalIncome: 5, totalExpenses: 3, endingBalance: 12, netChange: 2 }],
+      monthly: [{ yearMonth: ym, startingBalance: 10, totalIncome: 5, totalExpenses: 3, endingBalance: 12, netChange: 2, incomeBreakdown: [], expenseBreakdown: [] }],
     } as never);
     const res = await getHomeData();
-    expect(computeAccountProjection).toHaveBeenCalledWith('alex', 'main', { filters: { endDate: expect.any(String) } });
+    expect(computeAccountProjection).toHaveBeenCalledExactlyOnceWith('alex', 'main', { filters: { endDate: format(addMonths(new Date(), 1), 'yyyy-MM') } });
     const opts = vi.mocked(computeAccountProjection).mock.calls[0][2];
     expect(opts).not.toHaveProperty('withRetrospective');
     expect(opts?.filters).not.toHaveProperty('startDate');
-    expect(res.data?.glance).toMatchObject({ yearMonth: ym, endingBalance: 12, netChange: 2, currency: 'EUR' });
+    // No live bank balance: the glance stays a forecast, with no "safe to spend".
+    expect(res.data?.glance).toMatchObject({ yearMonth: ym, endingBalance: 12, netChange: 2, currency: 'EUR', safeToSpend: null });
+  });
+
+  it('answers what is safe to spend and what is coming up from the bank-actualized month', async () => {
+    const ym = format(new Date(), 'yyyy-MM');
+    vi.mocked(cachedGetGoals).mockResolvedValue([
+      { trackingMethod: 'account-balance', linkedAccountId: 'main', targetAmount: 100, goalType: 'reserve' },
+      { trackingMethod: 'account-balance', linkedAccountId: 'other', targetAmount: 999, goalType: 'reserve' },
+      { trackingMethod: 'account-balance', linkedAccountId: 'main', targetAmount: 999, goalType: 'spend' },
+    ] as never);
+    vi.mocked(cachedGetAccounts).mockResolvedValue([createMockAccount({ id: 'main', name: 'Everyday', startingDate: '2020-01' })]);
+    vi.mocked(computeAccountProjection).mockResolvedValue({
+      monthly: [{
+        yearMonth: ym, startingBalance: 1000, totalIncome: 0, totalExpenses: 300, endingBalance: 700, netChange: -300, isActualized: true,
+        incomeBreakdown: [], expenseBreakdown: [{ itemId: 'rent', name: 'Rent', amount: 300, source: 'recurring' }],
+      }],
+    } as never);
+    const res = await getHomeData();
+    expect(res.data?.glance?.safeToSpend).toMatchObject({ available: 1000, stillToPay: 300, amount: 700, forGoals: 100 });
+    expect(res.data?.upcoming).toMatchObject([{ itemId: 'rent', accountId: 'main', accountName: 'Everyday', currency: 'EUR', date: null }]);
+  });
+
+  it('carries the reminders Simple mode would otherwise never see', async () => {
+    vi.mocked(cachedGetAccounts).mockResolvedValue([]);
+    vi.mocked(cachedGetUserPreferences).mockResolvedValue({} as never);
+    vi.mocked(cachedGetLatestCompletedSession).mockResolvedValue({ yearMonth: '2026-08' } as never);
+    expect((await getHomeData()).data?.reminders).toEqual({
+      checkInRemindersEnabled: true, lastReconciledMonth: '2026-08', euriborDue: null, budgetBanner: null,
+    });
   });
 
   it('builds split lines from the group views and keeps other parts when one fails', async () => {

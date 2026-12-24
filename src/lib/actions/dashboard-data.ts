@@ -16,7 +16,19 @@
 import { z } from 'zod';
 import { format } from 'date-fns';
 import { auth } from '@/lib/auth';
-import { cachedGetAccounts, cachedGetGoals, cachedGetLatestCompletedSession, cachedGetUserPreferences } from '@/lib/db/cached';
+import {
+  cachedGetAccounts,
+  cachedGetGoals,
+  cachedGetLatestCompletedSession,
+  cachedGetMortgageProjectionData,
+  cachedGetMortgagesForUser,
+  cachedGetUserPreferences,
+} from '@/lib/db/cached';
+import { computeSafeToSpend, computeUpcoming, type SafeToSpend, type UpcomingItem } from '@/lib/home-outlook';
+import { isEuriborUpdateDue } from '@/lib/mortgage-utils';
+import { addMonths, getCurrentYearMonth } from '@/lib/projection';
+import { createBankDataLoader, getLinkedCashBankTransactions } from '@/lib/projection-inputs';
+import { pickBudgetBanner } from '@/lib/wealth-assembly';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { gatherWealthInputs, gatherWealthWithHistory, WealthInputError } from '@/lib/wealth-inputs';
 import type { WealthHistoryMonth } from '@/lib/wealth-history';
@@ -191,6 +203,21 @@ export interface HomeGlance {
   netChange: number;
   currency: Currency;
   isActualized?: boolean;
+  /** Null without a live bank balance for this month. */
+  safeToSpend: SafeToSpend | null;
+}
+
+export interface HomeUpcomingItem extends UpcomingItem {
+  accountId: string;
+  accountName: string;
+  currency: Currency;
+}
+
+export interface HomeReminders {
+  checkInRemindersEnabled: boolean;
+  lastReconciledMonth: string | null;
+  euriborDue: { name: string; lastResetDate: Date } | null;
+  budgetBanner: ReturnType<typeof pickBudgetBanner>;
 }
 
 export interface HomeSplitGroupLine {
@@ -200,6 +227,8 @@ export interface HomeSplitGroupLine {
 
 export interface HomeData {
   glance: HomeGlance | null;
+  upcoming: HomeUpcomingItem[];
+  reminders: HomeReminders | null;
   bankGlance: HomeBankAccountGlance[];
   bankAttention: ConnectionAttention[];
   splitGroups: HomeSplitGroupLine[];
@@ -207,32 +236,95 @@ export interface HomeData {
 }
 
 /**
- * Home's primary-account glance: the projection runs only up to the current
- * month (`endDate` — the engine stops there; `startDate` is deliberately NOT
- * set because skipped months don't carry their balance forward) and skips the
- * bank retrospective. Returns null when there's no active account or row.
+ * Home's money outlook: the primary account's month-end glance with what is
+ * safe to spend, and what is coming up on every active account.
+ *
+ * Projections run only to the end of next month (`endDate` — the engine stops
+ * there; `startDate` is deliberately NOT set because skipped months don't carry
+ * their balance forward) and skip the bank retrospective.
  */
-async function computeHomeGlance(userId: string): Promise<HomeGlance | null> {
-  const accounts = await cachedGetAccounts(userId);
-  const primary = accounts.find((a) => !a.isArchived);
-  if (!primary) return null;
-  const ym = format(new Date(), 'yyyy-MM');
-  // An account that starts in the future has no current-month row — project
-  // to its first month instead (the old full-horizon fallback, `monthly[0]`).
-  const endDate = primary.startingDate > ym ? primary.startingDate : ym;
-  const result = await computeAccountProjection(userId, primary.id, { filters: { endDate } });
-  if (!result) return null;
-  const row = result.monthly.find((m) => m.yearMonth === ym) ?? result.monthly[0];
-  if (!row) return null;
+async function computeHomeOutlook(userId: string): Promise<{ glance: HomeGlance | null; upcoming: HomeUpcomingItem[] }> {
+  const [allAccounts, goals] = await Promise.all([cachedGetAccounts(userId), cachedGetGoals(userId)]);
+  const accounts = allAccounts.filter((a) => !a.isArchived);
+  if (accounts.length === 0) return { glance: null, upcoming: [] };
+  const today = format(new Date(), 'yyyy-MM-dd');
+  const ym = today.slice(0, 7);
+  const bankData = createBankDataLoader(userId);
+
+  const perAccount = await Promise.all(
+    accounts.map(async (account) => {
+      // An account that starts in the future has no current-month row — project
+      // to its first month instead.
+      const next = addMonths(ym, 1);
+      const endDate = account.startingDate > next ? account.startingDate : next;
+      const [result, transactions] = await Promise.all([
+        computeAccountProjection(userId, account.id, { filters: { endDate } }),
+        getLinkedCashBankTransactions(userId, account.id, bankData),
+      ]);
+      return { account, monthly: result?.monthly ?? [], transactions };
+    })
+  );
+
+  const primary = perAccount[0];
+  const row = primary.monthly.find((m) => m.yearMonth === ym) ?? primary.monthly[0];
+  const pendingOut = primary.transactions.reduce(
+    (sum, t) => (t.status === 'pending' && t.amount < 0 ? sum - t.amount : sum), 0
+  );
+  const goalTargets = goals
+    .filter((g) => !g.isArchived && g.trackingMethod === 'account-balance'
+      && g.linkedAccountId === primary.account.id && g.goalType !== 'spend')
+    .map((g) => g.targetAmount);
+
   return {
-    yearMonth: row.yearMonth,
-    startingBalance: row.startingBalance,
-    totalIncome: row.totalIncome,
-    totalExpenses: row.totalExpenses,
-    endingBalance: row.endingBalance,
-    netChange: row.netChange,
-    currency: primary.currency,
-    isActualized: row.isActualized,
+    glance: row
+      ? {
+          yearMonth: row.yearMonth,
+          startingBalance: row.startingBalance,
+          totalIncome: row.totalIncome,
+          totalExpenses: row.totalExpenses,
+          endingBalance: row.endingBalance,
+          netChange: row.netChange,
+          currency: primary.account.currency,
+          isActualized: row.isActualized,
+          safeToSpend: computeSafeToSpend(row, pendingOut, goalTargets, today),
+        }
+      : null,
+    upcoming: perAccount
+      .flatMap(({ account, monthly, transactions }) =>
+        computeUpcoming(monthly.filter((m) => m.yearMonth >= ym), transactions, today).map((item) => ({
+          ...item,
+          key: `${account.id}:${item.key}`,
+          accountId: account.id,
+          accountName: account.name,
+          currency: account.currency,
+        }))
+      )
+      .sort((x, y) => (x.date ?? '9999').localeCompare(y.date ?? '9999') || y.amount - x.amount),
+  };
+}
+
+/** The reminders Overview shows too; Simple mode only ever sees them here. */
+async function gatherHomeReminders(userId: string): Promise<HomeReminders> {
+  const now = new Date();
+  const [lastSession, prefs, budgets, mortgages] = await Promise.all([
+    cachedGetLatestCompletedSession(userId),
+    cachedGetUserPreferences(userId),
+    getBudgets(),
+    cachedGetMortgagesForUser(userId),
+  ]);
+  let euriborDue: HomeReminders['euriborDue'] = null;
+  for (const mortgage of mortgages) {
+    if (mortgage.isArchived || euriborDue) continue;
+    const inputs = await cachedGetMortgageProjectionData(mortgage.id);
+    if (!inputs?.mortgage.members.some((m) => m.userId === userId)) continue;
+    const due = isEuriborUpdateDue(inputs.mortgage, inputs.rates, now);
+    if (due.due) euriborDue = { name: mortgage.name, lastResetDate: due.lastResetDate };
+  }
+  return {
+    checkInRemindersEnabled: prefs?.checkInRemindersEnabled !== false,
+    lastReconciledMonth: lastSession?.yearMonth ?? null,
+    euriborDue,
+    budgetBanner: pickBudgetBanner(budgets.success && budgets.data ? budgets.data : [], getCurrentYearMonth()),
   };
 }
 
@@ -260,8 +352,9 @@ export async function getHomeData(...args: unknown[]): Promise<ApiResponse<HomeD
     if (!noArgsSchema.safeParse(args).success) return { success: false, error: 'Invalid request' };
     const userId = session.user.id;
 
-    const [glance, bankGlance, bankAttention, splitGroups, splitActivity] = await Promise.all([
-      soft<HomeGlance | null>('home glance', null, () => computeHomeGlance(userId)),
+    const [{ glance, upcoming }, reminders, bankGlance, bankAttention, splitGroups, splitActivity] = await Promise.all([
+      soft('home outlook', { glance: null, upcoming: [] } as Awaited<ReturnType<typeof computeHomeOutlook>>, () => computeHomeOutlook(userId)),
+      soft<HomeReminders | null>('home reminders', null, () => gatherHomeReminders(userId)),
       soft('bank glance', [] as HomeBankAccountGlance[], async () => {
         const res = await getHomeBankGlance();
         return res.success && res.data ? res.data : [];
@@ -277,7 +370,7 @@ export async function getHomeData(...args: unknown[]): Promise<ApiResponse<HomeD
       }),
     ]);
 
-    return { success: true, data: { glance, bankGlance, bankAttention, splitGroups, splitActivity } };
+    return { success: true, data: { glance, upcoming, reminders, bankGlance, bankAttention, splitGroups, splitActivity } };
   } catch (error) {
     return failure(error, 'Failed to load home');
   }

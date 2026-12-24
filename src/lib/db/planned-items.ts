@@ -85,6 +85,7 @@ export async function createPlannedItem(
     paidByCardLinkId: data.paidByCardLinkId,
     // Fixed-price bill: current-month actualization never gap-estimates it
     isFixedAmount: data.isFixedAmount,
+    dueDay: data.dueDay,
     // Reimbursement tracking (one-off)
     isReimbursable: data.isReimbursable,
     reimbursementStatus: data.isReimbursable ? 'pending' : undefined,

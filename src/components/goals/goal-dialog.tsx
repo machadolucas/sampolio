@@ -27,6 +27,11 @@ const TRACKING_OPTIONS = [
   { label: 'Manual', value: 'manual' },
 ];
 
+const GOAL_EMOJIS = [
+  { label: 'None', value: '' },
+  ...['🎯', '🏖️', '✈️', '🏠', '🚗', '🚲', '🎓', '💍', '👶', '🐶', '💻', '🎁', '🛟', '🎉'].map((e) => ({ label: e, value: e })),
+];
+
 const GOAL_TYPE_OPTIONS = [
   { label: 'Keep as reserve', value: 'reserve' },
   { label: 'Spend at target', value: 'spend' },
@@ -69,6 +74,7 @@ export function GoalDialog({
     resolver: zodResolver(goalSchema),
     defaultValues: {
       name: '',
+      emoji: '',
       description: '',
       targetAmount: 0,
       currency: 'EUR',
@@ -91,6 +97,7 @@ export function GoalDialog({
     () =>
       reset({
         name: goal?.name ?? '',
+        emoji: goal?.emoji ?? '',
         description: goal?.description ?? '',
         targetAmount: goal?.targetAmount ?? 0,
         currency:
@@ -99,7 +106,8 @@ export function GoalDialog({
           'EUR',
         targetDate: goal?.targetDate ?? '',
         trackingMethod: goal?.trackingMethod ?? 'account-balance',
-        linkedAccountId: goal?.linkedAccountId ?? '',
+        // The usual case: the first account, ready to save.
+        linkedAccountId: goal ? (goal.linkedAccountId ?? '') : (accounts.find((a) => !a.isArchived)?.id ?? ''),
         currentManualAmount: goal?.currentManualAmount ?? 0,
         goalType: goal?.goalType ?? 'reserve',
         priority: goal?.priority ?? null,
@@ -143,6 +151,7 @@ export function GoalDialog({
     try {
       const payload = {
         name: data.name,
+        emoji: data.emoji || undefined,
         description: data.description || undefined,
         targetAmount: data.targetAmount,
         currency: data.currency,
@@ -168,7 +177,12 @@ export function GoalDialog({
             : false,
       };
       const result = goal
-        ? await updateGoal(goal.id, payload)
+        ? await updateGoal(goal.id, {
+            ...payload,
+            emoji: data.emoji || null,
+            description: data.description || null,
+            targetDate: data.targetDate || null,
+          })
         : await createGoal(payload);
       if (result.success) {
         toast.success(goal ? 'Goal updated' : 'Goal created', data.name);
@@ -234,21 +248,36 @@ export function GoalDialog({
           >
             Name
           </label>
-          <Controller
-            name="name"
-            control={control}
-            render={({ field }) => (
-              <InputText
-                aria-invalid={!!errors.name}
-                aria-describedby={errors.name ? `${uid}-name-error` : undefined}
-                id={`${uid}-goal-name`}
-                value={field.value}
-                onChange={(e) => field.onChange(e.target.value)}
-                className="w-full"
-                placeholder="e.g. Emergency fund"
-              />
-            )}
-          />
+          <div className="flex items-start gap-2">
+            <Controller
+              name="emoji"
+              control={control}
+              render={({ field }) => (
+                <Dropdown
+                  aria-label="Goal emoji"
+                  value={field.value || ''}
+                  onChange={(e) => field.onChange(e.value ?? '')}
+                  options={GOAL_EMOJIS}
+                  className="w-20 shrink-0"
+                />
+              )}
+            />
+            <Controller
+              name="name"
+              control={control}
+              render={({ field }) => (
+                <InputText
+                  aria-invalid={!!errors.name}
+                  aria-describedby={errors.name ? `${uid}-name-error` : undefined}
+                  id={`${uid}-goal-name`}
+                  value={field.value}
+                  onChange={(e) => field.onChange(e.target.value)}
+                  className="min-w-0 flex-1"
+                  placeholder="e.g. Emergency fund"
+                />
+              )}
+            />
+          </div>
           {errors.name && (
             <small
               id={`${uid}-name-error`}

@@ -165,6 +165,23 @@ export const bankSyncRun = sqliteTable(
   (t) => [primaryKey({ columns: [t.userId, t.connectionId, t.seq] })],
 );
 
+/** MerchantRule: "always put this shop in …" */
+export const merchantRule = userDoc('merchant_rule');
+
+/** TransactionCategory: the category chosen for one bank transaction
+ * (`id` = the transaction id, stable from pending to booked) */
+export const transactionCategory = sqliteTable(
+  'transaction_category',
+  { userId: text('userId').notNull(), linkedAccountId: text('linkedAccountId').notNull(), id: text('id').notNull(), data: data() },
+  (t) => [primaryKey({ columns: [t.userId, t.linkedAccountId, t.id] })],
+);
+
+/** Money alerts already sent, by dedupe key (written by the background scheduler; never cached) */
+export const alertLog = userDoc('alert_log');
+
+/** Recently deleted rows, kept for Undo (never cached; pruned after a day) */
+export const trash = userDoc('trash');
+
 // ── Global ──────────────────────────────────────────────────────────────────
 
 /** AppSettings (single row, id `app`) */
@@ -255,6 +272,10 @@ export const USER_SCOPED_TABLES = [
   bankSessionSecret,
   bankTransaction,
   bankSyncRun,
+  merchantRule,
+  transactionCategory,
+  alertLog,
+  trash,
 ] as const;
 
 /** Every finance table, user-scoped and global. */

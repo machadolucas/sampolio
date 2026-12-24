@@ -15,6 +15,7 @@ import type {
   ReceivableRepayment,
   Goal,
   Budget,
+  MerchantRule,
   Trip,
   BalanceSnapshot,
   ReconciliationAdjustment,
@@ -113,10 +114,13 @@ const investmentRow = entityRow.extend({ contributions: rows(entityRow) });
 const debtRow = entityRow.extend({ referenceRates: rows(entityRow), extraPayments: rows(entityRow) });
 const receivableRow = entityRow.extend({ repayments: rows(entityRow) });
 
+const merchantRuleRow = entityRow.extend({ merchantKey: z.string().min(1).max(200), category: z.string().min(1).max(100) });
+
 export const EXPORT_FORMAT = 'sampolio-export';
 // v2 added `entities.trips`. v1 backups (no trips key) still import; the
 // importer then leaves existing trips untouched, even in replace mode.
-export const EXPORT_VERSION = 2;
+// v3 added `entities.merchantRules`, with the same rule for older backups.
+export const EXPORT_VERSION = 3;
 
 export const dataExportSchema = z.object({
   format: z.literal(EXPORT_FORMAT),
@@ -132,6 +136,7 @@ export const dataExportSchema = z.object({
     goals: rows(entityRow),
     budgets: rows(budgetRow),
     trips: rows(tripRow).optional(),
+    merchantRules: rows(merchantRuleRow).optional(),
     reconciliation: z.object({
       snapshots: rows(entityRow),
       adjustments: rows(entityRow),
@@ -153,9 +158,10 @@ function countImportRows(e: {
   goals: RowList;
   budgets: RowList;
   trips?: RowList;
+  merchantRules?: RowList;
   reconciliation: { snapshots: RowList; adjustments: RowList; sessions: RowList };
 }): number {
-  let n = e.goals.length + e.budgets.length + (e.trips?.length ?? 0)
+  let n = e.goals.length + e.budgets.length + (e.trips?.length ?? 0) + (e.merchantRules?.length ?? 0)
     + e.reconciliation.snapshots.length + e.reconciliation.adjustments.length + e.reconciliation.sessions.length;
   for (const a of e.accounts) {
     n += 1 + a.recurringItems.length + a.plannedItems.length + a.salaryConfigs.length + a.taxedIncomes.length;
@@ -189,6 +195,8 @@ export interface DataExport {
     budgets: Budget[];
     /** Absent in v1 backups (made before trips were exported). */
     trips?: Trip[];
+    /** Absent before v3. */
+    merchantRules?: MerchantRule[];
     reconciliation: {
       snapshots: BalanceSnapshot[];
       adjustments: ReconciliationAdjustment[];

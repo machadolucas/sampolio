@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { calculateGoalProgress, compareGoalsForPlan, computeGoalPlan, goalInjectsIntoCashflow } from './goal-utils';
+import { calculateGoalProgress, compareGoalsForPlan, computeGoalPlan, goalInjectsIntoCashflow,
+  milestoneToRecord,
+  reachedMilestone,
+} from './goal-utils';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import type { Goal, MonthlyProjection, WealthProjectionMonth } from '@/types';
 
@@ -503,5 +506,19 @@ describe('computeGoalPlan', () => {
     expect(entryI.progress.currentAmount).toBe(5000 - 8000); // = -3000, not clamped
     expect(entryI.progress.currentAmount).toBeLessThan(0);
     expect(entryI.progress.percentComplete).toBe(0);
+  });
+});
+
+describe('goal milestones', () => {
+  it('finds the last quarter reached', () => {
+    expect([0, 24.9, 25, 74, 75, 99.9, 100, 130].map(reachedMilestone)).toEqual([0, 0, 25, 50, 75, 75, 100, 100]);
+  });
+
+  it('records the first sighting silently, then celebrates each new quarter once', () => {
+    expect(milestoneToRecord({}, 60)).toEqual({ milestone: 50, celebrate: false });
+    expect(milestoneToRecord({ celebratedMilestone: 50 }, 60)).toBeNull();
+    expect(milestoneToRecord({ celebratedMilestone: 50 }, 80)).toEqual({ milestone: 75, celebrate: true });
+    expect(milestoneToRecord({ celebratedMilestone: 0 }, 100)).toEqual({ milestone: 100, celebrate: true });
+    expect(milestoneToRecord({ celebratedMilestone: 75 }, 30)).toBeNull(); // fell back
   });
 });

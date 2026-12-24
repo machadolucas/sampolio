@@ -327,7 +327,7 @@ export default function OverviewPage() {
                 currentYearMonth={currentYearMonth}
                 onStartCheckIn={() => appContext?.openReconcile()}
                 euriborDue={euriborDue}
-                onUpdateEuribor={() => router.push('/mortgage')}
+                onUpdateEuribor={() => router.push('/mortgage?dialog=euribor')}
                 bankAttention={bankAttention}
                 onReconnectBank={() => router.push('/settings?tab=banking')}
                 budgetBanner={budgetBanner}

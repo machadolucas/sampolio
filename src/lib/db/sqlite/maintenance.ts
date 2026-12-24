@@ -1,3 +1,4 @@
+import { pruneTrash } from '../trash';
 import { lt } from 'drizzle-orm';
 import { rateLimitRowRetentionMs } from '@/lib/auth/rate-limit-rules';
 import { getDb } from './client';
@@ -77,10 +78,23 @@ export function runRateLimitPruneLogged(reason: string, now: Date = new Date()):
   }
 }
 
+/** Same for Undo copies older than a day. */
+export function runTrashPruneLogged(reason: string, now: Date = new Date()): number {
+  try {
+    const deleted = pruneTrash(now);
+    if (deleted > 0) console.log(`[db] pruned ${deleted} expired undo entr${deleted === 1 ? 'y' : 'ies'} (${reason})`);
+    return deleted;
+  } catch (error) {
+    console.error(`[db] undo prune (${reason}) FAILED:`, error);
+    return 0;
+  }
+}
+
 /** Every prune, each logged and failing on its own. */
 export function runMaintenanceLogged(reason: string, now: Date = new Date()): void {
   runVerificationPruneLogged(reason, now);
   runRateLimitPruneLogged(reason, now);
+  runTrashPruneLogged(reason, now);
 }
 
 /**

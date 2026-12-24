@@ -11,6 +11,7 @@ import {
   type ProjectionAnchor,
 } from '@/lib/projection';
 import { startOfMonthFromLive } from '@/lib/live-anchor';
+import type { Categorize } from '@/lib/spending';
 import {
   matchCardPaymentsWithFingerprints,
   type CardPaymentMatch,
@@ -61,6 +62,8 @@ export interface RetrospectiveInput {
    * when omitted the seed falls back to `anchorLiveAsOf`/`anchor.startBalance`.
    */
   anchorMonthStartBalance?: number | null;
+  /** Decides spending categories; lines then carry `spendingCategory`. */
+  categorize?: Categorize;
 }
 
 /** Pick a stable, human-readable group key for a transaction. Exported for
@@ -97,10 +100,13 @@ function buildBreakdown(
   accountId: string,
   yearMonth: YearMonth,
   txs: BankTransaction[],
-  matches: Map<string, CardPaymentMatch>
+  matches: Map<string, CardPaymentMatch>,
+  categorize?: Categorize
 ): { income: ProjectionLineItem[]; expenses: ProjectionLineItem[] } {
   const incomeGroups = new Map<string, { amount: number; category?: string }>();
   const expenseGroups = new Map<string, { amount: number; category?: string }>();
+  // shop → category → amount, so a shop with mixed choices follows the larger part.
+  const spending = new Map<string, Map<string, number>>();
   // linkId → aggregated card-bill line (matched card-payment debits).
   const cardGroups = new Map<string, { cardName: string; amount: number }>();
 
@@ -117,6 +123,14 @@ function buildBreakdown(
     }
     const target = tx.amount > 0 ? incomeGroups : expenseGroups;
     const key = groupKeyFor(tx);
+    if (tx.amount < 0) {
+      const spendingCategory = categorize?.(tx).category;
+      if (spendingCategory) {
+        const perCategory = spending.get(key) ?? new Map<string, number>();
+        perCategory.set(spendingCategory, (perCategory.get(spendingCategory) ?? 0) - tx.amount);
+        spending.set(key, perCategory);
+      }
+    }
     const existing = target.get(key);
     if (existing) {
       existing.amount += Math.abs(tx.amount);
@@ -136,6 +150,9 @@ function buildBreakdown(
       name,
       amount,
       category,
+      ...(kind === 'expense' && spending.has(name)
+        ? { spendingCategory: [...spending.get(name)!].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0] }
+        : {}),
       source: 'bank-actual' as const,
     }));
 
@@ -232,7 +249,7 @@ export function calculateRetrospective(input: RetrospectiveInput): MonthlyProjec
     const txs = byMonth.get(cursor);
     if (!txs || txs.length === 0) break; // gap → stop (keeps the chain continuous)
 
-    const { income, expenses } = buildBreakdown(accountId, cursor, txs, matches);
+    const { income, expenses } = buildBreakdown(accountId, cursor, txs, matches, input.categorize);
     const totalIncome = income.reduce((s, it) => s + it.amount, 0);
     const totalExpenses = expenses.reduce((s, it) => s + it.amount, 0);
     const netChange = totalIncome - totalExpenses;
