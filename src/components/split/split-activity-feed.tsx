@@ -28,7 +28,6 @@ function firstName(full: string): string {
  */
 export function SplitActivityFeed({
   events,
-  currency,
   showGroup = true,
   emptyText = 'No activity yet',
   onEventClick,
@@ -36,7 +35,6 @@ export function SplitActivityFeed({
   myId,
 }: {
   events: SplitActivityEvent[];
-  currency: Currency;
   showGroup?: boolean;
   emptyText?: string;
   onEventClick?: (e: SplitActivityEvent) => void;
@@ -54,7 +52,7 @@ export function SplitActivityFeed({
   return (
     <ul className="flex flex-col divide-y divide-border">
       {events.map((e) => {
-        const lbl = netLabel(e.viewerNetCents, currency);
+        const lbl = netLabel(e.viewerNetCents, e.currency);
         const clickable = !!onEventClick && isEventClickable(e);
         return (
           <li key={`${e.groupId}-${e.id}`}>
@@ -99,7 +97,7 @@ export function SplitActivityFeed({
               </div>
             </div>
             <div className="text-right shrink-0">
-              <div className="text-sm text-muted-foreground">{formatCents(e.amountCents, currency)}</div>
+              <div className="text-sm text-muted-foreground">{formatCents(e.amountCents, e.currency)}</div>
               <div className={`text-xs ${lbl.cls}`}>{lbl.text}</div>
             </div>
           </div>

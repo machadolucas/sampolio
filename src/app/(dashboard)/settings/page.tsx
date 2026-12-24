@@ -30,6 +30,7 @@ import { previewHistoryCompaction, compactHistory, type HistoryCompactionStats }
 import { exportUserData, importUserData } from '@/lib/actions/data-transfer';
 import { downloadTextFile } from '@/lib/csv-utils';
 import { ITEM_CATEGORIES } from '@/lib/constants';
+import { resolveItemCategories } from '@/lib/category-utils';
 import dynamic from 'next/dynamic';
 import { DelayedSpinner } from '@/components/ui/delayed-loading';
 
@@ -130,10 +131,7 @@ function SettingsPageInner() {
     const tabKeys = ['general', 'finance', 'banking', ...(!isSimple ? ['data'] : []), ...(isAdmin && !isSimple ? ['admin'] : []), 'account', 'about'];
 
     // Active categories = built-in minus removed + custom
-    const activeCategories = [
-        ...ITEM_CATEGORIES.filter(c => !removedDefaults.includes(c)),
-        ...customCategories,
-    ];
+    const activeCategories = resolveItemCategories({ customCategories, removedDefaultCategories: removedDefaults });
 
     const loadPreferences = useCallback(async () => {
         const generation = ++preferencesGeneration.current;

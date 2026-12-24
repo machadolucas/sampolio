@@ -7,6 +7,23 @@
  * "Gigantti" is not a gig, "Current" is not rent.
  */
 
+import { ITEM_CATEGORIES } from '@/lib/constants';
+import type { UserPreferences } from '@/types';
+
+export type CategoryPreferences = Pick<UserPreferences, 'customCategories' | 'removedDefaultCategories'>;
+
+/**
+ * The categories a user can pick for income and expenses: the built-in ones
+ * minus those removed in Settings, plus their own. `current` keeps the value an
+ * existing item already has selectable even after it was removed.
+ */
+export function resolveItemCategories(prefs?: CategoryPreferences | null, current?: string | null): string[] {
+  const removed = new Set(prefs?.removedDefaultCategories ?? []);
+  const list = [...ITEM_CATEGORIES.filter((c) => !removed.has(c)), ...(prefs?.customCategories ?? [])];
+  if (current) list.push(current);
+  return [...new Set(list)];
+}
+
 export interface KeywordRule {
   category: string;
   /** Rules for one direction of money are skipped when the caller knows it is the other. */

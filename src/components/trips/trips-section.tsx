@@ -72,6 +72,7 @@ export function TripsSection({ trips, accounts, budgets, onChanged }: TripsSecti
         : `Delete "${trip.name}"? This cannot be undone.`,
       header: 'Delete trip',
       icon: <Trash2 size={16} />,
+      acceptLabel: 'Delete',
       severity: 'danger',
       accept: async () => {
         const res = await deleteTrip(trip.id);

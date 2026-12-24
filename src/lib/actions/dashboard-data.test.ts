@@ -11,7 +11,7 @@ vi.mock('@/lib/db/cached', () => ({
 vi.mock('@/lib/account-projection', () => ({ computeAccountProjection: vi.fn() }));
 vi.mock('@/lib/wealth-inputs', async () => {
   const actual = await vi.importActual<typeof import('@/lib/wealth-inputs')>('@/lib/wealth-inputs');
-  return { WealthInputError: actual.WealthInputError, gatherWealthInputs: vi.fn() };
+  return { WealthInputError: actual.WealthInputError, gatherWealthInputs: vi.fn(), gatherWealthWithHistory: vi.fn() };
 });
 vi.mock('@/lib/actions/budgets', () => ({ getBudgets: vi.fn() }));
 vi.mock('@/lib/actions/bank', () => ({
@@ -27,7 +27,7 @@ vi.mock('@/lib/actions/split-groups', () => ({
 import { auth } from '@/lib/auth';
 import { cachedGetAccounts, cachedGetGoals, cachedGetLatestCompletedSession, cachedGetUserPreferences } from '@/lib/db/cached';
 import { computeAccountProjection } from '@/lib/account-projection';
-import { gatherWealthInputs, WealthInputError } from '@/lib/wealth-inputs';
+import { gatherWealthInputs, gatherWealthWithHistory, WealthInputError } from '@/lib/wealth-inputs';
 import { getBudgets } from '@/lib/actions/budgets';
 import { getBankConnectionsNeedingAttention, getHomeBankGlance } from '@/lib/actions/bank';
 import { getMySplitGroups, getSplitActivity, getSplitGroupView } from '@/lib/actions/split-groups';
@@ -42,6 +42,7 @@ beforeEach(() => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   vi.mocked(auth).mockResolvedValue({ user: { id: 'alex', email: 'alex@example.com', name: 'Alex', role: 'user' } } as any);
   vi.mocked(gatherWealthInputs).mockResolvedValue(wealth);
+  vi.mocked(gatherWealthWithHistory).mockResolvedValue({ wealth, history: [] });
   vi.mocked(cachedGetLatestCompletedSession).mockResolvedValue(null);
   vi.mocked(cachedGetUserPreferences).mockResolvedValue({ checkInRemindersEnabled: false } as never);
   vi.mocked(getBudgets).mockResolvedValue({ success: true, data: [] });
@@ -56,19 +57,19 @@ describe('getOverviewData', () => {
     vi.mocked(auth).mockResolvedValueOnce(null);
     expect(await getOverviewData()).toEqual({ success: false, error: 'Unauthorized' });
     expect(await getOverviewData('smuggled')).toEqual({ success: false, error: 'Invalid request' });
-    expect(gatherWealthInputs).not.toHaveBeenCalled();
+    expect(gatherWealthWithHistory).not.toHaveBeenCalled();
   });
 
-  it('gathers wealth inputs (with the primary retrospective) plus reminder inputs', async () => {
+  it('gathers the wealth inputs, the history and the user in one read, plus reminder inputs', async () => {
     vi.mocked(cachedGetLatestCompletedSession).mockResolvedValue({ yearMonth: '2026-08' } as never);
     const res = await getOverviewData();
     expect(res.success).toBe(true);
-    expect(gatherWealthInputs).toHaveBeenCalledWith('alex', { retrospectiveForPrimary: true });
-    expect(res.data).toMatchObject({ wealth, lastReconciledMonth: '2026-08', checkInRemindersEnabled: false, budgets: [], bankAttention: [] });
+    expect(gatherWealthWithHistory).toHaveBeenCalledExactlyOnceWith('alex');
+    expect(res.data).toMatchObject({ userId: 'alex', history: [], wealth, lastReconciledMonth: '2026-08', checkInRemindersEnabled: false, budgets: [], bankAttention: [] });
   });
 
   it('fails as a whole, naming the part, when a required wealth read fails', async () => {
-    vi.mocked(gatherWealthInputs).mockRejectedValue(new WealthInputError('investments, receivables and debts'));
+    vi.mocked(gatherWealthWithHistory).mockRejectedValue(new WealthInputError('investments, receivables and debts'));
     const res = await getOverviewData();
     expect(res.success).toBe(false);
     expect(res.error).toContain('investments, receivables and debts');

@@ -3,7 +3,7 @@
 import { ControlGroup } from '@/components/ui/page-header';
 
 import { useState, useEffect, useCallback, useRef, useId } from 'react';
-import { MdArrowBack, MdArrowForward, MdCheck, MdError } from 'react-icons/md';
+import { MdAccountBalanceWallet, MdArrowBack, MdArrowForward, MdCheck, MdError } from 'react-icons/md';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Steps } from '@/components/ui/steps';
@@ -12,6 +12,8 @@ import { Dropdown } from '@/components/ui/dropdown';
 import { Card } from '@/components/ui/card';
 import { Tag } from '@/components/ui/tag';
 import { ProgressSpinner } from '@/components/ui/progress-spinner';
+import { EmptyState } from '@/components/ui/empty-state';
+import { LoadError } from '@/components/ui/load-error';
 import { useTheme } from '@/components/providers/theme-provider';
 import { useToast } from '@/components/providers/toast-provider';
 import { formatCurrency, formatYearMonth, MONTHS } from '@/lib/constants';
@@ -77,6 +79,7 @@ export function ReconcileWizard({
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState('');
+    const [loadFailed, setLoadFailed] = useState(false);
 
     // Step 1: Month selection
     const [selectedYearMonth, setSelectedYearMonth] = useState(initialYearMonth || getCurrentYearMonth());
@@ -95,6 +98,7 @@ export function ReconcileWizard({
     // Fetch all entities
     const fetchEntities = useCallback(async () => {
         setIsLoading(true);
+        setLoadFailed(false);
         setError('');
 
         try {
@@ -104,6 +108,12 @@ export function ReconcileWizard({
                 getReceivables(),
                 getDebts(),
             ]);
+
+            // A missing part would silently leave balances out of the check-in.
+            if (![accountsResult, investmentsResult, receivablesResult, debtsResult].every((r) => r.success)) {
+                setLoadFailed(true);
+                return;
+            }
 
             const rows: EntityRow[] = [];
             sourceEntitiesRef.current = {
@@ -183,7 +193,7 @@ export function ReconcileWizard({
 
             setEntities(rows);
         } catch (err) {
-            setError('Failed to load entities');
+            setLoadFailed(true);
             console.error(err);
         } finally {
             setIsLoading(false);
@@ -300,13 +310,14 @@ export function ReconcileWizard({
     }, [entities, selectedYearMonth]);
 
     const handleStartSession = async () => {
-        const result = await startReconciliationSession(selectedYearMonth);
-        if (result.success && result.data) {
+        setError('');
+        const result = await startReconciliationSession(selectedYearMonth).catch(() => null);
+        if (result?.success && result.data) {
             setSessionId(result.data.id);
             await refineExpectedBalances();
             setActiveStep(1);
         } else {
-            setError(result.error || 'Failed to start session');
+            setError(result?.error || "Couldn't start the check-in. Check your connection and try again.");
         }
     };
 
@@ -457,8 +468,36 @@ export function ReconcileWizard({
             );
         }
 
+        if (loadFailed) {
+            return <LoadError what="your balances" onRetry={fetchEntities} />;
+        }
+
+        if (entities.length === 0) {
+            return (
+                <EmptyState
+                    icon={<MdAccountBalanceWallet />}
+                    title="Nothing to check in yet"
+                    body="Add an account first, then come back to confirm its balance."
+                    action={{
+                        label: 'Add an account',
+                        onClick: () => {
+                            onHide();
+                            appContext?.openDrawer({ mode: 'create', entityType: 'account' });
+                        },
+                    }}
+                />
+            );
+        }
+
         switch (activeStep) {
             case 0: // Select Month
+                if (isSimple && error) {
+                    return (
+                        <div className="flex justify-center py-12">
+                            <Button label="Try again" onClick={handleStartSession} />
+                        </div>
+                    );
+                }
                 // Simple mode auto-starts on the current month; show a brief
                 // spinner instead of flashing the month picker.
                 if (isSimple) {
@@ -683,6 +722,9 @@ export function ReconcileWizard({
     };
 
     const renderFooter = () => {
+        // Nothing to confirm (still loading, failed, or no accounts yet).
+        if (entities.length === 0) return undefined;
+
         const canProceed = () => {
             switch (activeStep) {
                 case 0: return entities.length > 0;

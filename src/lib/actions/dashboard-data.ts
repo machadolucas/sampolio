@@ -18,7 +18,8 @@ import { format } from 'date-fns';
 import { auth } from '@/lib/auth';
 import { cachedGetAccounts, cachedGetGoals, cachedGetLatestCompletedSession, cachedGetUserPreferences } from '@/lib/db/cached';
 import { computeAccountProjection } from '@/lib/account-projection';
-import { gatherWealthInputs, WealthInputError } from '@/lib/wealth-inputs';
+import { gatherWealthInputs, gatherWealthWithHistory, WealthInputError } from '@/lib/wealth-inputs';
+import type { WealthHistoryMonth } from '@/lib/wealth-history';
 import { getBudgets } from '@/lib/actions/budgets';
 import {
   getBankConnectionsNeedingAttention,
@@ -69,6 +70,10 @@ function failure<T>(error: unknown, fallbackMessage: string): ApiResponse<T> {
 // ============================================================
 
 export interface OverviewData {
+  /** The signed-in user, so the page can assemble the member's own slice at once. */
+  userId: string;
+  /** Real month-end net worth before this month (oldest first; may be empty). */
+  history: WealthHistoryMonth[];
   /** Every wealth-projection input (required: any failed read fails the action). */
   wealth: WealthInputs;
   /** Month of the latest completed check-in, or null. */
@@ -92,8 +97,8 @@ export async function getOverviewData(...args: unknown[]): Promise<ApiResponse<O
     if (!noArgsSchema.safeParse(args).success) return { success: false, error: 'Invalid request' };
     const userId = session.user.id;
 
-    const [wealth, lastSession, budgets, prefs, bankAttention] = await Promise.all([
-      gatherWealthInputs(userId, { retrospectiveForPrimary: true }),
+    const [{ wealth, history }, lastSession, budgets, prefs, bankAttention] = await Promise.all([
+      gatherWealthWithHistory(userId),
       soft<ReconciliationSession | null>('check-in session', null, () => cachedGetLatestCompletedSession(userId)),
       soft('budgets', [] as Budget[], async () => {
         const res = await getBudgets();
@@ -109,6 +114,8 @@ export async function getOverviewData(...args: unknown[]): Promise<ApiResponse<O
     return {
       success: true,
       data: {
+        userId,
+        history,
         wealth,
         lastReconciledMonth: lastSession?.yearMonth ?? null,
         budgets,
@@ -126,6 +133,7 @@ export async function getOverviewData(...args: unknown[]): Promise<ApiResponse<O
 // ============================================================
 
 export interface GoalsPageData {
+  userId: string;
   goals: Goal[];
   /** All accounts (archived included) — the goal dialog's picker and the missing-account warning. */
   accounts: FinancialAccount[];
@@ -163,7 +171,7 @@ export async function getGoalsPageData(...args: unknown[]): Promise<ApiResponse<
       ? await gatherWealthInputs(userId, { extraProjectionAccountIds: linkedAccountIds })
       : null;
 
-    return { success: true, data: { goals, accounts, wealth } };
+    return { success: true, data: { userId, goals, accounts, wealth } };
   } catch (error) {
     return failure(error, 'Failed to load goals');
   }

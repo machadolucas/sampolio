@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { deriveHeroSummary, isZeroMoney, netWorthChangeVsLastMonth } from './overview-hero';
+import { deriveHeroSummary, isZeroMoney } from './overview-hero';
 import type { MonthlyProjection } from '@/types';
 
 function row(yearMonth: string, fields: Partial<MonthlyProjection> = {}): MonthlyProjection {
@@ -133,19 +133,5 @@ describe('isZeroMoney', () => {
     expect(isZeroMoney(-0.004)).toBe(true);
     expect(isZeroMoney(0.01)).toBe(false);
     expect(isZeroMoney(-12.5)).toBe(false);
-  });
-});
-
-describe('netWorthChangeVsLastMonth', () => {
-  it('is undefined (badge hidden) when the projection starts at the current month', () => {
-    expect(netWorthChangeVsLastMonth([{ yearMonth: '2026-09', netWorth: 1000 }], '2026-09', 1000)).toBeUndefined();
-  });
-
-  it('diffs against a real previous-month row when one exists', () => {
-    expect(netWorthChangeVsLastMonth(
-      [{ yearMonth: '2026-08', netWorth: 900 }, { yearMonth: '2026-09', netWorth: 1000 }],
-      '2026-09',
-      1100
-    )).toBe(200);
   });
 });

@@ -7,6 +7,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { InputText } from '@/components/ui/input-text';
+import { Dropdown } from '@/components/ui/dropdown';
 import { InputNumber } from '@/components/ui/input-number';
 import { InputSwitch } from '@/components/ui/input-switch';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
@@ -19,6 +20,8 @@ import {
     getPlannedItems,
 } from '@/lib/actions/planned';
 import { getRecurringItemById } from '@/lib/actions/recurring';
+import { getUserPreferences } from '@/lib/actions/user-preferences';
+import { resolveItemCategories, type CategoryPreferences } from '@/lib/category-utils';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import type { RecurringItem, YearMonth } from '@/types';
 import { MdSave, MdDelete, MdClose, MdSkipNext } from 'react-icons/md';
@@ -53,6 +56,11 @@ export function OccurrenceOverrideDialog({
     const [isSaving, setIsSaving] = useState(false);
     const [hasExistingOverride, setHasExistingOverride] = useState(false);
     const [recurringItem, setRecurringItem] = useState<RecurringItem | null>(null);
+    const [categoryPrefs, setCategoryPrefs] = useState<CategoryPreferences | undefined>();
+    useEffect(() => {
+        if (!visible) return;
+        void getUserPreferences().then((res) => { if (res.success) setCategoryPrefs(res.data); });
+    }, [visible]);
 
     const {
         control,
@@ -148,6 +156,7 @@ export function OccurrenceOverrideDialog({
             message: `Remove the override for ${formatYearMonth(yearMonth)}? The original recurring item values will be used.`,
             header: 'Restore Original',
             icon: <UiUndoIcon size={16}/>,
+            acceptLabel: 'Restore',
             severity: 'danger',
             accept: async () => {
                 setIsSaving(true);
@@ -311,12 +320,17 @@ export function OccurrenceOverrideDialog({
                                     name="category"
                                     control={control}
                                     render={({ field }) => (
-                                        <InputText
-                                            id="override-category"
-                                            value={field.value}
-                                            onChange={(e) => field.onChange(e.target.value)}
+                                        <Dropdown
+                                            inputId="override-category"
+                                            value={field.value ?? ''}
+                                            onChange={(e) => field.onChange(e.value ?? '')}
+                                            options={[
+                                                { value: '', label: recurringItem.category ? `Same as usual (${recurringItem.category})` : 'None' },
+                                                ...resolveItemCategories(categoryPrefs, field.value).map((c) => ({ value: c, label: c })),
+                                            ]}
+                                            optionLabel="label"
+                                            optionValue="value"
                                             className="w-full"
-                                            placeholder={recurringItem.category || 'No category'}
                                         />
                                     )}
                                 />

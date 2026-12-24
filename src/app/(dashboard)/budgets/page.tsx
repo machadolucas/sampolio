@@ -3,6 +3,7 @@
 import { PageHeader } from '@/components/ui/page-header';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { LoadError } from '@/components/ui/load-error';
 import { ListPageSkeleton } from '@/components/ui/skeletons';
 import { useAppContext } from '@/components/layout/app-layout';
 import { getBudgets } from '@/lib/actions/budgets';
@@ -27,16 +28,23 @@ export default function TripsAndBudgetsPage() {
   const [trips, setTrips] = useState<Trip[]>([]);
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
   const hasLoadedOnce = useRef(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [hasData, setHasData] = useState(false);
 
   const fetchData = useCallback(async () => {
     if (!hasLoadedOnce.current) setIsLoading(true);
     try {
       const [budgetsRes, tripsRes, accountsRes] = await Promise.all([getBudgets(), getTrips(), getAccounts()]);
-      setBudgets(budgetsRes.success && budgetsRes.data ? budgetsRes.data : []);
-      setTrips(tripsRes.success && tripsRes.data ? tripsRes.data : []);
-      setAccounts(accountsRes.success && accountsRes.data ? accountsRes.data : []);
+      // A part that failed keeps what is on screen instead of emptying it.
+      if (budgetsRes.success && budgetsRes.data) setBudgets(budgetsRes.data);
+      if (tripsRes.success && tripsRes.data) setTrips(tripsRes.data);
+      if (accountsRes.success && accountsRes.data) setAccounts(accountsRes.data);
+      const failed = !budgetsRes.success || !tripsRes.success || !accountsRes.success;
+      setLoadFailed(failed);
+      if (!failed) setHasData(true);
     } catch (err) {
       console.error('Failed to load trips & budgets:', err);
+      setLoadFailed(true);
     } finally {
       hasLoadedOnce.current = true;
       setIsLoading(false);
@@ -53,8 +61,13 @@ export default function TripsAndBudgetsPage() {
   return (
     <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-10">
       <PageHeader title="Trips & Budgets" />
-      <TripsSection trips={trips} accounts={accounts} budgets={budgets} onChanged={fetchData} />
-      <BudgetsSection budgets={budgets} onChanged={fetchData} />
+      {loadFailed && <LoadError what="your trips and budgets" stale={hasData} onRetry={fetchData} />}
+      {(hasData || !loadFailed) && (
+        <>
+          <TripsSection trips={trips} accounts={accounts} budgets={budgets} onChanged={fetchData} />
+          <BudgetsSection budgets={budgets} onChanged={fetchData} />
+        </>
+      )}
     </div>
   );
 }

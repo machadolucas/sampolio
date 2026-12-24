@@ -30,6 +30,7 @@ import { SplitImportDialog } from "@/components/split/split-import-dialog";
 import { BankLinkDetailsDialog } from "@/components/split/bank-link-details-dialog";
 import { GroupPeriodCard } from "@/components/split/group-period-card";
 import { DelayedSpinner } from "@/components/ui/delayed-loading";
+import { LoadError } from "@/components/ui/load-error";
 import { SplitDetailSkeleton } from "@/components/ui/skeletons";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
@@ -106,6 +107,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const savedRevisionRef = useRef(0);
   const groupReadSeqRef = useRef(0);
   const expenseReadSeqRef = useRef(0);
@@ -299,13 +301,15 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
       const gone =
         res?.error === "Group not found" ||
         res?.error === "You do not have access to this group";
-      if (!hasGroupRef.current || gone) setNotFound(true);
+      if (gone) setNotFound(true);
+      setLoadFailed(!gone);
       setLoading(false);
       return;
     }
     if (requestSeq !== groupReadSeqRef.current || !isCurrentSplitRead(revision, savedRevisionRef.current)) return;
     hasGroupRef.current = true;
     setNotFound(false);
+    setLoadFailed(false);
     setGroup(res.data.group);
     setSummary(res.data.summary);
     setBalances(res.data.balances);
@@ -726,6 +730,14 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
   if (loading) {
     return <div className="space-y-4 max-w-3xl mx-auto py-4 lg:py-6"><PageHeader title="Split" /><SplitDetailSkeleton /></div>;
   }
+  if (!group && loadFailed) {
+    return (
+      <div className="max-w-3xl mx-auto space-y-4 py-4">
+        <PageHeader title="Split" />
+        <LoadError what="this group" onRetry={load} />
+      </div>
+    );
+  }
   if (notFound || !group) {
     return (
       <div className="max-w-3xl mx-auto space-y-4 py-4"><PageHeader title="Split" /><div className="rounded-2xl border border-border bg-card text-center py-16 text-muted-foreground">
@@ -787,6 +799,8 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
           aria-label="Group settings"
         />
             </>} />
+
+      {loadFailed && <LoadError className="mb-4" what="the latest changes" stale onRetry={load} />}
 
       {/* Balance banner */}
       <div className="rounded-xl border border-border bg-card p-4 mb-4">
@@ -1022,7 +1036,6 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
         ) : (
           <SplitActivityFeed
             events={activityRows}
-            currency={group.currency}
             showGroup={false}
             emptyText="No activity in this group yet"
             onEventClick={openExpenseFromActivity}

@@ -231,7 +231,11 @@ export default function PlaygroundPage() {
                 setResult(res.data);
                 const label = toRun.map((m) => m.name ?? m.type).join(' + ');
                 setHistory((h) => [{ label, summary: res.data!.summary }, ...h].slice(0, 5));
+            } else {
+                toast.error("Couldn't run this scenario", `${res.error ?? 'Something went wrong'}. Your changes are still here; try again.`);
             }
+        } catch {
+            toast.error("Couldn't run this scenario", 'Check your connection. Your changes are still here; try again.');
         } finally {
             setIsRunning(false);
         }

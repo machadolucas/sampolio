@@ -74,11 +74,14 @@ export function requestConfirmation(
     emit();
   });
 }
+/**
+ * Ask before an action. Destructive prompts (`severity: 'danger'`) focus the
+ * safe button, so a stray Enter never deletes anything; name what is affected
+ * in `message` and the action in `acceptLabel`.
+ */
 export function confirmDialog(options: ConfirmationOptions) {
   void requestConfirmation({
-    acceptLabel: 'Yes',
-    rejectLabel: 'No',
-    defaultFocus: 'accept',
+    defaultFocus: options.severity === 'danger' ? 'reject' : 'accept',
     ...options,
   });
 }

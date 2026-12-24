@@ -1,13 +1,11 @@
 /**
- * Pure derivations for the Overview hero card and the Net Worth KPI's
- * month-over-month badge.
+ * Pure derivations for the Overview hero card.
  *
  * The wealth projection starts at the CURRENT month, so it never holds a
- * previous month — comparing against it always produced a fake €0 delta
- * ("balanced this month", "▲ €0,00 vs last month", "unchanged vs last month").
- * The hero now reads the per-account cash projections directly, and every
- * comparison is `null` (render nothing) when there is no real previous-month
- * data.
+ * previous month. The hero reads the per-account cash projections directly, and
+ * a comparison is `null` (render nothing) when there is no real previous-month
+ * data. The Net Worth tile's month-over-month change comes from the recorded
+ * history instead (`src/lib/wealth-history.ts`).
  */
 
 import { addMonths } from '@/lib/projection';
@@ -92,19 +90,4 @@ export function deriveHeroSummary({ accountIds, cashProjections, currentYearMont
 /** True when a money delta would render as zero (rounds to 0 cents). */
 export function isZeroMoney(value: number): boolean {
   return Math.round(value * 100) === 0;
-}
-
-/**
- * Net worth change vs last month from the wealth projection, or `undefined`
- * (badge hidden) when the projection has no previous-month row — which is
- * always the case today since it starts at the current month.
- */
-export function netWorthChangeVsLastMonth(
-  projection: Pick<WealthProjectionMonth, 'yearMonth' | 'netWorth'>[],
-  currentYearMonth: YearMonth,
-  currentNetWorth: number
-): number | undefined {
-  const prevYearMonth = addMonths(currentYearMonth, -1);
-  const prev = projection.find((p) => p.yearMonth === prevYearMonth);
-  return prev ? currentNetWorth - prev.netWorth : undefined;
 }

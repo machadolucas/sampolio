@@ -1,4 +1,5 @@
 import type {
+  Currency,
   SplitActivityEvent,
   SplitExpense,
   SplitGroupSummary,
@@ -100,7 +101,7 @@ export function applySavedSplitBalances(
 
 export function splitExpenseToActivityEvent(
   row: SplitExpense,
-  group: { id: string; name: string; emoji?: string; members: { userId: string; name: string }[] },
+  group: { id: string; name: string; emoji?: string; currency: Currency; members: { userId: string; name: string }[] },
   viewerId: string,
 ): SplitActivityEvent {
   const nameOf = (id: string) => group.members.find((member) => member.userId === id)?.name ?? 'Someone';
@@ -114,6 +115,7 @@ export function splitExpenseToActivityEvent(
       ? `${nameOf(row.fromUserId)} paid ${nameOf(row.toUserId)}`
       : row.title,
     category: row.kind === 'payment' ? 'Payment' : row.category,
+    currency: group.currency,
     amountCents: row.amountCents,
     viewerNetCents: row.netByUserId[viewerId] ?? 0,
     actorUserId: row.createdByUserId,

@@ -3,6 +3,7 @@ import {
   assembleWealthProjection,
   buildWealthProjectionData,
   currentCashBalances,
+  describeCashBalance,
   pickBudgetBanner,
   summarizeCardCredit,
   type WealthInputs,
@@ -186,5 +187,18 @@ describe('pickBudgetBanner', () => {
     const next = createMockBudget({ id: 'next', status: 'confirmed', startMonth: '2026-10', endMonth: '2026-11' });
     expect(pickBudgetBanner([draft, archived, next], '2026-09')).toMatchObject({ type: 'upcoming', budget: { id: 'next' } });
     expect(pickBudgetBanner([draft, archived], '2026-09')).toBeNull();
+  });
+});
+
+describe('describeCashBalance', () => {
+  const account = createMockAccount({ id: 'a', startingBalance: 10, startingDate: '2026-01' });
+  const withSnapshot = (over: object) => ({
+    [snapshotEntityKey('cash-account', 'a')]: createMockSnapshot({ entityId: 'a', yearMonth: '2026-05', actualBalance: 42, ...over }),
+  });
+
+  it('names where the current balance comes from', () => {
+    expect(describeCashBalance(account, {})).toEqual({ amount: 10, source: 'starting', asOf: '2026-01' });
+    expect(describeCashBalance(account, withSnapshot({ source: 'manual' }))).toEqual({ amount: 42, source: 'check-in', asOf: '2026-05' });
+    expect(describeCashBalance(account, withSnapshot({ source: 'bank-sync', balanceAsOf: '2026-05-20' }))).toEqual({ amount: 42, source: 'bank', asOf: '2026-05-20' });
   });
 });

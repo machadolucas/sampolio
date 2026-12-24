@@ -99,16 +99,17 @@ test('cashflow saves typed money on Enter, then preserves nested selector and ca
     name: 'Delete item',
     exact: true,
   });
+  await expect(confirm).toContainText(title);
   await expect(
-    confirm.getByRole('button', { name: 'Yes', exact: true }),
+    confirm.getByRole('button', { name: 'Cancel', exact: true }),
   ).toBeFocused();
   await expectAccessibleModal(page);
-  await confirm.getByRole('button', { name: 'No', exact: true }).click();
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(confirm).toBeHidden();
   await expect(edit).toBeVisible();
   await expect(edit.getByLabel('Name', { exact: true })).toHaveValue(title);
   await edit.getByRole('button', { name: 'Delete item', exact: true }).click();
-  await confirm.getByRole('button', { name: 'Yes', exact: true }).click();
+  await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(edit).toBeHidden();
   await expect(list.getByText(title, { exact: true })).toHaveCount(0);
 });
@@ -285,7 +286,7 @@ test('synthetic backup exports and merges back with confirmation cancellation pr
     .click();
   const confirm = page.getByRole('alertdialog');
   await expect(confirm).toBeVisible();
-  await confirm.getByRole('button', { name: 'No', exact: true }).click();
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole('checkbox').uncheck();
   await dialog

@@ -12,6 +12,7 @@ import { ListPageSkeleton } from '@/components/ui/skeletons';
 import { DelayedSkeleton } from '@/components/ui/delayed-loading';
 import { MdAccountBalance, MdSettings, MdRefresh, MdAutorenew, MdErrorOutline } from 'react-icons/md';
 import { AlertBanner } from '@/components/ui/alert-banner';
+import { LoadError } from '@/components/ui/load-error';
 import {
   getBankConnections,
   getBankTransactionsForLink,
@@ -98,6 +99,7 @@ function BankPageInner() {
   // the global demo mask toggles (formatCurrency output depends on it).
   useAppContext();
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [connections, setConnections] = useState<BankConnection[]>([]);
   const [accountOrder, setAccountOrder] = useState<string[] | undefined>(undefined);
   // iOS-style jiggle reorder: long-press a picker chip to enter, drag to
@@ -139,7 +141,10 @@ function BankPageInner() {
     try {
       const [res, prefsRes] = await Promise.all([getBankConnections(), getUserPreferences()]);
       if (res.success && res.data) setConnections(res.data);
+      setLoadFailed(!res.success);
       if (prefsRes.success && prefsRes.data) setAccountOrder(prefsRes.data.bankAccountOrder);
+    } catch {
+      setLoadFailed(true);
     } finally {
       hasLoadedOnce.current = true;
       setLoading(false);
@@ -439,10 +444,12 @@ function BankPageInner() {
           />
       </>} />
 
+      {loadFailed && <LoadError what="your bank accounts" stale={connections.length > 0} onRetry={load} />}
+
       <RecurringSuggestions />
 
       {connections.length === 0 ? (
-        <Card>
+        !loadFailed && <Card>
           <div className="flex flex-col items-center text-center gap-3 py-8 opacity-70">
             <MdAccountBalance size={36} className="opacity-50" />
             <p>No banks connected yet.</p>

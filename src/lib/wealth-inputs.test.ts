@@ -6,24 +6,26 @@ vi.mock('@/lib/db/cached', () => ({
   cachedGetAccounts: vi.fn(),
   cachedGetWealthData: vi.fn(),
   cachedGetLatestSnapshotsByEntity: vi.fn(),
+  cachedGetBalanceSnapshots: vi.fn(),
   cachedGetMortgagesForUser: vi.fn(),
   cachedGetMortgageProjectionData: vi.fn(),
 }));
 vi.mock('@/lib/account-projection', () => ({ computeAccountProjection: vi.fn() }));
 vi.mock('@/lib/actions/bank', () => ({ getCardLiabilities: vi.fn() }));
-vi.mock('@/lib/actions/split-groups', () => ({ getMySplitNetBalance: vi.fn() }));
+vi.mock('@/lib/actions/split-groups', () => ({ getMySplitNetBalance: vi.fn(), getSplitInsights: vi.fn() }));
 
 import {
   cachedGetAccounts,
   cachedGetWealthData,
   cachedGetLatestSnapshotsByEntity,
+  cachedGetBalanceSnapshots,
   cachedGetMortgagesForUser,
   cachedGetMortgageProjectionData,
 } from '@/lib/db/cached';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { getCardLiabilities } from '@/lib/actions/bank';
-import { getMySplitNetBalance } from '@/lib/actions/split-groups';
-import { gatherWealthInputs, WealthInputError } from './wealth-inputs';
+import { getMySplitNetBalance, getSplitInsights } from '@/lib/actions/split-groups';
+import { gatherWealthInputs, gatherWealthWithHistory, WealthInputError } from './wealth-inputs';
 import {
   createMockAccount,
   createMockDebt,
@@ -87,10 +89,11 @@ describe('gatherWealthInputs', () => {
     expect(Object.keys(inputs.cashProjections).sort()).toEqual(['main', 'savings']);
   });
 
-  it('reconstructs the retrospective only for the primary account when asked', async () => {
-    const inputs = await gatherWealthInputs(userId, { retrospectiveForPrimary: true });
+  it('reconstructs past months for every active account when asked', async () => {
+    const inputs = await gatherWealthInputs(userId, { withRetrospectives: true, extraProjectionAccountIds: ['old'] });
     expect(inputs.cashProjections.main.retrospective).toHaveLength(1);
-    expect(inputs.cashProjections.savings.retrospective).toHaveLength(0);
+    expect(inputs.cashProjections.savings.retrospective).toHaveLength(1);
+    expect(inputs.cashProjections.old.retrospective).toHaveLength(0); // archived
     const plain = await gatherWealthInputs(userId);
     expect(plain.cashProjections.main.retrospective).toHaveLength(0);
   });
@@ -126,5 +129,28 @@ describe('gatherWealthInputs', () => {
     const promise = gatherWealthInputs(userId);
     await expect(promise).rejects.toBeInstanceOf(WealthInputError);
     await expect(promise).rejects.toMatchObject({ part });
+  });
+});
+
+describe('gatherWealthWithHistory', () => {
+  beforeEach(() => {
+    vi.mocked(cachedGetBalanceSnapshots).mockResolvedValue([]);
+    vi.mocked(getSplitInsights).mockResolvedValue({ success: true, data: { viewerNetByMonth: {} } } as never);
+  });
+
+  it('sends only the primary account’s past months to the client', async () => {
+    const { wealth, history } = await gatherWealthWithHistory(userId);
+    expect(wealth.cashProjections.main.retrospective).toHaveLength(1);
+    expect(wealth.cashProjections.savings.retrospective).toHaveLength(0);
+    expect(Array.isArray(history)).toBe(true);
+  });
+
+  it('keeps the totals when the history cannot be built', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(getSplitInsights).mockResolvedValue({ success: false, error: 'boom' });
+    const { wealth, history } = await gatherWealthWithHistory(userId);
+    expect(history).toEqual([]);
+    expect(wealth.accounts).toHaveLength(2);
+    log.mockRestore();
   });
 });

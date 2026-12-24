@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { guessItemCategory } from './category-utils';
+import { guessItemCategory, resolveItemCategories } from './category-utils';
 import { ITEM_CATEGORIES } from './constants';
 
 describe('guessItemCategory', () => {
@@ -67,5 +67,22 @@ describe('guessItemCategory', () => {
     expect(guessItemCategory('Consulting invoice', 'expense')).toBeNull();
     expect(guessItemCategory('Loan interest', 'expense')).toBe('Debt Payment');
     expect(guessItemCategory('Prisma', 'income')).toBeNull();
+  });
+});
+
+describe('resolveItemCategories', () => {
+  it('is the built-in list without preferences', () => {
+    expect(resolveItemCategories()).toEqual(ITEM_CATEGORIES);
+  });
+
+  it('adds custom categories and drops removed ones', () => {
+    const list = resolveItemCategories({ customCategories: ['Pets'], removedDefaultCategories: ['Education'] });
+    expect(list).toContain('Pets');
+    expect(list).not.toContain('Education');
+  });
+
+  it("keeps an existing item's category selectable after it was removed", () => {
+    expect(resolveItemCategories({ removedDefaultCategories: ['Education'] }, 'Education')).toContain('Education');
+    expect(resolveItemCategories(undefined, 'Salary')).toEqual(ITEM_CATEGORIES);
   });
 });

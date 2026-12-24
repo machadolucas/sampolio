@@ -31,6 +31,7 @@ import { getProjection } from '@/lib/actions/projection';
 import { getCardStatementBreakdownForAccount } from '@/lib/actions/bank';
 import { getReconciliationSessions } from '@/lib/actions/reconciliation';
 import { OccurrenceOverrideDialog } from '@/components/modals/occurrence-override-dialog';
+import { LoadError } from '@/components/ui/load-error';
 import { ChartsPageSkeleton } from '@/components/ui/skeletons';
 import { CashflowHeader } from '@/components/cashflow/cashflow-header';
 import { MonthDetailsPanel } from '@/components/cashflow/month-details-panel';
@@ -61,6 +62,7 @@ export default function CashflowPage() {
         ? pickedAccountId
         : (accounts[0]?.id ?? '');
     const [projection, setProjection] = useState<MonthlyProjection[]>([]);
+    const [loadFailed, setLoadFailed] = useState(false);
     // Past months reconstructed from real bank transactions (rendered to the left
     // of the forecast). Empty unless a bank cash/savings account is linked.
     const [retrospective, setRetrospective] = useState<MonthlyProjection[]>([]);
@@ -102,8 +104,10 @@ export default function CashflowPage() {
                     setTaxedIncomes(taxed);
                 });
             }
+            setLoadFailed(!result.success);
         } catch (err) {
             console.error('Failed to fetch projection:', err);
+            setLoadFailed(true);
         }
     }, [selectedAccountId]);
 
@@ -499,6 +503,10 @@ export default function CashflowPage() {
         return <ChartsPageSkeleton />;
     }
 
+    if (accounts.length === 0 && appContext?.accountsFailed) {
+        return <LoadError what="your accounts" onRetry={appContext.reloadAccounts} />;
+    }
+
     if (accounts.length === 0) {
         return (
             <Card>
@@ -590,6 +598,8 @@ export default function CashflowPage() {
             />
 
             <div className="space-y-4 lg:space-y-6 max-w-360 mx-auto py-4 lg:py-8">
+                {loadFailed && <LoadError what="this account's forecast" stale={projection.length > 0} onRetry={fetchProjection} />}
+
                 {/* Selected Month Banner */}
                 {selectedProjection && (
                     <Card className="bg-linear-to-r! from-accent-600/10 to-accent-400/10 border border-accent-500/20">

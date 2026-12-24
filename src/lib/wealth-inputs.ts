@@ -17,6 +17,7 @@
 
 import {
   cachedGetAccounts,
+  cachedGetBalanceSnapshots,
   cachedGetWealthData,
   cachedGetLatestSnapshotsByEntity,
   cachedGetMortgagesForUser,
@@ -24,7 +25,10 @@ import {
 } from '@/lib/db/cached';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { getCardLiabilities } from '@/lib/actions/bank';
-import { getMySplitNetBalance } from '@/lib/actions/split-groups';
+import { getMySplitNetBalance, getSplitInsights } from '@/lib/actions/split-groups';
+import { calculateMortgageProjection } from '@/lib/mortgage-projection';
+import { addMonths, getCurrentYearMonth } from '@/lib/projection';
+import { computeWealthHistory, WEALTH_HISTORY_MONTHS, type WealthHistoryMonth } from '@/lib/wealth-history';
 import type { ApiResponse } from '@/types';
 import type { CashProjectionSlice, WealthInputs, WealthMortgageInput } from '@/lib/wealth-assembly';
 
@@ -54,11 +58,8 @@ export function unwrapPart<T>(part: string, res: ApiResponse<T>): T {
 }
 
 export interface GatherWealthInputsOptions {
-  /**
-   * Also reconstruct the bank-actual retrospective for the primary (first
-   * active) account — the Overview "Plan check" card needs it.
-   */
-  retrospectiveForPrimary?: boolean;
+  /** Also reconstruct the bank-actual past months of every active account. */
+  withRetrospectives?: boolean;
   /**
    * Extra (e.g. archived) account ids to project besides the active ones —
    * returned in `cashProjections` but NOT added to `accounts`, so they never
@@ -82,14 +83,14 @@ export async function gatherWealthInputs(
   ]);
 
   const accounts = allAccounts.filter((a) => !a.isArchived);
-  const retrospectiveId = options.retrospectiveForPrimary ? accounts[0]?.id : undefined;
   const projectionIds = [...new Set([...accounts.map((a) => a.id), ...(options.extraProjectionAccountIds ?? [])])]
     .filter((id) => allAccounts.some((a) => a.id === id));
 
   const projections = await requirePart('cash projections', () =>
     Promise.all(
       projectionIds.map(async (id) => {
-        const result = await computeAccountProjection(userId, id, { withRetrospective: id === retrospectiveId });
+        const withRetrospective = !!options.withRetrospectives && accounts.some((a) => a.id === id);
+        const result = await computeAccountProjection(userId, id, { withRetrospective });
         if (!result) throw new WealthInputError('cash projections');
         return [id, { monthly: result.monthly, retrospective: result.retrospective }] as [string, CashProjectionSlice];
       })
@@ -115,6 +116,61 @@ export async function gatherWealthInputs(
     mortgages,
     cardLiabilities,
     splitNetCents: splitNet.netCents,
+  };
+}
+
+/**
+ * Overview's wealth inputs plus the real month-end history before the current
+ * month. The history is an extra: a failure there is logged and yields [].
+ * Only the primary account's retrospective travels to the client (Plan check);
+ * the others are needed for the history alone.
+ */
+export async function gatherWealthWithHistory(
+  userId: string
+): Promise<{ wealth: WealthInputs; history: WealthHistoryMonth[] }> {
+  const wealth = await gatherWealthInputs(userId, { withRetrospectives: true });
+  let history: WealthHistoryMonth[] = [];
+  try {
+    const current = getCurrentYearMonth();
+    const [snapshots, split] = await Promise.all([
+      cachedGetBalanceSnapshots(userId),
+      getSplitInsights(WEALTH_HISTORY_MONTHS + 1),
+    ]);
+    const netByMonth = unwrapPart('split history', split).viewerNetByMonth;
+    history = computeWealthHistory(
+      {
+        accounts: wealth.accounts,
+        investments: wealth.investments,
+        receivables: wealth.receivables,
+        debts: wealth.debts,
+        snapshots,
+        retrospectives: Object.fromEntries(
+          wealth.accounts.map((a) => [a.id, wealth.cashProjections[a.id]?.retrospective ?? []])
+        ),
+        mortgages: wealth.mortgages.map(({ name, inputs }) => ({
+          name,
+          months: calculateMortgageProjection(inputs, addMonths(current, -1)),
+        })),
+        splitNetByMonth: Object.fromEntries(Object.entries(netByMonth).map(([month, cents]) => [month, cents / 100])),
+        userId,
+      },
+      current
+    );
+  } catch (error) {
+    console.error('Wealth history failed:', error);
+  }
+  const primaryId = wealth.accounts[0]?.id;
+  return {
+    wealth: {
+      ...wealth,
+      cashProjections: Object.fromEntries(
+        Object.entries(wealth.cashProjections).map(([id, slice]) => [
+          id,
+          id === primaryId ? slice : { ...slice, retrospective: [] },
+        ])
+      ),
+    },
+    history,
   };
 }
 

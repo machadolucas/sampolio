@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { useSession } from '@/lib/auth-client';
 import { Button } from '@/components/ui/button';
 import { SelectButton } from '@/components/ui/select-button';
+import { LoadError } from '@/components/ui/load-error';
 import { ListPageSkeleton } from '@/components/ui/skeletons';
 import { DelayedSkeleton } from '@/components/ui/delayed-loading';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -157,21 +158,25 @@ export default function SplitPage() {
   const movedRef = useRef(false);
   const jigglingRef = useRef(false);
   useEffect(() => { jigglingRef.current = jiggling; }, [jiggling]);
+  const [loadFailed, setLoadFailed] = useState(false);
   const pendingOrderSaves = useRef(0);
 
   const fetchData = useCallback(async () => {
     if (!myId) return;
-    const [res, prefsRes, insRes] = await Promise.all([
+    const loaded = await Promise.all([
       getMySplitGroups(),
       getUserPreferences(),
       getSplitInsights(12),
-    ]);
-    if (!res.success || !res.data) {
+    ]).catch(() => null);
+    if (!loaded || !loaded[0].success || !loaded[0].data) {
       // Keep the cards already on screen when a refetch fails.
+      setLoadFailed(true);
       setLoaded(true);
       return;
     }
-    const groups = res.data;
+    const [res, prefsRes, insRes] = loaded;
+    setLoadFailed(false);
+    const groups = res.data ?? [];
     const lastSeen = prefsRes.success ? prefsRes.data?.splitLastSeenAt ?? {} : {};
     // Never let a refetch overwrite an order the user is rearranging / saving.
     if (prefsRes.success && !jigglingRef.current && pendingOrderSaves.current === 0) setOrder(prefsRes.data?.splitGroupOrder);
@@ -318,10 +323,12 @@ export default function SplitPage() {
           <Button label="New group" outlined className="flex-1 sm:flex-none" onClick={() => setShowCreate(true)} />
       </>} />
 
+      {loadFailed && <LoadError className="mb-4" what="your groups" stale={cards.length > 0} onRetry={fetchData} />}
+
       {!loaded ? (
         <ListPageSkeleton rows={3} showTitle={false} />
       ) : cards.length === 0 ? (
-        <div className="rounded-2xl border border-border bg-card text-center py-16 px-4 text-muted-foreground animate-fade-in">
+        !loadFailed && <div className="rounded-2xl border border-border bg-card text-center py-16 px-4 text-muted-foreground animate-fade-in">
           <MdGroups size={48} className="mx-auto mb-3 opacity-40" />
           <p className="mb-4">No split groups yet. Create one to start tracking shared expenses.</p>
           <Button label="Create your first group" icon={<MdAdd />} severity="success" onClick={() => setShowCreate(true)} />

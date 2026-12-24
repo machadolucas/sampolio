@@ -39,6 +39,7 @@ import {
   notifyDataChanged,
   useDataRefresh,
 } from '@/lib/hooks/use-data-refresh';
+import type { QuickAddDraft } from '@/lib/quick-add-parse';
 import type { FinancialAccount, DrawerState, DisplayMode } from '@/types';
 
 // Both wizards are large and rarely open — lazy-load them out of the shared
@@ -76,6 +77,9 @@ interface AppContextValue {
   accounts: FinancialAccount[];
   /** True once the first accounts fetch has settled (success or failure). */
   accountsLoaded: boolean;
+  /** The account list could not be read (never treat that as "no accounts"). */
+  accountsFailed: boolean;
+  reloadAccounts: () => Promise<void>;
   // Drawer control
   drawerState: DrawerState;
   openDrawer: (options: Partial<DrawerState>) => void;
@@ -83,8 +87,6 @@ interface AppContextValue {
   // Reconcile wizard
   openReconcile: () => void;
   // Selected month for cashflow
-  selectedYearMonth: string;
-  setSelectedYearMonth: (ym: string) => void;
   // Sidebar collapsed state
   sidebarCollapsed: boolean;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -129,13 +131,10 @@ export function AppLayout({ children }: AppLayoutProps) {
 
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
+  const [accountsFailed, setAccountsFailed] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [drawerState, setDrawerState] =
     useState<DrawerState>(initialDrawerState);
-  const [selectedYearMonth, setSelectedYearMonth] = useState(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  });
   const preferencesReady = useDevicePreferencesReady();
   const [sidebarCollapsed, setSidebarCollapsed] =
     useDeviceBoolean('sidebar-collapsed');
@@ -149,6 +148,7 @@ export function AppLayout({ children }: AppLayoutProps) {
       entityId: options.entityId,
       yearMonth: options.yearMonth,
       accountId: options.accountId,
+      prefill: options.prefill,
     });
   }, []);
 
@@ -180,7 +180,7 @@ export function AppLayout({ children }: AppLayoutProps) {
   const demoMasked = demoMode;
   if (typeof window !== 'undefined') setDemoMask(demoMasked);
 
-  // Keyboard shortcuts — declared after openDrawer/selectedYearMonth
+  // Keyboard shortcuts — declared after openDrawer
   const commandPalette = useCommandPalette({
     onReconcile: handleOpenReconcile,
     onAddIncome: useCallback(
@@ -188,18 +188,16 @@ export function AppLayout({ children }: AppLayoutProps) {
         openDrawer({
           mode: 'create',
           entityType: 'income',
-          yearMonth: selectedYearMonth,
         }),
-      [openDrawer, selectedYearMonth],
+      [openDrawer],
     ),
     onAddExpense: useCallback(
       () =>
         openDrawer({
           mode: 'create',
           entityType: 'expense',
-          yearMonth: selectedYearMonth,
         }),
-      [openDrawer, selectedYearMonth],
+      [openDrawer],
     ),
   });
 
@@ -275,6 +273,7 @@ export function AppLayout({ children }: AppLayoutProps) {
         startTransition(() => {
           setAccounts(result.data!);
           setAccountsLoaded(true);
+          setAccountsFailed(false);
           if (activeAccounts.length > 0) {
             // Keep the current pick unless it was archived or deleted.
             setSelectedAccountId((prev) =>
@@ -289,7 +288,10 @@ export function AppLayout({ children }: AppLayoutProps) {
     } catch (err) {
       console.error('Failed to fetch accounts:', err);
     }
-    if (generation === accountsGeneration.current) setAccountsLoaded(true);
+    if (generation === accountsGeneration.current) {
+      setAccountsLoaded(true);
+      setAccountsFailed(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -300,13 +302,18 @@ export function AppLayout({ children }: AppLayoutProps) {
 
   const handleDataChange = useCallback(() => notifyDataChanged(), []);
 
-  const handleAddItem = (type: 'income' | 'expense', yearMonth?: string) => {
+  const handleAddItem = (type: 'income' | 'expense') =>
+    openDrawer({ mode: 'create', entityType: type });
+
+  // A named month means one occasion in that month; without one it repeats
+  // monthly, like the plain "Add" buttons.
+  const handleQuickAdd = ({ type, name, amount, yearMonth }: QuickAddDraft) =>
     openDrawer({
       mode: 'create',
-      entityType: type === 'income' ? 'income' : 'expense',
-      yearMonth: yearMonth || selectedYearMonth,
+      entityType: yearMonth ? 'planned' : type,
+      yearMonth,
+      prefill: { type, name, amount },
     });
-  };
 
   const openSplitQuickAdd = useCallback(
     () => openDrawer({ mode: 'create', entityType: 'split-expense' }),
@@ -324,12 +331,12 @@ export function AppLayout({ children }: AppLayoutProps) {
       setSelectedAccountId,
       accounts,
       accountsLoaded,
+      accountsFailed,
+      reloadAccounts: fetchAccounts,
       drawerState,
       openDrawer,
       closeDrawer,
       openReconcile: handleOpenReconcile,
-      selectedYearMonth,
-      setSelectedYearMonth,
       sidebarCollapsed,
       setSidebarCollapsed,
       displayMode,
@@ -346,12 +353,12 @@ export function AppLayout({ children }: AppLayoutProps) {
       setSelectedAccountId,
       accounts,
       accountsLoaded,
+      accountsFailed,
+      fetchAccounts,
       drawerState,
       openDrawer,
       closeDrawer,
       handleOpenReconcile,
-      selectedYearMonth,
-      setSelectedYearMonth,
       sidebarCollapsed,
       setSidebarCollapsed,
       displayMode,
@@ -454,6 +461,7 @@ export function AppLayout({ children }: AppLayoutProps) {
               onClose={commandPalette.close}
               onNavigate={(path) => router.push(path)}
               onAddItem={handleAddItem}
+              onQuickAdd={handleQuickAdd}
               onReconcile={() => setReconcileVisible(true)}
               onAddSplitExpense={openSplitQuickAdd}
             />

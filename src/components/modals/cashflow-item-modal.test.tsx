@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import type { ComponentProps } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent } from '@testing-library/react';
 import { renderWithProviders } from '@/test/render';
 import { createMockAccount } from '@/test/mocks';
+import { getUserPreferences } from '@/lib/actions/user-preferences';
 import { CashflowItemModal } from './cashflow-item-modal';
 
 const ok = <T,>(data: T) => Promise.resolve({ success: true, data });
@@ -46,7 +48,10 @@ vi.mock('@/components/providers/toast-provider', () => ({
   }),
 }));
 
-function renderModal(initialType: 'income' | 'expense' = 'expense') {
+function renderModal(
+  initialType: 'income' | 'expense' = 'expense',
+  extra: Partial<ComponentProps<typeof CashflowItemModal>> = {},
+) {
   const account = createMockAccount({ id: 'acc-1', name: 'Main Account' });
   return renderWithProviders(
     <CashflowItemModal
@@ -58,6 +63,7 @@ function renderModal(initialType: 'income' | 'expense' = 'expense') {
       initialType={initialType}
       initialRecurrence="recurring"
       autoOpenForm
+      {...extra}
     />,
   );
 }
@@ -162,4 +168,38 @@ it('connects required field errors to their actual named inputs', async () => {
   const errorId = name.getAttribute('aria-describedby');
   expect(errorId).toBeTruthy();
   expect(document.getElementById(errorId!)).toHaveTextContent(/required/i);
+});
+
+describe('CashflowItemModal (prefill and categories)', () => {
+  it('fills in what was typed in the search box', async () => {
+    renderModal('expense', {
+      initialRecurrence: 'one-off', initialName: 'Lunch', initialAmount: 12.5, initialYearMonth: '2099-02',
+    });
+    expect(await screen.findByDisplayValue('Lunch')).toBeInTheDocument();
+    expect((screen.getByLabelText('Amount (EUR)') as HTMLInputElement).value).toContain('12,50');
+    expect(screen.getByLabelText(/Category/)).toHaveTextContent('Food & Groceries');
+    expect((screen.getByLabelText('Scheduled Month') as HTMLInputElement).value).toContain('2099');
+  });
+
+  it('starts a recurring item in the month it was added from, and says so', async () => {
+    renderModal('expense', { initialYearMonth: '2099-03' });
+    expect(await screen.findByText(/Starts in .*2099/)).toBeInTheDocument();
+  });
+
+  it('never starts a new item in a past month', async () => {
+    renderModal('expense', { initialYearMonth: '2001-03' });
+    await screen.findByText('Add Item');
+    expect(screen.queryByText(/Starts in/)).not.toBeInTheDocument();
+  });
+
+  it("offers the user's own categories and hides the ones they removed", async () => {
+    vi.mocked(getUserPreferences).mockResolvedValueOnce({
+      success: true,
+      data: { hasCompletedOnboarding: true, customCategories: ['Pets'], removedDefaultCategories: ['Entertainment'], updatedAt: '' },
+    });
+    renderModal();
+    fireEvent.click(await screen.findByLabelText(/Category/));
+    expect(await screen.findByRole('option', { name: 'Pets' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Entertainment' })).not.toBeInTheDocument();
+  });
 });

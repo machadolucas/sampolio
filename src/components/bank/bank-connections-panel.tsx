@@ -254,6 +254,7 @@ export function BankConnectionsPanel() {
       message: `Disconnect ${conn.aspspName}? This removes the cached balances and transactions and revokes the bank consent. Your manually-entered data is untouched.`,
       header: "Disconnect bank",
       icon: <TriangleAlert size={16} />,
+      acceptLabel: "Disconnect",
       severity: "danger",
       accept: async () => {
         setBusyId(conn.id);

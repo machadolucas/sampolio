@@ -3,16 +3,21 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { InputText } from '@/components/ui/input-text';
-import { MdHome, MdSpaceDashboard, MdSettings, MdSync, MdAddCircle, MdRemoveCircle, MdSearch, MdHouse, MdLuggage, MdAccountBalance, MdGroups, MdInsights, MdFlag, MdFlightTakeoff, MdVisibilityOff } from 'react-icons/md';
+import { MdHome, MdSpaceDashboard, MdSettings, MdSync, MdAddCircle, MdRemoveCircle, MdSearch, MdHouse, MdLuggage, MdAccountBalance, MdGroups, MdInsights, MdFlag, MdFlightTakeoff, MdVisibilityOff, MdExplore } from 'react-icons/md';
 import { useTheme } from '@/components/providers/theme-provider';
 import { useAppContext } from '@/components/layout/app-layout';
+import { formatCurrency, formatYearMonth } from '@/lib/constants';
+import { getCurrentYearMonth } from '@/lib/projection';
+import { parseQuickAdd, type QuickAddDraft } from '@/lib/quick-add-parse';
 import type { Command, CommandType } from '@/types';
 
 interface CommandPaletteProps {
     isOpen: boolean;
     onClose: () => void;
     onNavigate?: (path: string) => void;
-    onAddItem?: (type: 'income' | 'expense', yearMonth?: string, amount?: number, name?: string) => void;
+    onAddItem?: (type: 'income' | 'expense') => void;
+    /** "add 120 groceries feb" — opens the form with these values filled in. */
+    onQuickAdd?: (draft: QuickAddDraft) => void;
     onReconcile?: () => void;
     onAddSplitExpense?: () => void;
     onOpenEntity?: (entityType: string, entityId?: string) => void;
@@ -105,7 +110,7 @@ const NAVIGATION_COMMANDS: Command[] = [
         label: 'Go to What If?',
         description: 'Explore financial scenarios and hypotheticals',
         type: 'navigate',
-        icon: <MdHome />,
+        icon: <MdExplore />,
         keywords: ['what if', 'scenario', 'playground', 'explore', 'hypothetical'],
         action: () => { },
     },
@@ -174,6 +179,7 @@ export function CommandPalette({
     onClose,
     onNavigate,
     onAddItem,
+    onQuickAdd,
     onReconcile,
     onAddSplitExpense,
 }: CommandPaletteProps) {
@@ -186,21 +192,6 @@ export function CommandPalette({
     const inputRef = useRef<HTMLInputElement>(null);
     const [query, setQuery] = useState('');
     const [selectedIndex, setSelectedIndex] = useState(0);
-
-    // Parse natural language input like "Add 120 groceries Feb"
-    const parseNaturalLanguageAdd = (input: string): { type: 'income' | 'expense'; amount?: number; name?: string; month?: string } | null => {
-        const addMatch = input.match(/^add\s+(\d+(?:\.\d+)?)\s+(.+?)(?:\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))?$/i);
-        if (addMatch) {
-            const amount = parseFloat(addMatch[1]);
-            const name = addMatch[2].trim();
-            const month = addMatch[3]?.toLowerCase();
-            // Determine if it's likely income or expense based on common keywords
-            const incomeKeywords = ['salary', 'income', 'bonus', 'refund', 'payment received'];
-            const isIncome = incomeKeywords.some(kw => name.toLowerCase().includes(kw));
-            return { type: isIncome ? 'income' : 'expense', amount, name, month };
-        }
-        return null;
-    };
 
     // Build all commands
     const allCommands = useMemo(() => {
@@ -218,17 +209,17 @@ export function CommandPalette({
         const lowerQuery = query.toLowerCase();
 
         // Check for natural language add
-        const parsed = parseNaturalLanguageAdd(query);
+        const parsed = parseQuickAdd(query, getCurrentYearMonth());
         if (parsed) {
             return [{
                 id: 'dynamic-add',
                 label: `Add ${parsed.type}: ${parsed.name}`,
-                description: parsed.amount ? `€${parsed.amount}${parsed.month ? ` in ${parsed.month}` : ''}` : undefined,
+                description: `${formatCurrency(parsed.amount, 'EUR')}${parsed.yearMonth ? ` in ${formatYearMonth(parsed.yearMonth)}` : ' every month'} — check and save`,
                 type: 'add' as CommandType,
                 icon: parsed.type === 'income' ? <MdAddCircle /> : <MdRemoveCircle />,
                 shortcut: undefined,
                 keywords: [] as string[],
-                action: () => onAddItem?.(parsed.type, parsed.month, parsed.amount, parsed.name),
+                action: () => onQuickAdd?.(parsed),
             } satisfies Command];
         }
 
@@ -236,7 +227,7 @@ export function CommandPalette({
             const searchText = [cmd.label, cmd.description, ...(cmd.keywords || [])].join(' ').toLowerCase();
             return searchText.includes(lowerQuery);
         });
-    }, [query, allCommands, onAddItem]);
+    }, [query, allCommands, onQuickAdd]);
 
     const executeCommand = useCallback((command: Command) => {
         switch (command.type) {
@@ -434,7 +425,7 @@ export function CommandPalette({
                 {/* Footer Hint */}
                 <div className="bg-card px-4 py-3 border-t text-xs border-border text-muted-foreground">
                     <span>Try: </span>
-                    <span className={'text-muted-foreground'}>&quot;add 120 groceries feb&quot;</span>
+                    <span className={'text-muted-foreground'}>&quot;add 12,50 lunch feb&quot;</span>
                     <span> or </span>
                     <span className={'text-muted-foreground'}>&quot;go to cashflow&quot;</span>
                 </div>

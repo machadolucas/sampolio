@@ -21,7 +21,8 @@ import {
     summarizeCardCredit,
     type WealthAssembly,
 } from '@/lib/wealth-assembly';
-import { deriveHeroSummary, netWorthChangeVsLastMonth } from '@/lib/overview-hero';
+import { deriveHeroSummary } from '@/lib/overview-hero';
+import { netWorthChangeSinceLastMonth } from '@/lib/wealth-history';
 import type { FinancialAccount, TimeHorizon, Currency } from '@/types';
 import { StatusHeroCard } from '@/components/ui/status-hero-card';
 import { KpiTile } from '@/components/ui/kpi-tile';
@@ -107,8 +108,6 @@ export default function OverviewPage() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [retrying, setRetrying] = useState(false);
 
-    const userId = session?.user?.id;
-
     const hasLoadedOnce = useRef(false);
 
     const fetchData = useCallback(async () => {
@@ -124,7 +123,7 @@ export default function OverviewPage() {
             }
             const now = new Date();
             const startDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-            const assembly = assembleWealthProjection(res.data.wealth, userId, startDate, 60, now);
+            const assembly = assembleWealthProjection(res.data.wealth, res.data.userId, startDate, 60, now);
             setSnapshot({ data: res.data, assembly });
             setLoadError(null);
         } catch (err) {
@@ -136,7 +135,7 @@ export default function OverviewPage() {
                 setIsLoading(false);
             }
         }
-    }, [userId]);
+    }, []);
 
     useEffect(() => {
         fetchData();
@@ -160,6 +159,7 @@ export default function OverviewPage() {
     const receivables = useMemo(() => wealth?.receivables ?? [], [wealth]);
     const debts = useMemo(() => wealth?.debts ?? [], [wealth]);
     const projection = useMemo(() => snapshot?.assembly.months ?? [], [snapshot]);
+    const history = useMemo(() => snapshot?.data.history ?? [], [snapshot]);
     const cashCurrentBalances = useMemo(() => (wealth ? currentCashBalances(wealth) : new Map<string, number>()), [wealth]);
     const { outstandingTotal: cardLiabilitiesTotal, credit: cardCredit } = useMemo(
         () => summarizeCardCredit(wealth?.cardLiabilities ?? []),
@@ -247,8 +247,8 @@ export default function OverviewPage() {
 
         return {
             netWorth,
-            // undefined (badge hidden) when there is no previous-month row to compare with.
-            netWorthChange: netWorthChangeVsLastMonth(projection, currentYearMonth, netWorth),
+            // undefined (badge hidden) unless last month's balances are fully known.
+            netWorthChange: netWorthChangeSinceLastMonth(history, currentYearMonth, netWorth + cardLiabilitiesTotal),
             projectedNetWorth,
             cashTotal,
             investmentsTotal,
@@ -260,7 +260,7 @@ export default function OverviewPage() {
             mortgageEquity,
             mortgageLiability,
         };
-    }, [accounts, investments, receivables, debts, projection, currentYearMonth, filteredProjection, mortgageSummary, cardLiabilitiesTotal, splitNetTotal, cashCurrentBalances]);
+    }, [accounts, investments, receivables, debts, history, currentYearMonth, filteredProjection, mortgageSummary, cardLiabilitiesTotal, splitNetTotal, cashCurrentBalances]);
 
     // Hero card: this month's real cash numbers from the per-account forecasts
     // (the wealth projection starts at the current month, so it has no
@@ -352,7 +352,7 @@ export default function OverviewPage() {
                             value={kpiValues.netWorth}
                             currency={displayCurrency}
                             change={kpiValues.netWorthChange}
-                            changeLabel="vs last month"
+                            changeLabel={cardLiabilitiesTotal > 0 ? 'vs last month, without cards' : 'vs last month'}
                             icon={<MdShowChart />}
                             severity="info"
                             onClick={() => setExplainNetWorthVisible(true)}
@@ -380,7 +380,7 @@ export default function OverviewPage() {
                             value={kpiValues.netWorth}
                             currency={displayCurrency}
                             change={kpiValues.netWorthChange}
-                            changeLabel="vs last month"
+                            changeLabel={cardLiabilitiesTotal > 0 ? 'vs last month, without cards' : 'vs last month'}
                             icon={<MdShowChart />}
                             severity="info"
                             onClick={() => setExplainNetWorthVisible(true)}

@@ -2,7 +2,6 @@
 import { Trash2 as UiTrashIcon } from 'lucide-react';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useSession } from '@/lib/auth-client';
 import { useAppContext } from '@/components/layout/app-layout';
 import { Button } from '@/components/ui/button';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
@@ -25,7 +24,6 @@ export default function GoalsPage() {
   // displayed money updates immediately without remounting drafts or details.
   useAppContext();
   const toast = useToast();
-  const { data: session } = useSession();
 
   const [isLoading, setIsLoading] = useState(true);
   const [goals, setGoals] = useState<Goal[]>([]);
@@ -39,8 +37,6 @@ export default function GoalsPage() {
   // True once any load succeeded — a failed FIRST load must not render the
   // "Set your first goal" empty state as if the user had no goals.
   const [hasLoadedData, setHasLoadedData] = useState(false);
-
-  const userId = session?.user?.id;
 
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -56,7 +52,7 @@ export default function GoalsPage() {
         setLoadError(res.error || "Couldn't load your goals. Try again.");
         return;
       }
-      const { goals: loadedGoals, accounts: loadedAccounts, wealth } = res.data;
+      const { userId, goals: loadedGoals, accounts: loadedAccounts, wealth } = res.data;
       setGoals(loadedGoals);
       setAccounts(loadedAccounts);
 
@@ -91,7 +87,7 @@ export default function GoalsPage() {
       hasLoadedOnce.current = true;
       setIsLoading(false);
     }
-  }, [userId]);
+  }, []);
 
   useEffect(() => { fetchData(); }, [fetchData]);
   useDataRefresh(fetchData);
@@ -131,6 +127,7 @@ export default function GoalsPage() {
       message: `Delete "${goal.name}"? This cannot be undone.`,
       header: 'Delete goal',
       icon: <UiTrashIcon size={16}/>,
+      acceptLabel: 'Delete',
       severity: 'danger',
       accept: async () => {
         const res = await deleteGoal(goal.id);

@@ -36,10 +36,9 @@ import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import {
   formatCurrency,
   FREQUENCIES,
-  ITEM_CATEGORIES,
   formatYearMonth,
 } from '@/lib/constants';
-import { guessItemCategory } from '@/lib/category-utils';
+import { guessItemCategory, resolveItemCategories, type CategoryPreferences } from '@/lib/category-utils';
 import { getCurrentYearMonth, getIntervalMonths } from '@/lib/projection';
 import {
   calculateTaxedIncomeNet,
@@ -164,6 +163,10 @@ interface CashflowItemModalProps {
   editItemSource?: string;
   initialType?: 'income' | 'expense';
   initialRecurrence?: FormRecurrence;
+  /** Month a new item starts (or happens) in; a past month falls back to this one. */
+  initialYearMonth?: YearMonth;
+  initialName?: string;
+  initialAmount?: number;
   autoOpenForm?: boolean;
 }
 
@@ -269,6 +272,9 @@ export function CashflowItemModal({
   editItemId,
   initialType,
   initialRecurrence,
+  initialYearMonth,
+  initialName,
+  initialAmount,
   autoOpenForm,
 }: CashflowItemModalProps) {
   const uid = useId();
@@ -305,6 +311,7 @@ export function CashflowItemModal({
     'all',
   );
   const [taxDefaults, setTaxDefaults] = useState<TaxDefaults | null>(null);
+  const [categoryPrefs, setCategoryPrefs] = useState<CategoryPreferences | undefined>();
   const [cardOptions, setCardOptions] = useState<
     { label: string; value: string }[]
   >([]);
@@ -318,21 +325,27 @@ export function CashflowItemModal({
   );
   const hasActiveSalary = !!activeSalary;
 
+  // Items can't start in the past: the plan begins at the latest known balance.
+  const newItemMonth =
+    initialYearMonth && initialYearMonth > currentYearMonth
+      ? initialYearMonth
+      : currentYearMonth;
+
   const buildDefaults = useCallback(
     (): CashflowItemFormData => ({
       recurrence: initialRecurrence ?? 'recurring',
       type: initialType ?? 'income',
-      name: '',
-      amount: undefined,
-      category: '',
+      name: initialName ?? '',
+      amount: initialAmount,
+      category: (initialName && guessItemCategory(initialName, initialType)) || '',
       frequency: 'monthly',
       customIntervalMonths: 1,
-      startDate: getCurrentYearMonth(),
+      startDate: newItemMonth,
       endDate: '',
       isActive: true,
       paidByCardLinkId: '',
       isFixedAmount: false,
-      scheduledDate: getCurrentYearMonth(),
+      scheduledDate: newItemMonth,
       isReimbursable: false,
       expectedReimbursementMonth: '',
       reimbursementStatus: 'pending',
@@ -350,7 +363,7 @@ export function CashflowItemModal({
       customOtherDeductions: taxDefaults?.otherDeductions ?? 0,
       skippedOccurrences: [],
     }),
-    [initialRecurrence, initialType, taxDefaults, hasActiveSalary],
+    [initialRecurrence, initialType, initialName, initialAmount, newItemMonth, taxDefaults, hasActiveSalary],
   );
 
   const {
@@ -388,12 +401,12 @@ export function CashflowItemModal({
   // below doesn't recompute every render; default with `?? []` at use sites.
   const skippedOccurrences = watch('skippedOccurrences');
 
-  // Load tax defaults
+  // Load tax defaults and the user's own category list
   useEffect(() => {
     getUserPreferences().then((result) => {
-      if (result.success && result.data?.taxDefaults) {
-        setTaxDefaults(result.data.taxDefaults);
-      }
+      if (!result.success || !result.data) return;
+      if (result.data.taxDefaults) setTaxDefaults(result.data.taxDefaults);
+      setCategoryPrefs(result.data);
     });
   }, []);
 
@@ -716,6 +729,7 @@ export function CashflowItemModal({
     autoOpenKeyRef.current = key;
     setEditingItem(null);
     reset(buildDefaults());
+    setCategoryAutoSet(!!initialName);
     setShowMore(false);
     setIsFormOpen(true);
   }, [
@@ -983,38 +997,30 @@ export function CashflowItemModal({
     }
   };
 
-  const handleDelete = (item: UnifiedItem) => {
-    const label =
-      item.sourceType === 'salary'
-        ? 'Delete this salary configuration? This will also remove the linked recurring income item.'
-        : 'Delete this item?';
+  const confirmDelete = (item: UnifiedItem, accept: () => unknown) =>
     confirmDialog({
-      message: label,
+      message:
+        item.sourceType === 'salary'
+          ? `Delete “${item.name}”? This also removes its monthly income from your plan.`
+          : `Delete “${item.name}” (${formatCurrency(item.displayAmount, currency)})?`,
       header: 'Delete item',
       icon: <UiTrashIcon size={16} />,
+      acceptLabel: 'Delete',
       severity: 'danger',
-      accept: () => performDelete(item),
+      accept,
     });
-  };
+
+  const handleDelete = (item: UnifiedItem) =>
+    confirmDelete(item, () => performDelete(item));
 
   const handleDeleteFromForm = () => {
     if (!editingItem) return;
     const item = editingItem;
-    const label =
-      item.sourceType === 'salary'
-        ? 'Delete this salary configuration? This will also remove the linked recurring income item.'
-        : 'Delete this item?';
-    confirmDialog({
-      message: label,
-      header: 'Delete item',
-      icon: <UiTrashIcon size={16} />,
-      severity: 'danger',
-      accept: async () => {
-        if (!(await performDelete(item))) return;
-        setIsFormOpen(false);
-        resetForm();
-        if (isStandaloneFormMode) onHide();
-      },
+    confirmDelete(item, async () => {
+      if (!(await performDelete(item))) return;
+      setIsFormOpen(false);
+      resetForm();
+      if (isStandaloneFormMode) onHide();
     });
   };
 
@@ -1721,7 +1727,9 @@ export function CashflowItemModal({
                       showAmountAndCategory &&
                       (!cat || categoryAutoSet);
                     if (canGuess) {
-                      const suggested = guessItemCategory(name, getValues('type'));
+                      const guess = guessItemCategory(name, getValues('type'));
+                      // Never suggest a category the user removed in Settings.
+                      const suggested = guess && resolveItemCategories(categoryPrefs).includes(guess) ? guess : null;
                       if (suggested && suggested !== cat) {
                         setCategoryAutoSet(true);
                         setValue('category', suggested);
@@ -1828,7 +1836,7 @@ export function CashflowItemModal({
                       }}
                       options={[
                         { value: '', label: 'None' },
-                        ...ITEM_CATEGORIES.map((c) => ({ value: c, label: c })),
+                        ...resolveItemCategories(categoryPrefs, field.value).map((c) => ({ value: c, label: c })),
                       ]}
                       optionLabel="label"
                       optionValue="value"
@@ -2788,6 +2796,14 @@ export function CashflowItemModal({
               </label>
               <HelpTip text="Inactive items are paused and won't appear in projections." />
             </div>
+          )}
+
+          {/* A recurring item opened from another month starts there; say so while
+              the date fields are still tucked away. */}
+          {!showMore && !editingItem && recurrence !== 'one-off' && startDate && startDate > currentYearMonth && (
+            <p className="text-sm text-muted-foreground">
+              Starts in {formatYearMonth(startDate)}. Change it under “More options”.
+            </p>
           )}
 
           {/* More options */}

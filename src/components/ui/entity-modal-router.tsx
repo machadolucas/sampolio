@@ -96,8 +96,11 @@ export function EntityModalRouter({
                 onDataChange={onDataChange}
                 editItemId={editItemId}
                 editItemSource={entityType}
-                initialType={cfg.type}
+                initialType={cfg.type ?? drawerState.prefill?.type}
                 initialRecurrence={cfg.recurrence}
+                initialYearMonth={drawerState.yearMonth}
+                initialName={drawerState.prefill?.name}
+                initialAmount={drawerState.prefill?.amount}
                 autoOpenForm={drawerState.mode === 'create'}
             />
         );

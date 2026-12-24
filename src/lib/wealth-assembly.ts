@@ -158,13 +158,28 @@ export function assembleWealthProjection(
  * Each active cash account's current value: its latest real balance (bank-sync
  * or check-in snapshot) when one exists, else the manual starting balance.
  */
-export function currentCashBalances(inputs: WealthInputs): Map<string, number> {
-  return new Map(
-    inputs.accounts.map((a) => [
-      a.id,
-      inputs.latestSnapshots[snapshotEntityKey('cash-account', a.id)]?.actualBalance ?? a.startingBalance,
-    ] as [string, number])
-  );
+export function currentCashBalances(inputs: Pick<WealthInputs, 'accounts' | 'latestSnapshots'>): Map<string, number> {
+  return new Map(inputs.accounts.map((a) => [a.id, describeCashBalance(a, inputs.latestSnapshots).amount] as [string, number]));
+}
+
+export interface CashBalance {
+  amount: number;
+  /** Where the number comes from, for "From your bank, 24.12.2026" style captions. */
+  source: 'bank' | 'check-in' | 'starting';
+  /** 'YYYY-MM-DD' for a bank balance, 'YYYY-MM' otherwise. */
+  asOf: string;
+}
+
+/** One cash account's current balance and its origin. */
+export function describeCashBalance(
+  account: Pick<FinancialAccount, 'id' | 'startingBalance' | 'startingDate'>,
+  latestSnapshots: Record<string, BalanceSnapshot>
+): CashBalance {
+  const snapshot = latestSnapshots[snapshotEntityKey('cash-account', account.id)];
+  if (!snapshot) return { amount: account.startingBalance, source: 'starting', asOf: account.startingDate };
+  return snapshot.source === 'bank-sync'
+    ? { amount: snapshot.actualBalance, source: 'bank', asOf: snapshot.balanceAsOf ?? snapshot.createdAt.slice(0, 10) }
+    : { amount: snapshot.actualBalance, source: 'check-in', asOf: snapshot.yearMonth };
 }
 
 /** Card outstanding total + available-of-limit (only cards with a known limit count toward the ratio). */

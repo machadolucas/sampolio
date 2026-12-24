@@ -15,6 +15,7 @@ import {
 } from "react-icons/md";
 import { navItems } from "@/components/layout/nav-config";
 import { HomeSkeleton } from "@/components/ui/skeletons";
+import { LoadError } from "@/components/ui/load-error";
 import { PageEntrance } from "@/components/ui/page-entrance";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
@@ -32,6 +33,7 @@ import type {
 } from "@/lib/actions/bank";
 import { aggregatePairwiseNets } from "@/lib/split-insights";
 import { formatCents, formatCurrency, formatYearMonth } from "@/lib/constants";
+import { isReferenceReviewRequired } from "@/lib/bank-sync-display";
 import type {
   BankAccountRole,
   Currency,
@@ -77,7 +79,6 @@ export function HomeDashboard() {
 
   const [lines, setLines] = useState<GroupLine[]>([]);
   const [events, setEvents] = useState<SplitActivityEvent[]>([]);
-  const [currency, setCurrency] = useState<Currency>("EUR");
   // Bank connections needing attention (expired/expiring consent, failing sync).
   const [bankAttention, setBankAttention] = useState<ConnectionAttention[]>([]);
   // Live balances of the accounts/cards used in the last 30 days — the strip at
@@ -91,6 +92,8 @@ export function HomeDashboard() {
   const [regionLoaded, setRegionLoaded] = useState(false);
   // Plain-words "how we get this number" breakdown, opened by tapping the glance tile.
   const [explainOpen, setExplainOpen] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const hasData = useRef(false);
 
   const applyHomeData = useCallback(
     (data: HomeData) => {
@@ -109,7 +112,6 @@ export function HomeDashboard() {
           };
         }),
       );
-      if (data.splitGroups[0]) setCurrency(data.splitGroups[0].group.currency);
       setEvents(data.splitActivity);
     },
     [myId],
@@ -123,7 +125,12 @@ export function HomeDashboard() {
       // One aggregate read (glance + bank strip + attention + split) — one
       // round trip instead of 6 + 2×groups serial server actions.
       const res = await getHomeData();
-      if (!res.success || !res.data) return;
+      if (!res.success || !res.data) {
+        setLoadFailed(true);
+        return;
+      }
+      setLoadFailed(false);
+      hasData.current = true;
       applyHomeData(res.data);
       setRegionLoaded(true);
 
@@ -156,6 +163,7 @@ export function HomeDashboard() {
       }
     } catch (err) {
       console.error("Failed to load home:", err);
+      if (!hasData.current) setLoadFailed(true);
     } finally {
       // `finally` so a failed fetch still releases the region's skeleton.
       setRegionLoaded(true);
@@ -246,9 +254,26 @@ export function HomeDashboard() {
           <div className="mb-4">
             <BankAttentionBanner
               attention={bankAttention}
-              onAction={() => router.push("/bank")}
+              // The Bank page explains data that needs review; reconnecting
+              // (also for a connection that just keeps failing) lives in Settings.
+              onAction={() =>
+                router.push(
+                  bankAttention.some((c) => isReferenceReviewRequired(c.lastError))
+                    ? "/bank"
+                    : "/settings?tab=banking",
+                )
+              }
             />
           </div>
+        )}
+
+        {loadFailed && (
+          <LoadError
+            className="mb-4"
+            what="your balances and shared expenses"
+            stale={bankRows.length > 0 || lines.length > 0 || glance !== null}
+            onRetry={fetchData}
+          />
         )}
 
         {!regionLoaded && <HomeSkeleton />}
@@ -529,7 +554,6 @@ export function HomeDashboard() {
                 </div>
                 <SplitActivityFeed
                   events={events}
-                  currency={currency}
                   myId={myId}
                   emptyText="No recent activity"
                   onEventClick={(e) => router.push("/split/" + e.groupId)}

@@ -15,7 +15,7 @@ import { Message } from '@/components/ui/message';
 import { Tooltip } from '@/components/ui/tooltip';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { MdAccountBalanceWallet, MdBarChart, MdGroup, MdCreditCard, MdAdd, MdCheck, MdInfo, MdVisibility, MdVisibilityOff } from 'react-icons/md';
-import { formatCurrency, formatYearMonth, formatRate, CURRENCIES, FREQUENCIES, PLANNING_HORIZONS } from '@/lib/constants';
+import { formatCurrency, formatDate, formatYearMonth, formatRate, CURRENCIES, FREQUENCIES, PLANNING_HORIZONS } from '@/lib/constants';
 import { getCurrentYearMonth, addMonths } from '@/lib/projection';
 import { getDebtPayoffInfo, getDebtOriginalPrincipal } from '@/lib/debt-utils';
 import { calculateDebtAmortization } from '@/lib/wealth-projection';
@@ -26,11 +26,12 @@ import { useToast } from '@/components/providers/toast-provider';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import {
-    getAccounts,
+    getAccounts, getCashBalances,
     createAccount,
     updateAccount,
     deleteAccount as deleteAccountAction,
 } from '@/lib/actions/accounts';
+import type { CashBalance } from '@/lib/wealth-assembly';
 import {
     getInvestmentAccounts,
     createInvestmentAccount,
@@ -767,6 +768,18 @@ type FormState =
     | { kind: 'referenceRate'; debtId: string }
     | { kind: 'extraPayment'; debtId: string; currency: Currency };
 
+/** "€1 234,50 · From your bank, 24.12.2026" — the number the Cash tile adds up. */
+function cashSubtitle(account: FinancialAccount, balance: CashBalance | undefined): string {
+    if (!balance) return formatCurrency(account.startingBalance, account.currency);
+    const origin =
+        balance.source === 'bank'
+            ? `From your bank, ${formatDate(balance.asOf)}`
+            : balance.source === 'check-in'
+              ? `Check-in, ${formatYearMonth(balance.asOf)}`
+              : `Starting balance, ${formatYearMonth(balance.asOf)}`;
+    return `${formatCurrency(balance.amount, account.currency)} · ${origin}`;
+}
+
 export function EntityListDrawer({ visible, category, onClose, onRefresh, editEntityId }: EntityListDrawerProps) {
     const config = categoryConfig[category];
     const toast = useToast();
@@ -784,6 +797,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
 
     // Data
     const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
+    const [cashBalances, setCashBalances] = useState<Record<string, CashBalance>>({});
     const [investments, setInvestments] = useState<InvestmentAccount[]>([]);
     const [contributions, setContributions] = useState<Map<string, InvestmentContribution[]>>(new Map());
     const [receivables, setReceivables] = useState<Receivable[]>([]);
@@ -800,8 +814,9 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
         try {
             switch (category) {
                 case 'cash': {
-                    const res = await getAccounts();
+                    const [res, balances] = await Promise.all([getAccounts(), getCashBalances()]);
                     if (!isCurrent()) return;
+                    if (balances.success && balances.data) setCashBalances(balances.data);
                     if (res.success && res.data) {
                         setAccounts(res.data);
                         loadedCategories.current.add(category);
@@ -964,10 +979,10 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
         }
     };
 
-    const handleDelete = (id: string) => {
+    const handleDelete = (id: string, name: string) => {
         confirmDialog({
             header: 'Delete permanently?',
-            message: 'This cannot be undone. Archive it instead if you only want to hide it.',
+            message: `Delete “${name}”? This cannot be undone. Archive it instead if you only want to hide it.`,
             icon: <UiWarningIcon size={16}/>,
             acceptLabel: 'Delete',
             rejectLabel: 'Cancel',
@@ -1031,11 +1046,11 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                 if (items.length === 0) return renderEmpty();
                 return items.map(a => (
                     <ItemCard key={a.id} name={a.name}
-                        subtitle={`${formatCurrency(a.startingBalance, a.currency)} · Since ${a.startingDate}`}
+                        subtitle={cashSubtitle(a, cashBalances[a.id])}
                         tags={a.isArchived ? [{ label: 'Archived', severity: 'warning' as const }] : []}
                         onEdit={() => setFormState({ kind: 'account', account: a })}
                         onArchive={() => handleArchive(a.id, !a.isArchived)} isArchived={a.isArchived}
-                        onDelete={() => handleDelete(a.id)}
+                        onDelete={() => handleDelete(a.id, a.name)}
                     />
                 ));
             }
@@ -1052,7 +1067,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                                 tags={inv.isArchived ? [{ label: 'Archived', severity: 'warning' as const }] : []}
                                 onEdit={() => setFormState({ kind: 'investment', investment: inv })}
                                 onArchive={() => handleArchive(inv.id, !inv.isArchived)} isArchived={inv.isArchived}
-                                onDelete={() => handleDelete(inv.id)}
+                                onDelete={() => handleDelete(inv.id, inv.name)}
                                 onExpand={() => setExpandedId(isExpanded ? null : inv.id)} isExpanded={isExpanded} expandLabel="Contributions"
                             />
                             {isExpanded && (
@@ -1083,7 +1098,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                                 tags={rec.isArchived ? [{ label: 'Archived', severity: 'warning' as const }] : []}
                                 onEdit={() => setFormState({ kind: 'receivable', receivable: rec })}
                                 onArchive={() => handleArchive(rec.id, !rec.isArchived)} isArchived={rec.isArchived}
-                                onDelete={() => handleDelete(rec.id)}
+                                onDelete={() => handleDelete(rec.id, rec.name)}
                                 onExpand={() => setExpandedId(isExpanded ? null : rec.id)} isExpanded={isExpanded} expandLabel="Repayments"
                             />
                             {isExpanded && (
@@ -1130,7 +1145,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                                 tags={debt.isArchived ? [{ label: 'Archived', severity: 'warning' as const }] : []}
                                 onEdit={() => setFormState({ kind: 'debt', debt })}
                                 onArchive={() => handleArchive(debt.id, !debt.isArchived)} isArchived={debt.isArchived}
-                                onDelete={() => handleDelete(debt.id)}
+                                onDelete={() => handleDelete(debt.id, debt.name)}
                                 onExpand={() => setExpandedId(isExpanded ? null : debt.id)} isExpanded={isExpanded} expandLabel="Details"
                             />
                             {isExpanded && (

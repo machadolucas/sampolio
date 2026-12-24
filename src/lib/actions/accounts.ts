@@ -8,7 +8,8 @@ import {
   updateAccount as dbUpdateAccount,
   deleteAccount as dbDeleteAccount,
 } from '@/lib/db/accounts';
-import { cachedGetAccounts, cachedGetAccountById } from '@/lib/db/cached';
+import { cachedGetAccounts, cachedGetAccountById, cachedGetLatestSnapshotsByEntity } from '@/lib/db/cached';
+import { describeCashBalance, type CashBalance } from '@/lib/wealth-assembly';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import type { ApiResponse, FinancialAccount } from '@/types';
@@ -44,6 +45,24 @@ export async function getAccounts(): Promise<ApiResponse<FinancialAccount[]>> {
   } catch (error) {
     console.error('Get accounts error:', error);
     return { success: false, error: 'Failed to fetch accounts' };
+  }
+}
+
+/** Every cash account's current balance and where it comes from, by account id. */
+export async function getCashBalances(): Promise<ApiResponse<Record<string, CashBalance>>> {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) {
+      return { success: false, error: 'Unauthorized' };
+    }
+    const [accounts, snapshots] = await Promise.all([
+      cachedGetAccounts(session.user.id),
+      cachedGetLatestSnapshotsByEntity(session.user.id),
+    ]);
+    return { success: true, data: Object.fromEntries(accounts.map((a) => [a.id, describeCashBalance(a, snapshots)])) };
+  } catch (error) {
+    console.error('Get cash balances error:', error);
+    return { success: false, error: 'Failed to fetch balances' };
   }
 }
 

@@ -43,7 +43,7 @@ describe('global confirmation queue', () => {
     });
     render(<ConfirmDialog />);
     act(() => confirmDialog({ message: 'Outer prompt', accept: callback }));
-    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await screen.findByText('Nested prompt');
     expect(callback).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Nested prompt')).toBeInTheDocument();
@@ -82,14 +82,23 @@ it('does not let a double activation accept the next queued prompt', async () =>
   expect(secondAnswer).toHaveBeenCalledWith(false);
 });
 
-it('preserves legacy confirmation labels and accept focus by default', async () => {
+it('focuses the safe button on destructive prompts, so Enter deletes nothing', async () => {
+  const accept = vi.fn();
   render(<ConfirmDialog />);
-  act(() => confirmDialog({ message: 'Legacy prompt' }));
+  act(() => confirmDialog({ message: 'Delete “Rent”?', acceptLabel: 'Delete', severity: 'danger', accept }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus());
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  expect(accept).not.toHaveBeenCalled();
+});
+
+it('focuses the action on ordinary prompts', async () => {
+  render(<ConfirmDialog />);
+  act(() => confirmDialog({ message: 'Ordinary prompt' }));
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Yes' })).toHaveFocus(),
+    expect(screen.getByRole('button', { name: 'Confirm' })).toHaveFocus(),
   );
-  expect(screen.getByRole('button', { name: 'No' })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'No' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   await waitFor(() =>
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(),
   );

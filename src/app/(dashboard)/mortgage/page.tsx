@@ -14,6 +14,7 @@ import { SelectButton } from '@/components/ui/select-button';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { TabView, TabPanel } from '@/components/ui/tab-view';
 import { ChartsPageSkeleton } from '@/components/ui/skeletons';
+import { LoadError } from '@/components/ui/load-error';
 import { AlertBanner } from '@/components/ui/alert-banner';
 import { formatCurrency, formatYearMonth, formatDayMonth } from '@/lib/constants';
 import { MdHouse, MdPercent, MdMoreVert, MdFlag } from 'react-icons/md';
@@ -93,6 +94,7 @@ export default function MortgagePage() {
 
   const currentMonth = getCurrentYearMonth();
   const hasLoadedOnce = useRef(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const fetchData = useCallback(async () => {
     if (!hasLoadedOnce.current) setIsLoading(true);
@@ -100,16 +102,23 @@ export default function MortgagePage() {
       const res = await getMyMortgages();
       // A failed (re)load keeps what is on screen rather than showing the
       // "set up your mortgage" empty state.
-      if (!res.success) return;
+      if (!res.success) {
+        setLoadFailed(true);
+        return;
+      }
+      let failed = false;
       const active = res.data ? res.data.filter((m) => !m.isArchived) : [];
       if (active.length === 0) {
         setInputs(null);
       } else {
         const inputRes = await getMortgageProjectionInputs(active[0].id);
         if (inputRes.success && inputRes.data) setInputs(inputRes.data);
+        else failed = true;
       }
+      setLoadFailed(failed);
     } catch (err) {
       console.error('Failed to load mortgage:', err);
+      setLoadFailed(true);
     } finally {
       hasLoadedOnce.current = true;
       setIsLoading(false);
@@ -199,6 +208,15 @@ export default function MortgagePage() {
 
   if (isLoading) {
     return <div className="space-y-4 max-w-360 mx-auto py-4 lg:py-8"><PageHeader title="Mortgage" /><ChartsPageSkeleton /></div>;
+  }
+
+  if (!inputs && loadFailed) {
+    return (
+      <div className="space-y-4 max-w-360 mx-auto py-4 lg:py-8">
+        <PageHeader title="Mortgage" />
+        <LoadError what="your mortgage" onRetry={fetchData} />
+      </div>
+    );
   }
 
   // Empty state

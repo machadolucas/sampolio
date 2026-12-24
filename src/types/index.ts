@@ -1714,6 +1714,8 @@ export interface DrawerState {
    * Pages with their own account picker (Cashflow) pass it so the modal edits
    * the account that is on screen. */
   accountId?: string;
+  /** Values typed before the create form opened (command palette). */
+  prefill?: { type?: ItemType; name?: string; amount?: number };
 }
 
 // ============================================================
@@ -1897,6 +1899,7 @@ export interface SplitActivityEvent {
   kind: 'expense' | 'payment';
   title: string; // expense title, or "X paid Y" for payments
   category?: string;
+  currency: Currency; // the group's — a feed can mix groups
   amountCents: number;
   viewerNetCents: number; // the viewing user's net for this row (>0 lent, <0 borrowed)
   actorUserId: string;

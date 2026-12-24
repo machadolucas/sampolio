@@ -67,11 +67,11 @@ test("admin users retain sorting, 5/10/25 pagination, passkey information and gu
     .getByRole("button", { name: "Delete Sam 10", exact: true })
     .click();
   const confirmation = page.getByRole("alertdialog", {
-    name: "Confirm Delete",
+    name: "Delete user",
     exact: true,
   });
   await expect(confirmation).toContainText("Sam 10");
-  await confirmation.getByRole("button", { name: "No", exact: true }).click();
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(rows).toHaveCount(12);
   await users
     .getByRole("combobox", { name: "Rows per page" })

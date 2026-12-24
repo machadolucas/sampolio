@@ -192,8 +192,9 @@ export function UsersModal({ visible, onHide }: UsersModalProps) {
   const handleDelete = (user: PublicUser) => {
     confirmDialog({
       message: `Are you sure you want to delete ${user.name}?`,
-      header: 'Confirm Delete',
+      header: 'Delete user',
       icon: <MdWarning />,
+      acceptLabel: 'Delete user',
       severity: 'danger',
       accept: async () => {
         try {
