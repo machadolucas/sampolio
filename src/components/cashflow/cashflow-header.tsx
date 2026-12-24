@@ -83,8 +83,19 @@ export function CashflowHeader({
   // scroll moves under your finger, and near the top it jumped back to 0.
   useLayoutEffect(() => {
     const el = rootRef.current;
-    if (!el) return;
-    el.style.marginBottom = collapsed ? `${Math.max(0, fullHeight.current - el.offsetHeight)}px` : "";
+    if (!el || !collapsed) return;
+    const keepSpace = () => {
+      el.style.marginBottom = "";
+      if (window.matchMedia("(min-width: 1024px)").matches) return; // never shrinks there
+      const own = parseFloat(getComputedStyle(el).marginBottom) || 0;
+      el.style.marginBottom = `${own + Math.max(0, fullHeight.current - el.offsetHeight)}px`;
+    };
+    keepSpace();
+    window.addEventListener("resize", keepSpace);
+    return () => {
+      window.removeEventListener("resize", keepSpace);
+      el.style.marginBottom = "";
+    };
   }, [collapsed]);
 
   const demoMasked = useAppContext()?.demoMasked ?? false;
@@ -115,7 +126,7 @@ export function CashflowHeader({
       ref={rootRef}
       data-slot="cashflow-sticky"
       data-collapsed={collapsed}
-      className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] lg:top-[calc(0.5rem+env(safe-area-inset-top))] z-30 py-2 lg:mb-0!"
+      className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] lg:top-[calc(0.5rem+env(safe-area-inset-top))] z-30 py-2"
     >
       <div
         data-slot="cashflow-toolbar"
