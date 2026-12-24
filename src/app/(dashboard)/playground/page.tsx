@@ -554,9 +554,10 @@ function PlaygroundPageInner() {
                                 <thead>
                                     <tr className="border-b border-border">
                                         <th className="text-left py-2">Month</th>
-                                        <th className="text-right py-2">As planned</th>
-                                        <th className="text-right py-2">Changed</th>
-                                        <th className="text-right py-2">Difference</th>
+                                        {/* Phones show the result and the difference; the plan itself is on Cashflow. */}
+                                        <th className="hidden py-2 pl-3 text-right sm:table-cell">As planned</th>
+                                        <th className="py-2 pl-3 text-right">Changed</th>
+                                        <th className="py-2 pl-3 text-right">Difference</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -566,9 +567,9 @@ function PlaygroundPageInner() {
                                         return (
                                             <tr key={month.yearMonth} className="border-b border-border">
                                                 <td className="whitespace-nowrap py-2 pr-3">{formatYearMonth(month.yearMonth)}</td>
-                                                <td className="text-right">{formatCurrency(month.endingBalance, currency)}</td>
-                                                <td className="text-right">{formatCurrency(mod?.endingBalance ?? 0, currency)}</td>
-                                                <td className={`text-right font-medium ${diff >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+                                                <td className="hidden whitespace-nowrap pl-3 text-right tabular-nums sm:table-cell">{formatCurrency(month.endingBalance, currency)}</td>
+                                                <td className="whitespace-nowrap pl-3 text-right tabular-nums">{formatCurrency(mod?.endingBalance ?? 0, currency)}</td>
+                                                <td className={`whitespace-nowrap pl-3 text-right font-medium tabular-nums ${diff >= 0 ? 'text-green-500' : 'text-red-500'}`}>
                                                     {diff >= 0 ? '+' : ''}{formatCurrency(diff, currency)}
                                                 </td>
                                             </tr>

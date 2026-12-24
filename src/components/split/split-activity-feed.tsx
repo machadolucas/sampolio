@@ -5,9 +5,13 @@ import { CategoryIcon } from './category-icon';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useUserProfiles } from '@/lib/hooks/use-user-profiles';
 import { formatCents, formatDayMonth } from '@/lib/constants';
-import type { Currency, SplitActivityEvent } from '@/types';
+import type { SplitActivityEvent } from '@/types';
 
-function netLabel(cents: number, currency: Currency): { text: string; cls: string } {
+function netLabel({ kind, viewerNetCents: cents, currency }: SplitActivityEvent): { text: string; cls: string } {
+  // A payment settles a debt; nobody lent or borrowed anything.
+  if (kind === 'payment' && cents !== 0) {
+    return { text: `you ${cents < 0 ? 'got' : 'paid'} ${formatCents(Math.abs(cents), currency)}`, cls: 'text-muted-foreground' };
+  }
   if (cents > 0) return { text: `you lent ${formatCents(cents, currency)}`, cls: 'text-green-800 dark:text-green-400' };
   if (cents < 0) return { text: `you borrowed ${formatCents(-cents, currency)}`, cls: 'text-orange-800 dark:text-orange-400' };
   return { text: 'not involved', cls: 'text-muted-foreground' };
@@ -52,7 +56,7 @@ export function SplitActivityFeed({
   return (
     <ul className="flex flex-col divide-y divide-border">
       {events.map((e) => {
-        const lbl = netLabel(e.viewerNetCents, e.currency);
+        const lbl = netLabel(e);
         const clickable = !!onEventClick && isEventClickable(e);
         return (
           <li key={`${e.groupId}-${e.id}`}>

@@ -65,6 +65,7 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
 
     const option = useMemo(() => {
         const months = data.map(m => formatYearMonth(m.yearMonth));
+        const slanted = data.length > 8;
 
         // For each month, build the candlestick data:
         // ECharts candlestick format: [open, close, low, high]
@@ -145,7 +146,8 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
                 left: 80,
                 right: 30,
                 top: 40,
-                bottom: hasZoom ? 80 : 50,
+                // Room for slanted month names above the zoom bar.
+                bottom: (slanted ? 72 : 50) + (hasZoom ? 40 : 0),
             },
             dataZoom: hasZoom ? [
                 {
@@ -166,7 +168,7 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
                 data: months,
                 axisLabel: {
                     color: textColor,
-                    rotate: data.length > 8 ? 45 : 0,
+                    rotate: slanted ? 45 : 0,
                     fontSize: 11,
                 },
                 axisLine: { lineStyle: { color: gridLineColor } },

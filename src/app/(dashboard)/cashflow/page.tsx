@@ -480,7 +480,7 @@ export default function CashflowPage() {
                 {/* Selected Month Banner */}
                 {selectedProjection && (
                     <Card className="bg-linear-to-r! from-accent-600/10 to-accent-400/10 border border-accent-500/20">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
                             <div>
                                 <p className="text-xs uppercase tracking-wider mb-1 text-muted-foreground">Selected Month</p>
                                 <div className="flex items-center gap-2 flex-wrap">
@@ -516,7 +516,7 @@ export default function CashflowPage() {
                                     </p>
                                 )}
                             </div>
-                            <div className="flex items-center gap-6 text-sm">
+                            <div className="flex items-center gap-x-5 whitespace-nowrap text-sm sm:gap-x-6">
                                 <div className="text-center">
                                     <div className="text-xs text-muted-foreground">
                                         {isSimple ? 'Money in' : selectedProjection.isActualized ? 'Income left' : 'Income'}

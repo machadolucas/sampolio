@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dropdown } from "@/components/ui/dropdown";
 import { useAppContext } from "@/components/layout/app-layout";
@@ -53,6 +53,8 @@ export function CashflowHeader({
 }: CashflowHeaderProps) {
   const [collapsed, setCollapsed] = useState(false);
   const collapsedRef = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const fullHeight = useRef(0);
 
   // Collapse after scrolling a bit; expand near the top. Hysteresis (140 down
   // / 24 up) prevents flapping around the threshold, and rAF-throttling keeps
@@ -68,6 +70,7 @@ export function CashflowHeader({
         const next = collapsedRef.current ? y > 24 : y > 140;
         if (next !== collapsedRef.current) {
           collapsedRef.current = next;
+          if (next) fullHeight.current = rootRef.current?.offsetHeight ?? 0;
           setCollapsed(next);
         }
       });
@@ -75,6 +78,14 @@ export function CashflowHeader({
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+
+  // Keep the space the full header took: a page that gets shorter while you
+  // scroll moves under your finger, and near the top it jumped back to 0.
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    el.style.marginBottom = collapsed ? `${Math.max(0, fullHeight.current - el.offsetHeight)}px` : "";
+  }, [collapsed]);
 
   const demoMasked = useAppContext()?.demoMasked ?? false;
   const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
@@ -101,9 +112,10 @@ export function CashflowHeader({
 
   return (
     <div
+      ref={rootRef}
       data-slot="cashflow-sticky"
       data-collapsed={collapsed}
-      className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] lg:top-[calc(0.5rem+env(safe-area-inset-top))] z-30 py-2"
+      className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] lg:top-[calc(0.5rem+env(safe-area-inset-top))] z-30 py-2 lg:mb-0!"
     >
       <div
         data-slot="cashflow-toolbar"

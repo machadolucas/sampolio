@@ -189,8 +189,19 @@ test.describe('with a live bank balance, in Simple mode', () => {
     await page.getByRole('button', { name: /Search/ }).filter({ visible: true }).first().click();
     await page.getByRole('combobox').fill('recap');
     await page.getByRole('option', { name: /Monthly recap/ }).click();
-    const recap = page.getByRole('dialog', { name: /recap/ });
+    const recap = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Next', exact: true }) });
     await expect(recap.getByRole('status')).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('recap.png') });
   });
+});
+
+test('a short scroll on Cashflow stays where it was left', async ({ page }) => {
+  await page.goto('/cashflow');
+  await expect(page.locator('[data-slot="cashflow-month-strip"]').filter({ visible: true }).first()).toBeVisible();
+  await expect(page.locator('main .animate-pulse')).toHaveCount(0);
+  for (const y of [150, 260]) {
+    await page.evaluate((top) => scrollTo({ top, behavior: 'instant' }), y);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => Math.round(scrollY))).toBe(y);
+  }
 });

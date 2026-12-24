@@ -1187,7 +1187,9 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
                               }
                             >
                               <div className="text-xs leading-snug">
-                                {viewerNet > 0 ? "you lent" : "you borrowed"}
+                                {isPayment
+                                  ? viewerNet > 0 ? "you paid" : "you got"
+                                  : viewerNet > 0 ? "you lent" : "you borrowed"}
                               </div>
                               <div className="text-sm font-medium leading-snug tabular-nums">
                                 {formatCents(
