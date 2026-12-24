@@ -81,6 +81,7 @@ export function CashflowHeader({
 
   // Keep the space the full header took: a page that gets shorter while you
   // scroll moves under your finger, and near the top it jumped back to 0.
+  // (`overflow-anchor: none` below: the browser must not hold on to the header.)
   useLayoutEffect(() => {
     const el = rootRef.current;
     if (!el || !collapsed) return;
@@ -126,7 +127,7 @@ export function CashflowHeader({
       ref={rootRef}
       data-slot="cashflow-sticky"
       data-collapsed={collapsed}
-      className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] lg:top-[calc(0.5rem+env(safe-area-inset-top))] z-30 py-2"
+      className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] lg:top-[calc(0.5rem+env(safe-area-inset-top))] z-30 py-2 [overflow-anchor:none]"
     >
       <div
         data-slot="cashflow-toolbar"
