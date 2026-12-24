@@ -22,6 +22,7 @@ import {
 } from "@/lib/db/budgets";
 import { createTrip } from "@/lib/db/trips";
 import { createGoal } from "@/lib/db/goals";
+import { createBalanceSnapshot } from "@/lib/db/reconciliation";
 import { createMortgage } from "@/lib/db/shared-mortgages";
 import { createSplitGroup, addExpense, bulkImportExpenses } from "@/lib/db/split-groups";
 import {
@@ -59,6 +60,36 @@ function assertThrowawayRoot() {
     throw new Error("Fixture root mismatch");
 }
 
+/** sam1: an account that follows a bank, for what only a live balance shows. */
+async function seedLiveBankUser(userId: string, now: Date) {
+  const month = format(now, "yyyy-MM");
+  const timestamp = now.toISOString();
+  const { id: accountId } = await createAccount(userId, {
+    name: "Synthetic daily", currency: "EUR", startingBalance: 900, startingDate: format(addMonths(now, -3), "yyyy-MM"), planningHorizonMonths: 24,
+  });
+  const upcoming = Math.min(28, now.getDate() + 3);
+  for (const [name, amount, dueDay] of [["Synthetic internet", 35, upcoming], ["Synthetic insurance", 48, undefined]] as const) {
+    await createRecurringItem(userId, { accountId, name, type: "expense", amount, frequency: "monthly", startDate: format(addMonths(now, -3), "yyyy-MM"), category: "Utilities", dueDay });
+  }
+  const connection = await createBankConnection(userId, { aspspName: "Synthetic Bank", aspspCountry: "FI", status: "active" });
+  const linkId = uuidv4();
+  await setConnectionLinkedAccounts(userId, connection.id, [{
+    id: linkId, connectionId: connection.id, accountUid: "synthetic-live", name: "Synthetic daily", currency: "EUR", accountRole: "cash",
+    linkedFinancialAccountId: accountId, lastBalance: 640, lastSyncedAt: timestamp, syncCursor: { lastBookingDate: format(now, "yyyy-MM-dd") },
+  }]);
+  const rows: BankTransaction[] = Array.from({ length: 40 }, (_, i) => ({
+    id: uuidv4(), linkedAccountId: linkId, dedupKey: `live-${i}`, bookingDate: format(addDays(now, -i * 3), "yyyy-MM-dd"),
+    amount: -(8 + (i % 5) * 6), currency: "EUR", status: "booked", counterpartyName: ["Prisma", "Alepa", "HSL", "Kahvila", "Apteekki"][i % 5],
+    firstSeenAt: timestamp, lastSeenAt: timestamp,
+  }));
+  await writeBankTransactions(userId, linkId, rows);
+  await createBalanceSnapshot(userId, "cash-account", accountId, month, 640, 640, "bank-sync", {
+    balanceType: "CLAV", balanceAsOf: format(now, "yyyy-MM-dd"),
+    monthStartBalance: 640 - rows.filter((r) => r.bookingDate.startsWith(month)).reduce((sum, r) => sum + r.amount, 0),
+  });
+  await updateUserPreferences(userId, { hasCompletedOnboarding: true, displayMode: "simple", checkInRemindersEnabled: false });
+}
+
 async function seed() {
   assertThrowawayRoot();
   const now = new Date();
@@ -80,12 +111,14 @@ async function seed() {
     "Sam",
   );
   // Additional synthetic accounts make all admin pagination sizes meaningful.
+  let bankUserId = "";
   for (let index = 1; index <= 10; index++) {
-    await createUser(
+    const extra = await createUser(
       `sam${index}@example.com`,
       "Synthetic-Only-2026!",
       `Sam ${String(index).padStart(2, "0")}`,
     );
+    if (index === 1) bankUserId = extra.id;
   }
   const account = await createAccount(alex.id, {
     name: "Everyday account",
@@ -424,6 +457,7 @@ async function seed() {
     checkInRemindersEnabled: false,
   });
   await updateUserPreferences(sam.id, { hasCompletedOnboarding: true });
+  await seedLiveBankUser(bankUserId, now);
   mkdirSync("test-results", { recursive: true });
   writeFileSync(
     "test-results/synthetic.json",

@@ -109,7 +109,7 @@ export function SubscriptionsView() {
               ) : (
                 <Button
                   label="Add to plan"
-                  aria-label={`Add ${s.merchant} to your plan`}
+                  aria-label={`Add to plan: ${s.merchant}`}
                   icon={<Plus size={16} />}
                   text
                   size="small"

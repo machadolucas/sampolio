@@ -168,3 +168,29 @@ test('Demo mode hides every amount in the new views', async ({ page }) => {
   }
   await page.evaluate(() => localStorage.removeItem('demo-mode'));
 });
+
+test.describe('with a live bank balance, in Simple mode', () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test('Home says what is safe to spend, explains it, and shows a recap', async ({ page }) => {
+    const signIn = await page.request.post('/api/auth/sign-in/email', {
+      headers: { Origin: 'http://localhost:4999' },
+      data: { email: 'sam1@example.com', password: 'Synthetic-Only-2026!' },
+    });
+    expect(signIn.ok()).toBe(true);
+    await page.goto('/');
+    await expect(page.getByText(/Safe to spend/i).first()).toBeVisible();
+    await expect(page.getByText('Synthetic internet')).toBeVisible();
+    await check(page, 'home-live');
+    await page.getByRole('button', { name: /Safe to spend/i }).click();
+    await expect(page.getByRole('dialog').first()).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('safe-to-spend.png') });
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: /Search/ }).filter({ visible: true }).first().click();
+    await page.getByRole('combobox').fill('recap');
+    await page.getByRole('option', { name: /Monthly recap/ }).click();
+    const recap = page.getByRole('dialog', { name: /recap/ });
+    await expect(recap.getByRole('status')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('recap.png') });
+  });
+});

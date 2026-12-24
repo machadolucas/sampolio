@@ -206,7 +206,7 @@ describe('subscriptions', () => {
     expect(screen.getByRole('heading', { name: 'Household bills' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Try cancelling Streamflix' }));
     expect(h.push).toHaveBeenCalledWith('/playground?account=acc&cancel=item');
-    await userEvent.click(screen.getByRole('button', { name: 'Add Newspaper to your plan' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add to plan: Newspaper' }));
     expect(h.openDrawer).toHaveBeenCalledWith(expect.objectContaining({
       entityType: 'expense', accountId: 'acc', prefill: expect.objectContaining({ name: 'Newspaper', amount: 12, frequency: 'monthly', dueDay: 15, paidByCardLinkId: 'visa' }),
     }));

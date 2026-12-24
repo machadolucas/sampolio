@@ -8,6 +8,7 @@ import {
   type Ref,
 } from "react";
 import { useTheme } from "@/components/providers/theme-provider";
+import { useReducedMotion } from "@/lib/hooks/use-reduced-motion";
 import {
   CHART_PALETTES,
   resolveChartPalette,
@@ -103,10 +104,12 @@ export function Chart({
   }, [theme]);
   const palette =
     resolved?.theme === theme ? resolved.palette : CHART_PALETTES[theme];
-  const chartOptions = useMemo(
-    () => themedChartOptions(type, options, palette),
-    [type, options, palette],
-  );
+  // Canvas animation is out of reach of the CSS reduced-motion switch.
+  const reducedMotion = useReducedMotion();
+  const chartOptions = useMemo(() => {
+    const themed = themedChartOptions(type, options, palette);
+    return reducedMotion ? { ...themed, animation: false as const } : themed;
+  }, [type, options, palette, reducedMotion]);
   return (
     <div className={`relative h-full min-w-0 ${className ?? ""}`} style={style}>
       <ReactChart

@@ -30,7 +30,7 @@ export function RecapOffer() {
   if (!request || seen) return null;
   return (
     <section aria-label={recapTitle(request)} className="mb-5 flex items-center gap-3 rounded-xl border border-primary/25 bg-accent p-4">
-      <span className="text-3xl leading-none" aria-hidden>{request.kind === 'year' ? '🎆' : '✨'}</span>
+      <span className="text-3xl leading-none" aria-hidden>{request.kind === 'year' ? '🎉' : '✨'}</span>
       <div className="min-w-0 flex-1">
         <p className="font-semibold text-foreground">Your {recapTitle(request)}</p>
         <p className="text-sm text-muted-foreground">Five quick cards about your money.</p>
