@@ -73,7 +73,7 @@ test('cashflow saves typed money on Enter, then preserves nested selector and ca
   await expectAccessibleModal(page);
   await page.keyboard.press('Enter');
   await expect(create).toBeHidden();
-  await expect(page.getByText('Item created', { exact: true })).toBeVisible();
+  await expect(page.getByText(`${title} is in your plan`, { exact: true })).toBeVisible();
   await page
     .getByRole('button', { name: 'View all items', exact: true })
     .click();

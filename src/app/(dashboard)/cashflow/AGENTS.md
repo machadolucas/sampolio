@@ -5,7 +5,7 @@ Monthly cash flow management page — the core feature for tracking income and e
 ## Key Files
 
 - `page.tsx` — orchestration: data fetching, `flowData` assembly, edit routing, dialogs, layout.
-- `src/components/cashflow/cashflow-header.tsx` — the floating glass toolbar (title, account selector, action buttons, month strip), sticky below mobile chrome (`4.5rem` plus safe area) or inset on desktop (`0.5rem` plus safe area). **On mobile it collapses on scroll** (hysteresis: collapse past ~140px, expand under ~24px) to a slim bar with a compact month strip + an account chip; desktop (`lg+`) never collapses.
+- `src/components/cashflow/cashflow-header.tsx` — the floating glass toolbar (title, account selector, action buttons, month strip), sticky below mobile chrome (`4.5rem` plus safe area) or inset on desktop (`0.5rem` plus safe area). **On mobile it collapses on scroll** (hysteresis: collapse past ~140px, expand under ~24px) to a slim bar with a compact month strip + an account chip, keeping the space it took as bottom margin so the page does not move; desktop (`lg+`) never collapses.
 - `src/components/cashflow/month-strip.tsx` — the month strip (`compact` prop = collapsed variant without the year row).
 - `src/components/cashflow/month-details-panel.tsx` — selected-month breakdown + `SortToggle`.
 - `src/components/cashflow/projection-table.tsx` — desktop TanStack-backed DataTable + labeled mobile card list (in/out/net captions); in Simple mode trims the forecast tail to ~12 months behind a "Show all months" toggle. The DataTable remounts on `key={demoMasked ? 'masked' : 'plain'}` so demo-mode money masking re-runs its cell formatters (see `docs/features.md` §10).
