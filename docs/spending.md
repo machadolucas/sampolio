@@ -1,0 +1,89 @@
+# Spending, subscriptions, search and money alerts
+
+What happens with bank transactions besides anchoring forecasts. The sync itself is
+documented in [bank-sync.md](bank-sync.md), Split links in [features.md](features.md) §1.
+
+## 1. Categories
+
+One place decides a transaction's category: `createCategorizer` (`src/lib/spending.ts`,
+pure). First match wins:
+
+1. the user's choice for that transaction (`transaction_category`);
+2. the user's rule for the shop (`merchant_rule`), keyed by `merchantKey(name)`: lower-case
+   words without numbers and company forms, so receipt numbers don't make new shops;
+3. the card network's merchant category code (`categoryForMerchantCode`, ISO 18245);
+4. `guessItemCategory` from the name; otherwise it stays `Uncategorized`.
+
+`BankDataLoader.categorizer()` (`src/lib/projection-inputs.ts`) hands the same decision to
+current-month actuals, the retrospective and the Plan check. It never rejects: a failed
+read falls back to guessing, because losing a category must not lose the bank rows behind
+a forecast.
+
+`buildSpendingEntries` turns every non-excluded ledger into purchases and refunds. Left out:
+transfers between the user's own accounts (`findOwnTransfers`: own IBANs, card-bill payments
+through `card-payment-match.ts`, and equal amounts within three days), and money coming in
+from anyone the user never paid. A refund lowers its category. `myShare` holds the viewer's
+own part of a purchase shared in Split; `onlyMyShare` applies it.
+
+Reads and writes: `src/lib/actions/spending.ts` (`getSpendingData`, `getSubscriptions`,
+`categorizeTransaction`, `removeMerchantRule`), tag `user:{userId}:spending`. The shop name of
+a rule always comes from the user's own ledger, never from the caller. Rules travel in the
+JSON backup; single choices don't, since they belong to one bank connection.
+
+## 2. The Bank page (`/bank`)
+
+Three tabs, kept in the address as `?view=spending|subscriptions`; `?account=` (a linked
+account id or `all`), `?tx=` and `?month=` complete it. `?tx=` opens and flashes one row,
+then leaves the address. Never an amount or a search text.
+
+- **Transactions**: `getBankPageData` returns connections, order, suggestions, budgets and the
+  first ledger in one request; `getBankLedger` serves the others when chosen. **All accounts**
+  (`ALL_ACCOUNTS_ID`) searches every ledger at once. Its rows name their account and lead
+  there, because Split and budget actions need one account's context. Search and filters are
+  the pure `matchesTransaction` (`src/lib/transaction-search.ts`): words in any order, an
+  amount by its first digits, dates by purchase date.
+- **Spending** (`spending-view.tsx`): month total against a usual month (median of up to six
+  finished months, `typicalByCategory`), a 13-month chart, then category → shop → purchase.
+  Months before the first synced purchase are unknown, not zero. Only the most used currency
+  is counted; the page says how many purchases that leaves out.
+- **Subscriptions** (`subscriptions-view.tsx`): `detectSubscriptions` (`src/lib/subscriptions.ts`)
+  finds charges that keep a monthly, quarterly or yearly rhythm on any account or card, needs
+  three of them (two for yearly), and drops shops also visited in between and anything that
+  stopped. `priceChange` is set only for a price that was stable before. A charge already in
+  the plan opens What If with that item left out; any other opens the item form prefilled.
+
+**Add to a budget** (`addTransactionToBudget`): a settled payment becomes one entry in one
+budget, with `bankLink` back to the row. Date, amount and shop are read from the ledger; the
+duplicate check covers all of the user's budgets in the same database transaction.
+
+## 3. Search box
+
+`searchEverything` (`src/lib/actions/search.ts`) looks through items, accounts, investments,
+debts, receivables, goals, budgets, trips, Split groups and expenses, and bank transactions:
+five per kind, twenty in all, newest first. A part that fails is left out. The text is only
+compared: never stored, logged or put in an address (`next.config.ts` also turns off
+`next dev`'s logging of server-action arguments).
+
+## 4. Money alerts
+
+`src/lib/money-alerts.ts`, opt-in per kind (`UserPreferences.moneyAlertPrefs`, Settings →
+General → Push notifications):
+
+| Kind | When |
+|---|---|
+| `below-zero` | an account in the black is forecast to end this month or the next two below zero |
+| `connection` | a consent ends soon or has ended, or updates keep failing (`isSyncFailing`) |
+| `unusual-charge` | three times the usual at a known shop and at least 50 more, or a first purchase of 200 or more that beats everything in a year of at least 30 purchases |
+
+The bank scheduler runs them for each user whose connection just synced, and once a day for
+everyone else, so a dead connection still speaks up. A server without bank sync sends none.
+
+- **Background reads**: `'use cache'` functions only work inside a request. `withoutCache()`
+  (`src/lib/db/read-mode.ts`) makes the readers wrapped in `backgroundSafe()` go straight to the
+  database. A new reader used by projections or spending needs that wrapper, or its alert
+  check fails (logged); `money-alerts.test.ts` runs with a cache that throws.
+- **Once each**: `claimAlert` records the key before sending. A refused delivery releases it for
+  the next run; a timeout counts as delivered. `sync-failing` is released on recovery.
+- **No amounts**: alerts appear on lock screens. They do name the account, bank or shop.
+- **Delivery**: `postWebhook` (`src/lib/split-notify.ts`), the same Home Assistant webhook and
+  payload shape as Split, with `event: 'alert.<kind>'` and a fixed `group` of id `alerts`.

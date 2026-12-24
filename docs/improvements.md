@@ -30,7 +30,7 @@ Coverage details and the isolated harness are in [architecture.md](architecture.
 
 ### 13.3 Form and mobile polish follow-ups
 - **Enter-to-submit** (`useFormSubmit`, [architecture.md](architecture.md) §17 Forms) is
-  not wired into `trip-dialog.tsx` or `settle-up-dialog.tsx`
+  not wired into `trip-dialog.tsx`, `settle-up-dialog.tsx` or `split-expense-dialog.tsx`
   (no `<form>` there), so Enter does not save in those dialogs.
 - **Admin users modal** (`src/components/modals/users-modal.tsx`) has no `lg:hidden`
   stacked list; its table is the only layout on a phone.
@@ -47,8 +47,9 @@ Coverage details and the isolated harness are in [architecture.md](architecture.
   the fingerprint manually and light up the backlog.
 - **Cross-currency conversion** for aggregate displays (app-wide limitation, see
   AGENTS.md §Known Limitations).
-- **Recurring-suggestion tuning**: the detector is conservative (3 consecutive
-  months, one charge/month); quarterly/yearly pattern detection is unexplored.
+- **Undo for entries inside a budget** and for shared mortgages: neither goes through the
+  undo storage.
+- **Spending budgets**: a monthly limit per category, on top of the usual-month comparison.
 
 ---
 
@@ -68,4 +69,7 @@ category auto-suggest + CATEGORY_COLORS + labeled drawer actions + Simple-mode
 phase 2 (§10), recurring-transaction detection, "Split this", plan-vs-reality,
 Euribor prefill, local check-in notification, budget↔split link (§11), and the
 §12 performance items — are all shipped. The shared-expense-ratio idea was
-superseded by Split groups.*
+superseded by Split groups. The December 2026 review (safe to spend, Coming up, recorded net
+worth, recaps, goal milestones, Spending and Subscriptions tabs, all-accounts search, money
+alerts, Undo, one item editor, bank-first onboarding, data search, archivable groups and
+single-request pages) is shipped as well.*

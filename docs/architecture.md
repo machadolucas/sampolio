@@ -98,25 +98,37 @@ Every action returns `ApiResponse<T> = { success: boolean; data?: T; error?: str
 (`src/types/index.ts`). There are **no REST endpoints** besides the Better Auth handler and the
 bank consent callback — all reads and mutations are server actions invoked from client
 components. Next runs client-invoked server actions one at a time, so the heaviest pages
-(Overview, Home, Goals) load through one page-level aggregate read each
-(`src/lib/actions/dashboard-data.ts`) that fans out in parallel on the server.
+load through one page-level aggregate read each that fans out in parallel on the server:
+Overview, Home and Goals (`dashboard-data.ts`), Bank (`bank-page.ts`), Cashflow and its item form
+(`cashflow-page.ts`), Split (`split-page.ts`), Mortgage (`getMortgagePage`) and the check-in
+(`check-in.ts`). The dashboard layout reads accounts and preferences on the server and passes
+them to `AppLayout`, which fetches them itself only when that failed.
 
 ## 5. Server-action inventory (`src/lib/actions/`)
 
 | Module | Exported actions |
 |---|---|
 | `account.ts` | `changeMyPassword` (Better Auth `changePassword`, revokes other sessions), `listMyPasskeys`, `getAccountDeletionPreflight`, `deleteMyAccount`, `resetMyData`, `updateMyAvatar` (self-service; Settings → Account) |
+| `bank-page.ts` | `getBankPageData`, `getBankLedger` (one account, or `all`) |
+| `cashflow-page.ts` | `getCashflowPage`, `getCashflowItems` |
+| `check-in.ts` | `getCheckInEntities`, `getCheckInExpected` |
+| `onboarding.ts` | `getOnboardingBank` |
+| `recap.ts` | `getRecapData` |
+| `search.ts` | `searchEverything` ([spending.md](spending.md) §3) |
+| `spending.ts` | `getSpendingData`, `getSubscriptions`, `categorizeTransaction`, `removeMerchantRule` ([spending.md](spending.md)) |
+| `split-page.ts` | `getSplitListData`, `getSplitGroupPage` |
+| `undo.ts` | `undoDelete`, `getRecentlyDeleted` (§6, Undo) |
 | `accounts.ts` | `getAccounts`, `getAccountById`, `createAccount`, `updateAccount`, `deleteAccount` |
 | `admin.ts` | `getUsers` (rows carry `passkeyCount`), `getUserById`, `createUser`, `updateUser` (incl. optional `avatarDataUri`; deactivation and password reset revoke sessions, keep passkeys), `deleteUser` (soft delete), `listUserPasskeys`, `removeUserPasskeys`, `getSettings`, `updateSettings`, `revalidateAllCaches` |
 | `app-info.ts` | `getAppVersion` |
 | `auth.ts` | `signUp` (`auth.api.signUpEmail`; signs the user in), `checkSignupEnabled` |
-| `bank.ts` | `getBankFeatureStatus`, `getBankConnections`, `listBankAspsps`, `startBankConnection`, `reconnectBankConnection`, `refreshBankConnection`, `disconnectBankConnection`, `updateBankAccountLink`, `getBankConnectionsNeedingAttention`, `getCardLiabilities`, `getHomeBankGlance`, `getCreditCardOptions`, `getCardStatementBreakdownForAccount`, `getBankSyncRuns`, `getBankTransactionsForLink`, `getBankConnection` |
+| `bank.ts` | `getBankFeatureStatus`, `getBankConnections`, `listBankAspsps`, `startBankConnection`, `reconnectBankConnection`, `refreshBankConnection`, `disconnectBankConnection`, `updateBankAccountLink`, `getBankConnectionsNeedingAttention`, `getCardLiabilities`, `getHomeBankGlance`, `getCreditCardOptions`, `getCardStatementBreakdownForAccount`, `getBankSyncRuns`, `getBankConnection` |
 | `dashboard-data.ts` | `getOverviewData`, `getHomeData`, `getGoalsPageData` — page-level aggregate **reads** (auth once, Zod-validated empty args, parallel server-side fan-out over cached readers, one `ApiResponse`; no cache tags of their own) — see [`src/lib/actions/AGENTS.md`](../src/lib/actions/AGENTS.md) |
-| `budgets.ts` | `getBudgets`, `getBudgetById`, `createBudget`, `updateBudget`, `deleteBudget`, `confirmBudget`, `unconfirmBudget`, `addBudgetLine`, `updateBudgetLine`, `deleteBudgetLine`, `addBudgetFundingSource`, `updateBudgetFundingSource`, `deleteBudgetFundingSource`, `addBudgetExpenseEntry`, `updateBudgetExpenseEntry`, `deleteBudgetExpenseEntry` |
+| `budgets.ts` | `getBudgets`, `getBudgetById`, `createBudget`, `updateBudget`, `deleteBudget`, `confirmBudget`, `unconfirmBudget`, `addBudgetLine`, `updateBudgetLine`, `deleteBudgetLine`, `addBudgetFundingSource`, `updateBudgetFundingSource`, `deleteBudgetFundingSource`, `addBudgetExpenseEntry`, `addTransactionToBudget`, `updateBudgetExpenseEntry`, `deleteBudgetExpenseEntry` |
 | `debts.ts` | `getDebts`, `getDebtById`, `createDebt`, `updateDebt`, `deleteDebt`, `getReferenceRates`, `setReferenceRate`, `deleteReferenceRate`, `getExtraPayments`, `createExtraPayment`, `deleteExtraPayment` |
-| `data-transfer.ts` | `exportUserData`, `importUserData` (Settings JSON backup, `EXPORT_VERSION` 2 incl. trips; merge/replace — details in the settings `AGENTS.md`) |
+| `data-transfer.ts` | `exportUserData`, `importUserData` (Settings JSON backup, `EXPORT_VERSION` 3 incl. trips and shop category rules; merge/replace — details in the settings `AGENTS.md`) |
 | `euribor.ts` | `fetchCurrentEuribor12m` (ECB Data Portal fetch, in-memory TTL cache, graceful failure; prefills the mortgage rate-update dialog) |
-| `goals.ts` | `getGoals`, `getGoalById`, `createGoal`, `updateGoal`, `deleteGoal` |
+| `goals.ts` | `getGoals`, `getGoalById`, `createGoal`, `updateGoal`, `deleteGoal`, `addToGoal`, `recordGoalMilestone` |
 | `investments.ts` | `getInvestmentAccounts`, `getInvestmentAccountById`, `createInvestmentAccount`, `updateInvestmentAccount`, `deleteInvestmentAccount`, `getContributions`, `createContribution`, `updateContribution`, `deleteContribution` |
 | `maintenance.ts` | `previewHistoryCompaction`, `compactHistory` |
 | `planned.ts` | `getPlannedItems`, `getPlannedItemById`, `createPlannedItem`, `updatePlannedItem`, `deletePlannedItem`, `upsertRecurringItemOccurrenceOverride`, `deleteRecurringItemOccurrenceOverride`, `cleanupExpiredOverrides` |
@@ -125,8 +137,8 @@ components. Next runs client-invoked server actions one at a time, so the heavie
 | `reconciliation.ts` | `getBalanceSnapshots`, `getSnapshotsForEntity`, `getSnapshotsForMonth`, `getLatestSnapshot`, `createBalanceSnapshot`, `deleteBalanceSnapshot`, `getAdjustmentsForSnapshot`, `createAdjustment`, `deleteAdjustment`, `getReconciliationSessions`, `getSessionForMonth`, `getLatestCompletedSession`, `startReconciliationSession`, `completeReconciliationSession`, `updateSessionSnapshots`, `getReconciliationSummary`, `applyReconciliationBalances` |
 | `recurring.ts` | `getRecurringItems`, `getRecurringItemById`, `createRecurringItem`, `updateRecurringItem`, `deleteRecurringItem` |
 | `salary.ts` | `getSalaryConfigs`, `getSalaryConfigById`, `createSalaryConfig`, `updateSalaryConfig`, `deleteSalaryConfig` |
-| `scenario.ts` | `runScenarioProjection` |
-| `shared-mortgages.ts` | `getMyMortgages`, `getMortgage`, `getMortgageProjectionInputs`, `getMyMortgageEquity`, `createMortgage`, `updateMortgage`, `updateMortgageLoan`, `deleteMortgage`, `addMortgageMemberByEmail`, `removeMortgageMember`, `updateMortgageMember`, `setMyMortgageLinkedAccount`, `setMortgageRate`, `deleteMortgageRate`, `setMortgageCost`, `deleteMortgageCost`, `addMortgageExtraPayment`, `deleteMortgageExtraPayment`, `recordMortgageBalanceSnapshot`, `deleteMortgageBalanceSnapshot`, `getMortgageActuals`, `importMortgageActuals`, `clearMortgageActuals`, `reconcileMortgageMonth`, `revertMortgageMonth` |
+| `scenario.ts` | `runScenarioProjection`, `getScenarioItems` |
+| `shared-mortgages.ts` | `getMortgagePage`, `getMortgage`, `getMyMortgageEquity`, `createMortgage`, `updateMortgage`, `updateMortgageLoan`, `deleteMortgage`, `addMortgageMemberByEmail`, `removeMortgageMember`, `updateMortgageMember`, `setMyMortgageLinkedAccount`, `setMortgageRate`, `deleteMortgageRate`, `setMortgageCost`, `deleteMortgageCost`, `addMortgageExtraPayment`, `deleteMortgageExtraPayment`, `recordMortgageBalanceSnapshot`, `deleteMortgageBalanceSnapshot`, `getMortgageActuals`, `importMortgageActuals`, `clearMortgageActuals`, `reconcileMortgageMonth`, `revertMortgageMonth` |
 | `split-groups.ts` | `getMySplitGroups`, `getSplitGroupView`, `getSplitExpenses`, `getSplitExpenseExists`, `getSplitActivity`, `getSplitInsights`, `getMySplitNetBalance`, `getMySplitLinkCandidates`, `getSettleUpSuggestions`, `createSplitGroup`, `updateSplitGroup`, `deleteSplitGroup`, `addSplitGroupMember`, `removeSplitGroupMember`, `leaveSplitGroup`, `updateSplitGroupMemberRole`, `setDefaultSplitGroup`, `createSplitExpense`, `quickAddSplitExpense`, `confirmSplitBankLink`, `updateSplitExpense`, `deleteSplitExpense`, `recordSettleUp`, `createSplitRecurrenceRule`, `updateSplitRecurrenceRule`, `deleteSplitRecurrenceRule`, `catchUpGroupRecurrences`, `importSplitwiseCsv`, `markSplitGroupSeen` — every mutating action additionally calls `notifySplitActivity` (`src/lib/split-notify.ts`) after its write + cache invalidation, which schedules a Home Assistant webhook POST for after the response (§11) |
 | `taxed-income.ts` | `getTaxedIncomes`, `getTaxedIncomeById`, `createTaxedIncome`, `updateTaxedIncome`, `deleteTaxedIncome` |
 | `trips.ts` | `getTrips`, `getTripById`, `createTrip`, `updateTrip`, `deleteTrip` |
@@ -177,6 +189,16 @@ with `idSchema` / `yearMonthSchema` / `chunkMonthSchema` (`src/lib/schemas/id.sc
 the shared-entity loaders (`loadGroupForMember`, `loadMortgageForMember`, `loadOwnBudget`) reject
 an unsafe id up front (`isSafeId`).
 
+### Undo
+
+Deleting a personal entity moves its rows, with everything that goes with them, to the
+`trash` table in the same transaction (`moveToTrash`, `src/lib/db/trash.ts`). The delete action
+returns `{ undoId }`; `useUndoToast` offers **Undo** and Settings → Finance → *Recently deleted*
+lists the rest. `undoDelete` puts the rows back with their ids and expires the tags derived
+from them (`src/lib/trash-tags.ts`). Entries last 24 hours, belong to whoever deleted, and are
+pruned hourly. Without Undo: Split groups, mortgages, entries inside a budget, bank
+connections, history cleanup and account deletion.
+
 ## 7. Encryption
 
 All data is encrypted at rest by SQLCipher (below); `ENCRYPTION_KEY` is the one secret.
@@ -223,7 +245,7 @@ Every wrapper tags `all-data` plus a specific tag; mutations import `updateTag` 
 
 - `user:{userId}` (umbrella), `user:{userId}:accounts`, `user:{userId}:account:{accountId}:recurring|planned|salary|taxed-income`
 - `user:{userId}:investments`, `:investment:{id}:contributions`, `:debts`, `:debt:{id}:rates|payments`, `:receivables`, `:receivable:{id}:repayments`
-- `user:{userId}:goals`, `:trips`, `:budgets`, `:preferences`, `:reconciliation`
+- `user:{userId}:goals`, `:trips`, `:budgets`, `:preferences`, `:reconciliation`, `:spending`
 - `user:{userId}:bank-connections`, `:bank-connection:{connectionId}`, `:bank-connection:{connectionId}:runs`, `:bank-account:{linkedAccountId}:transactions`
 - `user:{userId}:mortgages` (membership), `mortgage:{id}` + `:rates|costs|payments|snapshots|actuals` (member-agnostic)
 - `user:{userId}:split-groups` (membership), `split-group:{id}` + `:summary`, `:expenses` (whole-history readers), `:expenses:{YYYY-MM}` (one month chunk), `:expense-chunks` (every per-month entry — bulk import/prune/delete)
@@ -789,6 +811,15 @@ motion library), and it must never gate input. The primitives:
 PWA manifest, service-worker caching, and registration details live in §12.
 
 ### Forms
+
+- **Unsaved changes**: give a form's `Dialog` its values as `draft` (or RHF's `isDirty`); a form
+  component inside one calls `useDialogDraft`. Closing with X, Escape or a tap outside then asks
+  first, but only when the values differ from those at the first tap or key press. Cancel
+  buttons call `onHide` directly and never ask.
+- **View state in the address**: `useUrlParam` (`src/lib/hooks/use-url-param.ts`) for a tab, a month
+  or a time range. Never amounts, names or search text.
+- **Long tables** that appear after their data loads render one layout (`useIsMobile`), not two
+  with one hidden.
 
 New and migrated forms use **React Hook Form + Zod** (`@hookform/resolvers/zod`):
 ```typescript

@@ -203,15 +203,15 @@ month) and optional `skipOccurrence`. Written by
 `upsertRecurringItemOccurrenceOverride` (`src/lib/actions/planned.ts`), which updates
 the existing override for that item+month or creates a new one seeded from the recurring
 item's values. The DB layer (`src/lib/db/planned-items.ts`) persists all three flags —
-dropping them on a write path re-introduces double counting. The override dialog
-(`src/components/modals/occurrence-override-dialog.tsx`) accepts an amount of 0 and
+dropping them on a write path re-introduces double counting. The month form
+(`src/components/modals/occurrence-form.tsx`, the "Only {month}" side of the item form) accepts an amount of 0 and
 `toOccurrenceOverridePayload` (`src/lib/schemas/occurrence-override.schema.ts`) saves it
 as `skipOccurrence: true`, since the server schema only accepts positive override
 amounts. Overrides belong to their series: the "View all items" list
 (`cashflow-item-modal.tsx`) hides them, and deleting the recurring item
 (`deleteRecurringItem`) or a salary with a linked recurring item (`deleteSalaryConfig`)
-deletes its overrides too (`deletePlannedOverridesForRecurringItem` in
-`src/lib/db/planned-items.ts`).
+deletes its overrides too (`overrideSelections` in
+`src/lib/db/planned-items.ts`), and Undo brings them back with it.
 
 In `calculateProjection`, override items are **removed from regular planned-item
 processing** and indexed as `recurringItemId → month → PlannedItem`. When the recurring

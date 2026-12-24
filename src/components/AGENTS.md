@@ -44,7 +44,7 @@ Charts mix ECharts (`echarts-for-react`, preferred for Sankey/waterfall/treemap)
 ### `modals/`
 Entity create/edit forms:
 - `cashflow-item-modal.tsx` — Unified modal for income/expense items (RHF + `zodResolver(cashflowItemSchema)`, `src/lib/schemas/cashflow-item.schema.ts`). Handles recurring, one-off (incl. reimbursement tracking: expect-reimbursement checkbox + expected month + pending/received status on edit), salary, and Gross income (taxed income: salary-tax-settings toggle or custom rates, live net preview, skip-occurrence chips) types; its list view is two sections — Regular items (monthly-equivalent summary cards + "≈ / month" column) and One-time items (upcoming strip + month-sorted table). Largest and most complex modal.
-- `occurrence-override-dialog.tsx` — Edit/skip a single occurrence of a recurring item.
+- `occurrence-form.tsx` — One month of a repeating item (another amount, or skipped), shown inside `cashflow-item-modal.tsx` when it is opened from a month: "Every time / Only March 2027".
 - `users-modal.tsx` — Admin user management (incl. a Passkeys count column and a per-user **Remove passkeys** action in the edit dialog)
 - `index.ts` — Barrel exports for all modals
 
@@ -77,6 +77,11 @@ Enable Banking (PSD2 AIS, **read-only** sync) UI:
 - `account-picker.tsx` — Sticky bank-tab row (connection/consent status dots, hidden for a single connection) + account-chip row (name + balance/owed); drives the `/bank` page's selected account.
 - `bank-ledger-table.tsx` — Imported transaction ledger for one linked account: search box, infinite-scroll desktop DataTable (rows revealed as the inner scroll area nears its end) with a "Split" flag-pill column, and compact month-grouped mobile rows — each row has a named native details button and a pointer-row shortcut that toggle expansion; the "already split" pill and Split-this button sit between the title and the amount (inner buttons `stopPropagation`), so the amount + chevron form a constant-width right rail and amounts right-align across rows. Exact links, recovered pending→booked suggestions, and heuristic matches carry existing split details for duplicate warnings; the split flow can confirm a suggestion or explicitly acknowledge listed expense ids before creating another row. Incoming booked and pending credits open `BankRepaymentDialog` to record or link a payment. Rendered on the `/bank` page, whose `useBankSplitCandidates` hook preserves confirmed saves during candidate refreshes (see `docs/features.md` §1 "Bank-transaction linking").
 - `account-picker.tsx` — sticky bank/account chip switcher with **jiggle-mode reorder** (`docs/architecture.md` §17 Motion guidance): a long-press enters the mode, and **one shared jiggle state drives two `useJiggleReorder` instances** — the bank-tabs row reorders connections, the account-chips row reorders accounts within the active connection. Every move persists the flat id order to `UserPreferences.bankAccountOrder` (`updateBankAccountOrder`) immediately, and the page applies it via the pure `sortConnectionsByAccountOrder` (`src/lib/bank-utils.ts`) to the picker, the link list, and the default selection. (The old ⇅-button + ◀/▶ nudge-arrow reorder was removed in favor of jiggle mode.)
+
+- `spending-view.tsx`, `subscriptions-view.tsx`, `categorize-dialog.tsx`, `add-to-budget-dialog.tsx`, `transaction-toolbar.tsx`, `account-summary.tsx` — the Bank tabs and their parts (`docs/spending.md` §2). `connect-bank-form.tsx` is shared by Settings and onboarding.
+
+### `home/`, `recap/`, `playground/`
+Home's outlook, Coming up and recap-offer cards; the recap dialog; What If's `apply-changes.tsx`. Behavior in `docs/features.md` §5 and §8.
 
 ### `onboarding/`
 - `onboarding-wizard.tsx` — 5-step guided setup: Welcome → Cash Account → Income (salary rates prefill from the user's `taxDefaults`) → Expenses → Done (asks the detail level and persists it as the display mode; lands on Home). Shown to new users who haven't completed onboarding.
@@ -126,8 +131,6 @@ Shared UI components:
 
 Motion conventions (tokens, `animate-fade-in`/`rise-in`/`scale-in`, `.pressable`, `.collapse-grid`, the global reduced-motion kill-switch) live in `docs/architecture.md` §17 Motion guidance — clickable cards get `pressable` (which now includes a guarded hover shadow; extra `hover:shadow-md` is optional), tappable text rows get `transition-colors` + `active:bg-*`, and entrance classes go on once-mounted wrappers only.
 - `index.ts` — Barrel exports
-
-The occurrence-override dialog lives in `modals/occurrence-override-dialog.tsx`.
 
 ## Patterns
 

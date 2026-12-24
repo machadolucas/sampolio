@@ -51,6 +51,9 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 | `bank_connection` / `bank_session_secret` | `userId, id` / `userId, connectionId` | `BankConnection` (links embedded) / `BankSessionSecret` (never cached) | `bank-connections.ts` |
 | `bank_transaction` | `userId, linkedAccountId, seq` (no unique `dedupKey`: identical `#occN` rows are legitimate) | one linked account's ordered ledger | `bank-transactions.ts` |
 | `bank_sync_run` | `userId, connectionId, seq` (0 = newest, capped at 50) | `BankSyncRun` | `bank-sync-runs.ts` |
+| `merchant_rule` / `transaction_category` | `userId, id` / `userId, linkedAccountId, id` | `MerchantRule` / `TransactionCategory` (id = transaction id) | `spending.ts` |
+| `trash` | `userId, id` | deleted rows for Undo, 24 h (`TrashEntry`; never cached, not exported) | `trash.ts` |
+| `alert_log` | `userId, id` | money alerts already sent, 400 days (never cached, not exported) | `alert-log.ts` |
 | `app_settings` | `id = 'app'` | `AppSettings` | `app-settings.ts` |
 | `mortgage` + `mortgage_{rate,cost,extra_payment,balance_snapshot,actual}` | `id` / `mortgageId, id` | `SharedMortgage` (loans + members embedded) / its schedules | `shared-mortgages.ts` |
 | `mortgage_member_index` / `split_group_member_index` | `userId, mortgageId` / `userId, groupId` + `seq` (key-only rows) | reverse indexes userId → ids | `shared-mortgages.ts` / `split-groups.ts` |
@@ -117,8 +120,11 @@ export async function updateItem(userId: string, itemId: string, updates: Partia
   });
 }
 
-export async function deleteItem(userId: string, itemId: string): Promise<void> {
-  deleteRows(itemTable, key(userId, itemId));
+// Personal entities go through the undo storage: list the row that names the entry
+// first, then its children. Returns the undo id. Add the table to RESTORABLE
+// (trash.ts) and its tags to src/lib/trash-tags.ts.
+export async function deleteItem(userId: string, itemId: string): Promise<string | null> {
+  return moveToTrash(userId, null, [{ table: itemTable, where: key(userId, itemId) }]);
 }
 ```
 
@@ -134,6 +140,10 @@ export async function cachedGetAccounts(userId: string) {
   return getAccounts(userId);
 }
 ```
+
+A reader that background work reaches (projections, spending) is exported through
+`backgroundSafe(cachedFn, directFn)` (`read-mode.ts`): `'use cache'` throws outside a request, so
+inside `withoutCache()` it reads the database directly.
 
 After mutations, server actions call `updateTag(tagName)` from `@/lib/cache-tags`
 to invalidate and publish scoped notifications. `data-changes.ts` reads active-user

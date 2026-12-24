@@ -82,9 +82,9 @@ Full monthly data table with columns: Month, Income, Expenses, Net Change, Balan
 
 Every `openDrawer` from this page passes `accountId` (the page's own account picker), which `EntityModalRouter` prefers over AppLayout's `selectedAccountId`. If an edit target isn't found once the modal's list has loaded, the modal toasts "Item not found" and closes rather than staying invisibly open.
 
-**Occurrence Override Dialog** (`src/components/modals/occurrence-override-dialog.tsx`):
-- Allows changing the amount for a single month
-- Option to skip the occurrence entirely (`skipOccurrence: true`); an amount of 0 is saved as a skip too (`toOccurrenceOverridePayload`, `src/lib/schemas/occurrence-override.schema.ts` — the server accepts only positive override amounts)
+**One month of a repeating item** (`src/components/modals/occurrence-form.tsx`, inside the item form):
+- Clicking a repeating line opens the item's own form with **Every time / Only {month}** on top. It starts on the month when that month already differs. A salary's linked item opens as the salary (`resolveSeriesEditTarget`), and its month can still be changed. Past months aren't offered.
+- The month can have another amount, or be skipped (`skipOccurrence: true`); an amount of 0 is saved as a skip too (`toOccurrenceOverridePayload`, `src/lib/schemas/occurrence-override.schema.ts` — the server accepts only positive override amounts). **Back to usual** removes the change.
 
 **CashflowItemModal** (`src/components/modals/cashflow-item-modal.tsx`):
 - Unified modal for creating/editing income and expenses — **React Hook Form + `zodResolver(cashflowItemSchema)`** (`src/lib/schemas/cashflow-item.schema.ts`: one flat superset schema with a `recurrence` discriminator; `superRefine` enforces the per-variant required fields so RHF keeps a single object across recurrence switches)

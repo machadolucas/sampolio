@@ -240,7 +240,9 @@ the shared material header, tabs use raised capsule selection, and horizon/sched
 controls use solid inset groups. Charts, ledger data and forms stay filled; shared
 material contracts are in [architecture.md](architecture.md) §17.
 
-The **Schedule** pane uses `MortgageLedgerTable` (`mortgage-ledger-table.tsx`)
+The **Schedule** pane shows a year back and two years ahead until **Show all**; **Today** scrolls
+to the current month. Tab and horizon stay in the address (`?tab=`, `?range=`).
+It uses `MortgageLedgerTable` (`mortgage-ledger-table.tsx`)
 over the shared TanStack-backed `DataTable`. Its explicit scroll viewport opens
 centered on the current month, and the Month column stays pinned during horizontal
 scrolling. Below the desktop breakpoint it also adjusts document scrolling when the

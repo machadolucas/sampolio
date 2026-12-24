@@ -281,7 +281,8 @@ a linked payment frees the transfer for recording again.
 
 ### Overview fold-in
 
-`getMySplitNetBalance()` sums the logged-in user's net across non-archived groups —
+`getMySplitNetBalance()` sums the logged-in user's net across all groups, archived ones
+included (archiving hides a group, it doesn't forgive what is owed) —
 **summaries only**, no chunk reads. `gatherWealthInputs` reads it (`splitNetCents`) and
 `buildWealthProjectionData` (`src/lib/wealth-assembly.ts`) passes it as
 `WealthProjectionData.splitNetTotal` (`src/lib/wealth-projection.ts` adds it flat to net
@@ -290,7 +291,25 @@ non-zero (green when owed, red when owing). It replaces any manually-kept receiv
 mirroring Splitwise totals — **such a manual receivable must be deleted** or the amount
 is double-counted. Split balances are *not* injected into the cashflow projection.
 
+### Archiving, deleting and correcting
+
+- **Archive** (`updateSplitGroup({ isArchived })`, owners): hides the group for everyone, stops
+  repeating expenses and refuses new entries (`loadGroupForMember(…, { adding: true })`).
+  Balances stay. Bringing it back moves every rule's cursor to today, so nothing that was
+  "due" meanwhile appears. Archived groups sit under their own heading on `/split`.
+- **Delete** (`deleteSplitGroup`, owners): only when every member's net is zero, checked
+  uncached under the group lock. It removes the group for everyone and has no Undo.
+- **Correct a payment** (`updateSplitPayment`): payer, date and amount. A payment linked to a
+  bank transaction keeps its amount and recipient.
+- **Undo a deleted entry** (`restoreSplitExpense` through `undoDelete`, see
+  [architecture.md](architecture.md) §6): for whoever deleted it, while every member involved is
+  still in the group and its bank transaction hasn't been used again. The others get the usual
+  "added" notification, because they were told it was deleted.
+
 ### UI map
+
+Both pages load through one request (`src/lib/actions/split-page.ts`: `getSplitListData`,
+`getSplitGroupPage`; the group page adds due repeating expenses first when it opens).
 
 - `/split` (`src/app/(dashboard)/split/page.tsx`, nav "Split") — group list;
   `group-form-dialog.tsx` creates/edits groups; in edit mode every member sees a
@@ -502,7 +521,7 @@ returns `null`); or a **payment** row is deleted (`deleteSplitExpense` snapshots
 row first and only notifies for `kind === 'expense'`).
 
 **Timeout & redaction.** One `fetch` per event, aborted after **5s**
-(`SPLIT_NOTIFY_TIMEOUT_MS`). `postSplitWebhook` never rejects: a non-2xx logs
+(`SPLIT_NOTIFY_TIMEOUT_MS`). `postWebhook` never rejects: a non-2xx logs
 `Split webhook delivery failed ({event}): HTTP {status}`, a throw logs the event plus
 the error's `name`. The **webhook URL is never logged** (it embeds the secret webhook
 id) and neither is any payload content (names, emails, titles, amounts). Delivery is
@@ -639,6 +658,7 @@ counting by construction.
 
 ### Expense log & CSV export
 
+Entries can come from a bank row, once (`bankLink`; [spending.md](spending.md) §2).
 `BudgetExpenseEntry.date` is a plain `'YYYY-MM-DD'` string (month = `date.slice(0, 7)`,
 never `new Date()` parsing). Exports (`src/lib/budget-csv.ts` on top of
 `src/lib/csv-utils.ts`): `buildExpenseLogCsv` (itemized spending log with a total row)
@@ -681,6 +701,11 @@ mode, while in Simple mode it is one of the four default bottom tabs, replacing
 Overview — see `DEFAULT_BOTTOM_NAV_IDS_SIMPLE` in `src/lib/bottom-nav-prefs.ts`;
 either way a user can put it on the bottom bar from Settings → General → Mobile
 navigation) and a `nav-goals` command in the command palette.
+
+**Along the way**: a manual goal has "+ Add money" (`addToGoal`; a negative amount takes money
+out). Goals can carry an `emoji`. Each quarter is celebrated once
+(`useGoalMilestones`, stored as `celebratedMilestone` by `recordGoalMilestone`): a check mark at
+25, 50 and 75 %, confetti at 100 %, only text under reduced motion. `/goals?goal={id}` scrolls to a card.
 
 **Goal type**: every goal is either a **reserve** (default; money set aside and
 kept — never removed from a projection) or a **spend** goal (an amount you plan to
@@ -768,6 +793,7 @@ exists shows a warning on its card (progress 0). Amounts display in the goal's c
       (current = first month's `startingBalance`; `projectedDate` = first month
       whose `endingBalance ≥ target`);
     - `'net-worth'` — same logic against `WealthProjectionMonth.netWorth`.
+  - `computeGoalShifts` (`src/lib/goal-impact.ts`) — which goals a What If scenario moves.
   - `goalInjectsIntoCashflow(goal)` — the injection predicate (see above).
   - `compareGoalsForPlan(a, b)` — the joint-plan ordering (see above).
   - `computeGoalPlan(goals, cashProjections, wealthProjections): { entries:
@@ -907,16 +933,19 @@ resolving empty (logged) on failure instead of failing the page. It shows:
     (amber at ≥80%; no bar when no limit is known). Tiles link to `/bank`, follow the
     user's `bankAccountOrder`, format each in its own currency (no aggregate), and the
     strip disappears entirely when bank sync is unconfigured or nothing was active;
-  - the **"this month" glance tile**: the primary account's projected end-of-month
-    balance + a one-line sentiment ("You're on track" / spending-more-than-earning /
-    ends-in-the-red), from `computeHomeGlance` for the first non-archived account: the
-    projection runs only up to the current month (`endDate`; never `startDate`, which
-    does not carry balances forward) and skips the bank retrospective. Beside the strip it
-    renders compact (`sm:w-64`); with no strip it reverts to full width. Tapping it
-    opens a **plain-words breakdown dialog** (starting balance + income − spending =
-    expected end balance, with an Overview link inside). The region's skeleton waits
-    for the first `getHomeData` result — the row's geometry depends on whether bank rows
-    exist;
+  - the **outlook card** (`src/components/home/outlook-card.tsx`) for the first non-archived
+    account. With a bank link it shows **safe to spend** (`computeSafeToSpend`,
+    `src/lib/home-outlook.ts`): the balance now, minus what the current month still expects to
+    pay. Income that hasn't arrived is left out, and money reserved for goals is named
+    separately, not subtracted. Without a bank link it shows the projected end-of-month
+    balance (`computeHomeGlance`). Tapping it opens the calculation in words;
+- **Coming up** (`coming-up-card.tsx`, `computeUpcoming`): the next 14 days. A date comes from the
+  item's `dueDay`, the card's due day, the mortgage's debit date (`getDebitDate`) or the usual day in
+  the bank history (`usualDay`); without any, the line says "sometime this month". Each line
+  links to what it is (`src/lib/line-links.ts`);
+- **reminders** through Overview's `BannerStack` (check-in, Euribor, budget), and a **recap offer**
+  (`recap-offer.tsx`, `recapToOffer`): the finished month until the 10th, or the year from
+  15 December through January. Dismissing is per device;
 - a material greeting header (adding a shared expense happens via the sidebar or
   mobile toolbar quick-add — see §1 — without covering content);
 - one merged **Split card**: an overall-position line from `aggregatePairwiseNets`'
@@ -934,6 +963,14 @@ resolving empty (logged) on failure instead of failing the page. It shows:
 After the first paint it runs `catchUpGroupRecurrences` (a mutation, so a separate
 call) only for groups with an active recurrence rule and re-reads `getHomeData` when any
 result reports `changed` (§1); it refetches through `useDataRefresh` (any data change, other tabs, returning to the app).
+
+### Monthly recap and year in review
+
+`src/lib/monthly-recap.ts` (pure, tested) builds up to five cards about a finished month or the
+year so far: net worth, spending, what stood out, Split and goals. A card without data is
+left out. `getRecapData` (`src/lib/actions/recap.ts`) returns figures only; the sentences are
+built in the browser so Demo mode masks them. Opened from Home, the search box
+("Monthly recap", "Year in review") and after a check-in (`AppContext.openRecap`).
 
 ## 6. Overview (`/overview`)
 
@@ -1001,14 +1038,14 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
 
 ## 7. Onboarding wizard & command palette
 
-- **Onboarding** (`src/components/onboarding/onboarding-wizard.tsx`): five steps —
-  Welcome, Cash Account, Income (either a "Simple Amount" or a "Full Salary" config;
-  the salary rates **prefill from `UserPreferences.taxDefaults`**, with "not sure?
-  pick Simple Amount" guidance), Expenses, Done. The Done step asks **"How much
-  detail do you want to see?"** and persists the answer as the display mode
-  (`setDisplayMode`); finishing lands on Home (`/`). Creates the first account plus
-  starter recurring items in one go on the last form step (`src/lib/onboarding-save.ts`),
-  so going back never duplicates anything and a failed save resumes where it stopped.
+- **Onboarding** (`src/components/onboarding/onboarding-wizard.tsx`). Where bank sync is
+  configured, the first step offers **Connect my bank** (`ConnectBankForm`, shared with Settings).
+  The bank's redirect comes back to Settings with the wizard still open, and
+  `getOnboardingBank` then supplies the balance and the regular payments to accept
+  (`bank-step.tsx`). By hand it asks for an account, income (a simple amount, or a full salary
+  prefilled from `UserPreferences.taxDefaults`) and expenses. Both end with the level of detail
+  (display mode). Everything is saved in one go at the end (`src/lib/onboarding-save.ts`):
+  going back never duplicates anything and a failed save resumes where it stopped.
 - **Command palette** (`src/components/ui/command-palette.tsx`): navigation commands
   `nav-home`, `nav-split`, `nav-overview`, `nav-cashflow`, `nav-mortgage`,
   `nav-budgets` ("Go to Trips & Budgets"), `nav-goals`, `nav-trips` ("Go to Trips
@@ -1018,7 +1055,8 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
   `action-add-income`, `action-add-expense`, `action-add-split-expense`, plus a dynamic
   `dynamic-add` entry: typing "add 12,50 lunch feb" (`src/lib/quick-add-parse.ts`; English
   or Finnish months, comma or point decimals) opens the item form with the values filled in,
-  as a one-off when a month is named. New pages must add both a `nav-config.tsx` entry and a palette
+  as a one-off when a month is named. From two letters on it also finds the user's own data
+  ([spending.md](spending.md) §3). New pages must add both a `nav-config.tsx` entry and a palette
   command (see root `AGENTS.md`, "Adding things").
 
 ## 8. Playground ("What If?", `/playground`)
@@ -1035,8 +1073,8 @@ anything.") adds the account picker, the modification form, and the
 current-vs-modified delta view on top, plus:
 
 - **Templates over real items**: besides the add-income/add-expense templates,
-  "Cancel an existing expense" and "Change an item's amount" fetch the account's
-  real recurring + planned items into a grouped Dropdown and emit
+  "Cancel something" and "Change an amount" use the account's
+  real items (`getScenarioItems`) in a grouped Dropdown and emit
   `remove-item`/`modify-amount` mods.
 - **One-off events**: the frequency picker's "Once" option + a month picker send
   `isOneOff: true`/`scheduledDate` ('YYYY-MM'); `applyScenarioModifications` turns
@@ -1055,10 +1093,13 @@ current-vs-modified delta view on top, plus:
   (minimum `endingBalance` + its month, red when below zero).
 - **Recent runs**: a session-local list of the last 5 runs' labels + end-balance
   deltas for quick comparison (component state only — nothing stored).
-- **"Add to my plan"**: after a run, each staged `add-income`/`add-expense` gets a
-  button that materializes it as a real item — recurring via `createRecurringItem`
-  (start month = current), or a one-off via `createPlannedItem` — with a toast and
-  the AppContext refresh.
+- **Your goals move**: goals whose month changes (`goalShifts`), computed with the same joint
+  plan as the Goals page (§3), with this account's forecast swapped for the changed one.
+- **Putting it in the plan** (`src/components/playground/apply-changes.tsx`): new items are created on
+  tap. Changes to existing ones ask first: a repeating item **ends** after the current month
+  (`endDate`), so its history stays; something that hasn't happened yet is removed; a new
+  amount applies from now on. A salary opens its own form.
+- **From a subscription**: `/playground?account={id}&cancel={itemId}` starts with that item left out.
 
 ## 9. Data-integration conveniences
 
@@ -1067,14 +1108,10 @@ current-vs-modified delta view on top, plus:
   amount ±20% of median, one charge/month, no matching tracked item by name or
   amount, and **still recurring**: the latest occurrence must be in the current
   or previous month, else the pattern is treated as stopped and skipped)
-  drives `getRecurringSuggestions(accountId)` (`src/lib/actions/bank.ts`,
-  which also feeds the account's injected mortgage-transfer amounts (last 12
-  months, via `getMortgageTransfersForAccount`) into the existing-item matcher
-  so the monthly mortgage payment is never proposed — it's already in the plan
-  as a `mortgage-payment` line,
-  computed on demand from cached reads). `RecurringSuggestions`
-  (`src/components/bank/recurring-suggestions.tsx`) renders "Track this?" cards:
-  one tap creates the real recurring item; Dismiss is per-device
+  drives `gatherRecurringSuggestions` (`src/lib/recurring-suggestions.ts`), part of the Bank page's
+  one request. It also counts the account's mortgage transfers of the last 12 months as covered,
+  so the mortgage is never proposed. `RecurringSuggestions` shows one line until opened;
+  **Add to plan** creates the item with its usual day, hiding one is per device
   (localStorage `sampolio-dismissed-suggestions`).
 - **"Split this" from a bank row** (`/bank` ledger): spend rows get a Split-this
   action — a desktop column and, on mobile, a button that's a **sibling** of the

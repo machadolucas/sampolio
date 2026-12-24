@@ -48,6 +48,8 @@ Read the nearest nested `AGENTS.md` for `src/app/**`, `src/components`,
 - [`docs/operations.md`](docs/operations.md): launchd/Caddy, deploy, backups,
   encryption maintenance, environment, and production-copy workflow.
 - [`docs/bank-sync.md`](docs/bank-sync.md): all Enable Banking details.
+- [`docs/spending.md`](docs/spending.md): categories and shop rules, Bank tabs,
+  subscriptions, search box, money alerts.
 - [`docs/known-gaps.md`](docs/known-gaps.md) and
   [`docs/improvements.md`](docs/improvements.md): verified gaps and backlog.
 
@@ -61,8 +63,13 @@ operation → cache invalidation → `ApiResponse<T>`. Read actions use cached D
 wrappers where appropriate. Use tags such as
 `user:{userId}:accounts`, `user:{userId}:account:{accountId}:recurring`,
 `user:{userId}:debts`, `user:{userId}:investments`, `user:{userId}:reconciliation`,
-`user:{userId}:bank-connections`, `users`, `app-settings`, and `all-data`; the
+`user:{userId}:bank-connections`, `user:{userId}:spending`, `users`, `app-settings`, and `all-data`; the
 full inventory is in `src/lib/actions/AGENTS.md` and `docs/architecture.md`.
+
+Deletes of personal entities go through `moveToTrash` and offer Undo
+(`useUndoToast`). Readers used by background work are exported through
+`backgroundSafe` (`src/lib/db/read-mode.ts`). Form dialogs pass `draft` so closing
+them asks before discarding.
 
 DB modules store each entity's JSON in a finance table (`sqlite/schema/finance.ts`)
 through the `sqlite/docs.ts` helpers, check every id with `assertSafeId`
