@@ -2,8 +2,9 @@
 
 import { PageHeader, ControlGroup } from '@/components/ui/page-header';
 
-import { useState, useMemo, useEffect, useCallback, useRef, useId } from 'react';
+import { Suspense, useState, useMemo, useEffect, useCallback, useRef, useId } from 'react';
 import dynamic from 'next/dynamic';
+import { useSearchParams } from 'next/navigation';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
@@ -12,18 +13,18 @@ import { InputNumber } from '@/components/ui/input-number';
 import { InputText } from '@/components/ui/input-text';
 import { SelectButton } from '@/components/ui/select-button';
 import { Tag } from '@/components/ui/tag';
-import { useTheme } from '@/components/providers/theme-provider';
+import { ApplyChanges } from '@/components/playground/apply-changes';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { DelayedSpinner } from '@/components/ui/delayed-loading';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
-import { runScenarioProjection } from '@/lib/actions/scenario';
-import { createRecurringItem, getRecurringItems } from '@/lib/actions/recurring';
-import { createPlannedItem, getPlannedItems } from '@/lib/actions/planned';
-import { useDataRefresh, type DataRefreshReason } from '@/lib/hooks/use-data-refresh';
+import { getScenarioItems, runScenarioProjection, type ScenarioItems, type ScenarioResult } from '@/lib/actions/scenario';
+import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import type { GoalShift } from '@/lib/goal-impact';
+import { getMonthsBetween } from '@/lib/projection';
 import type { ScenarioModification } from '@/lib/scenario-utils';
-import type { MonthlyProjection, Currency, FinancialAccount, RecurringItem, PlannedItem } from '@/types';
-import { MdPlayArrow, MdAdd, MdTrendingUp, MdRefresh, MdClose, MdPlaylistAdd, MdCheck } from 'react-icons/md';
+import type { Currency, FinancialAccount, RecurringItem, PlannedItem } from '@/types';
+import { MdPlayArrow, MdTrendingUp, MdRefresh, MdClose, MdPlaylistAdd } from 'react-icons/md';
 
 // The comparison chart is a heavy ECharts bundle — code-split it (ssr:false;
 // it's client-only) so it never bloats the playground's initial JS.
@@ -33,15 +34,14 @@ const ScenarioComparisonChart = dynamic(
     { ssr: false, loading: ChartLoading },
 );
 
-type ScenarioTemplate = 'raise' | 'add-expense' | 'remove-expense' | 'extra-savings' | 'cancel-item' | 'change-amount';
+type ScenarioTemplate = 'raise' | 'add-expense' | 'extra-savings' | 'cancel-item' | 'change-amount';
 
 const TEMPLATES: { label: string; value: ScenarioTemplate; description: string }[] = [
     { label: 'Get a raise', value: 'raise', description: 'See the impact of earning more' },
     { label: 'Add an expense', value: 'add-expense', description: 'What if you add a new regular cost?' },
-    { label: 'Cancel a subscription', value: 'remove-expense', description: 'How much would you save annually?' },
     { label: 'Start saving', value: 'extra-savings', description: 'Start putting aside money each month' },
-    { label: 'Cancel an existing expense', value: 'cancel-item', description: 'Remove one of your real items' },
-    { label: "Change an item's amount", value: 'change-amount', description: 'Try a different amount for a real item' },
+    { label: 'Cancel something', value: 'cancel-item', description: 'What would you save without it?' },
+    { label: 'Change an amount', value: 'change-amount', description: 'A higher rent, a cheaper phone plan…' },
 ];
 
 // Templates that target an EXISTING item instead of the add-a-new-item form.
@@ -53,9 +53,31 @@ function monthToYearMonth(d: Date): string {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
+const NO_ITEMS: ScenarioItems = { recurring: [], planned: [], salaryByItemId: {} };
+
+/** "May 2027 → March 2027, 2 months sooner" */
+function describeShift({ before, after }: GoalShift): string {
+    if (!before) return `now reached in ${formatYearMonth(after!)}; without the change, not within the forecast`;
+    if (!after) return `no longer reached within the forecast; it was ${formatYearMonth(before)}`;
+    const months = getMonthsBetween(before, after);
+    const by = `${Math.abs(months)} ${Math.abs(months) === 1 ? 'month' : 'months'} ${months < 0 ? 'sooner' : 'later'}`;
+    return `${formatYearMonth(before)} → ${formatYearMonth(after)}, ${by}`;
+}
+const isBetter = ({ before, after }: GoalShift) => after !== null && (before === null || after < before);
+
 export default function PlaygroundPage() {
-    const { theme } = useTheme();
-    const isDark = theme === 'dark';
+    return (
+        <Suspense fallback={null}>
+            <PlaygroundPageInner />
+        </Suspense>
+    );
+}
+
+function PlaygroundPageInner() {
+    // "Try cancelling" on a subscription links here with the item to leave out.
+    const searchParams = useSearchParams();
+    const linkedAccount = searchParams.get('account');
+    const linkedCancel = searchParams.get('cancel');
     const appContext = useAppContext();
     // Demo mode masks formatCurrency output; memoized labels must re-run when it flips.
     const demoMasked = appContext?.demoMasked ?? false;
@@ -65,7 +87,7 @@ export default function PlaygroundPage() {
         [appContext?.accounts]
     );
 
-    const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0]?.id || '');
+    const [selectedAccountId, setSelectedAccountId] = useState<string>(linkedAccount || accounts[0]?.id || '');
     // Accounts load async in AppLayout — on a direct page load the state above
     // initializes empty and (with a single account) no dropdown ever renders to
     // fix it, leaving Run permanently disabled. Backfill once accounts arrive.
@@ -74,7 +96,7 @@ export default function PlaygroundPage() {
             setSelectedAccountId(accounts[0].id);
         }
     }, [accounts, selectedAccountId]);
-    const [selectedTemplate, setSelectedTemplate] = useState<ScenarioTemplate>('raise');
+    const [selectedTemplate, setSelectedTemplate] = useState<ScenarioTemplate>(linkedCancel ? 'cancel-item' : 'raise');
     const [isRunning, setIsRunning] = useState(false);
     const toast = useToast();
 
@@ -88,54 +110,44 @@ export default function PlaygroundPage() {
     const [scenarioMonth, setScenarioMonth] = useState<Date>(() => new Date());
 
     // Existing-item picker inputs
-    const [pickerItems, setPickerItems] = useState<{ recurring: RecurringItem[]; planned: PlannedItem[] }>({ recurring: [], planned: [] });
-    const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+    const [pickerItems, setPickerItems] = useState<ScenarioItems>(NO_ITEMS);
+    const [itemsFailed, setItemsFailed] = useState(false);
+    const [selectedItemId, setSelectedItemId] = useState<string | null>(linkedCancel);
     const [changeAmountValue, setChangeAmountValue] = useState<number>(0);
 
     // Staged modifications — runScenarioProjection takes an array, so you can
     // stack 2–3 changes ("raise + new car payment") before running.
     const [mods, setMods] = useState<ScenarioModification[]>([]);
-    // IDs of staged mods already applied to the real plan (disables the button).
-    const [appliedIdx, setAppliedIdx] = useState<Set<number>>(new Set());
-
-    type RunSummary = { currentEndBalance: number; modifiedEndBalance: number; difference: number; monthsProjected: number };
-    // Results
-    const [result, setResult] = useState<{
-        current: MonthlyProjection[];
-        modified: MonthlyProjection[];
-        summary: RunSummary;
-    } | null>(null);
+    const [result, setResult] = useState<ScenarioResult | null>(null);
     // Session-local history of the last few runs, for quick comparison.
-    const [history, setHistory] = useState<{ label: string; summary: RunSummary }[]>([]);
+    const [history, setHistory] = useState<{ label: string; summary: ScenarioResult['summary'] }[]>([]);
 
     const selectedAccount = accounts.find((a: FinancialAccount) => a.id === selectedAccountId);
     const currency = (selectedAccount?.currency || 'EUR') as Currency;
 
-    // Fetch the account's real items whenever an item-picker template is active,
-    // filtering to items that can actually be modified (active recurring; non-
-    // override planned items).
+    // The account's real items: to pick from, and to apply changes to.
     const pickerRequestId = useRef(0);
-    const loadPickerItems = useCallback(async (reason?: DataRefreshReason) => {
-        if (!isItemPicker || !selectedAccountId) return;
+    const loadPickerItems = useCallback(async () => {
+        if (!selectedAccountId) return;
         const requestId = ++pickerRequestId.current;
-        const [recRes, planRes] = await Promise.all([getRecurringItems(selectedAccountId), getPlannedItems(selectedAccountId)]);
+        const res = await getScenarioItems(selectedAccountId).catch(() => null);
         if (requestId !== pickerRequestId.current) return;
-        // A failed bus refetch keeps the list the user is picking from.
-        if (reason && (!recRes.success || !planRes.success)) return;
-        const recurring = (recRes.success && recRes.data ? recRes.data : []).filter((r) => r.isActive);
-        const planned = (planRes.success && planRes.data ? planRes.data : []).filter((p) => !p.isRecurringOverride);
-        setPickerItems({ recurring, planned });
-    }, [isItemPicker, selectedAccountId]);
-    useEffect(() => {
-        if (!isItemPicker || !selectedAccountId) return;
-        setSelectedItemId(null);
-        void loadPickerItems();
-        // selectedTemplate: switching between item-picker templates re-picks.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isItemPicker, selectedAccountId, selectedTemplate]);
-    // Items edited elsewhere (Cashflow, bank suggestions) refresh the picker's
-    // list without touching the selection or any typed amount.
+        // A failed refetch keeps the list the user is picking from.
+        if (res?.success && res.data) setPickerItems(res.data);
+        setItemsFailed(!res?.success);
+    }, [selectedAccountId]);
+    useEffect(() => { void loadPickerItems(); }, [loadPickerItems]);
+    // Items edited elsewhere refresh the list without touching the selection.
     useDataRefresh(loadPickerItems);
+
+    const selectAccount = (id: string) => {
+        setSelectedAccountId(id);
+        setPickerItems(NO_ITEMS);
+        setSelectedItemId(null);
+        // Staged changes point at the other account's items.
+        setMods([]);
+        setResult(null);
+    };
 
     // Flat lookup + grouped dropdown options for the item picker.
     const itemById = useMemo(() => {
@@ -186,9 +198,8 @@ export default function PlaygroundPage() {
             };
         }
         if (!scenarioAmount) return null;
-        const modType = selectedTemplate === 'raise' ? 'add-income'
-            : selectedTemplate === 'remove-expense' ? 'add-income' // simplified: treat removal as adding inverse
-                : 'add-expense'; // add-expense + extra-savings (savings is an expense to yourself)
+        // Saving is an expense to yourself.
+        const modType = selectedTemplate === 'raise' ? 'add-income' : 'add-expense';
         const base: ScenarioModification = {
             type: modType,
             name: scenarioName || TEMPLATES.find(t => t.value === selectedTemplate)?.label || 'Scenario',
@@ -241,42 +252,10 @@ export default function PlaygroundPage() {
         }
     };
 
-    const handleApplyToPlan = async (mod: ScenarioModification, idx: number) => {
-        if (!selectedAccountId || !mod.amount || (mod.type !== 'add-income' && mod.type !== 'add-expense')) return;
-        const now = new Date();
-        const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-        const type = mod.type === 'add-income' ? 'income' : 'expense';
-        // One-off scenario events become real one-off planned items; recurring
-        // ones become recurring items.
-        const res = mod.isOneOff
-            ? await createPlannedItem(selectedAccountId, {
-                type,
-                kind: 'one-off',
-                name: mod.name || 'From What If?',
-                amount: mod.amount,
-                scheduledDate: mod.scheduledDate || currentMonth,
-            })
-            : await createRecurringItem(selectedAccountId, {
-                type,
-                name: mod.name || 'From What If?',
-                amount: mod.amount,
-                frequency: mod.frequency ?? 'monthly',
-                startDate: currentMonth,
-            });
-        if (res.success) {
-            setAppliedIdx((s) => new Set(s).add(idx));
-            toast.success('Added to your plan', `"${mod.name}" is now a real item — see it on Cashflow.`);
-            appContext?.refreshData();
-        } else {
-            toast.error('Could not add item', res.error);
-        }
-    };
-
     const handleReset = () => {
         setResult(null);
         resetFormInputs();
         setMods([]);
-        setAppliedIdx(new Set());
     };
 
     // Chip label + color for a staged modification.
@@ -303,11 +282,12 @@ export default function PlaygroundPage() {
     return (
         <div className="space-y-4 lg:space-y-6 max-w-360 mx-auto py-4 lg:py-8">
             <PageHeader title="What If?" description="Test changes against your real plan — the same account, income, and bills as your Cashflow — without saving anything.">
-{accounts.length > 1 && (
+                {accounts.length > 1 && (
                 <Dropdown
                     value={selectedAccountId}
                     options={accounts.map((a: FinancialAccount) => ({ label: a.name, value: a.id }))}
-                    onChange={(e) => { if (e.value !== null) { setSelectedAccountId(e.value); setResult(null); } }}
+                    onChange={(e) => { if (e.value !== null) selectAccount(e.value); }}
+                    aria-label="Account"
                     className="w-full md:w-64"
                     placeholder="Select account"
                 />
@@ -319,7 +299,9 @@ export default function PlaygroundPage() {
                 {TEMPLATES.map(template => (
                     <button
                         key={template.value}
-                        onClick={() => { setSelectedTemplate(template.value); setResult(null); }}
+                        type="button"
+                        aria-pressed={selectedTemplate === template.value}
+                        onClick={() => { setSelectedTemplate(template.value); setSelectedItemId(null); setResult(null); }}
                         className={`p-4 rounded-lg border-2 text-left transition-colors ${selectedTemplate === template.value
                             ? 'border-accent-500 bg-accent-50 dark:bg-accent-400/15'
                             : 'border-border hover:border-input'
@@ -345,7 +327,7 @@ export default function PlaygroundPage() {
                     {isItemPicker ? (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div>
-                                <label htmlFor={`${fieldId}-item`} className={`block text-sm font-medium mb-1 ${isDark ? 'text-muted-foreground' : 'text-foreground'}`}>
+                                <label htmlFor={`${fieldId}-item`} className="block text-sm font-medium mb-1 text-foreground">
                                     Which item?
                                 </label>
                                 <Dropdown
@@ -357,7 +339,7 @@ export default function PlaygroundPage() {
                                     optionLabel="label"
                                     optionValue="value"
                                     onChange={(e) => setSelectedItemId(e.value)}
-                                    placeholder={itemGroups.length === 0 ? 'No items on this account' : 'Select an item'}
+                                    placeholder={itemGroups.length > 0 ? 'Select an item' : itemsFailed ? "Couldn't load your items" : 'No items on this account'}
                                     disabled={itemGroups.length === 0}
                                     className="w-full"
                                     filter
@@ -365,7 +347,7 @@ export default function PlaygroundPage() {
                             </div>
                             {selectedTemplate === 'change-amount' && (
                                 <div>
-                                    <label htmlFor={`${fieldId}-new-amount`} className={`block text-sm font-medium mb-1 ${isDark ? 'text-muted-foreground' : 'text-foreground'}`}>
+                                    <label htmlFor={`${fieldId}-new-amount`} className="block text-sm font-medium mb-1 text-foreground">
                                         New amount
                                     </label>
                                     <InputNumber
@@ -384,7 +366,7 @@ export default function PlaygroundPage() {
                     ) : (
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                             <div>
-                                <label htmlFor={`${fieldId}-name`} className={`block text-sm font-medium mb-1 ${isDark ? 'text-muted-foreground' : 'text-foreground'}`}>
+                                <label htmlFor={`${fieldId}-name`} className="block text-sm font-medium mb-1 text-foreground">
                                     Name (optional)
                                 </label>
                                 <InputText
@@ -396,7 +378,7 @@ export default function PlaygroundPage() {
                                 />
                             </div>
                             <div>
-                                <label htmlFor={`${fieldId}-amount`} className={`block text-sm font-medium mb-1 ${isDark ? 'text-muted-foreground' : 'text-foreground'}`}>
+                                <label htmlFor={`${fieldId}-amount`} className="block text-sm font-medium mb-1 text-foreground">
                                     Amount
                                 </label>
                                 <InputNumber
@@ -411,7 +393,7 @@ export default function PlaygroundPage() {
                                 />
                             </div>
                             <div>
-                                <span id={`${fieldId}-frequency`} className={`block text-sm font-medium mb-1 ${isDark ? 'text-muted-foreground' : 'text-foreground'}`}>
+                                <span id={`${fieldId}-frequency`} className="block text-sm font-medium mb-1 text-foreground">
                                     Frequency
                                 </span>
                                 <SelectButton
@@ -455,11 +437,8 @@ export default function PlaygroundPage() {
                                     <button
                                         type="button"
                                         aria-label={`Remove ${m.name ?? 'change'}`}
-                                        className="opacity-60 hover:opacity-100"
-                                        onClick={() => {
-                                            setMods((all) => all.filter((_, j) => j !== i));
-                                            setAppliedIdx(new Set());
-                                        }}
+                                        className="-my-2 -mr-3 flex size-11 items-center justify-center"
+                                        onClick={() => { setMods((all) => all.filter((_, j) => j !== i)); setResult(null); }}
                                     >
                                         <MdClose size={14} />
                                     </button>
@@ -470,7 +449,7 @@ export default function PlaygroundPage() {
 
                     <ControlGroup aria-label="Scenario actions">
                         <Button
-                            label="Run Scenario"
+                            label="See what happens"
                             icon={<MdPlayArrow />}
                             onClick={handleRun}
                             loading={isRunning}
@@ -504,41 +483,30 @@ export default function PlaygroundPage() {
 
             {result && !isRunning && (
                 <div className="space-y-6 animate-fade-in">
-                    {/* Apply staged changes to the real plan */}
-                    {mods.some((m) => m.type === 'add-income' || m.type === 'add-expense') && (
+                    {result.goalShifts.length > 0 && (
                         <Card>
-                            <h3 className="font-semibold mb-1 text-foreground">Like what you see?</h3>
-                            <p className="text-sm mb-3 text-muted-foreground">
-                                Turn a what-if into a real item on your Cashflow.
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                                {mods.map((m, i) =>
-                                    (m.type === 'add-income' || m.type === 'add-expense') ? (
-                                        <Button
-                                            key={i}
-                                            label={appliedIdx.has(i) ? `Added "${m.name}"` : `Add "${m.name}" to my plan`}
-                                            icon={appliedIdx.has(i) ? <MdCheck /> : <MdAdd />}
-                                            size="small"
-                                            outlined
-                                            severity={appliedIdx.has(i) ? 'success' : undefined}
-                                            disabled={appliedIdx.has(i)}
-                                            onClick={() => handleApplyToPlan(m, i)}
-                                        />
-                                    ) : null
-                                )}
-                            </div>
+                            <h2 className="mb-2 font-semibold text-foreground">Your goals move</h2>
+                            <ul className="space-y-1.5 text-sm">
+                                {result.goalShifts.map((shift) => (
+                                    <li key={shift.goalId}>
+                                        <span className="font-medium">{shift.emoji ?? '🎯'} {shift.name}: </span>
+                                        <span className={isBetter(shift) ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400'}>{describeShift(shift)}</span>
+                                    </li>
+                                ))}
+                            </ul>
                         </Card>
                     )}
+                    <ApplyChanges accountId={selectedAccountId} currency={currency} mods={mods} items={pickerItems} />
                     {/* Key metrics */}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                         <Card>
-                            <p className="text-sm text-muted-foreground">Current End Balance</p>
+                            <p className="text-sm text-muted-foreground">Balance at the end, as planned</p>
                             <p className="text-2xl font-bold mt-1 text-foreground">
                                 {formatCurrency(result.summary.currentEndBalance, currency)}
                             </p>
                         </Card>
                         <Card>
-                            <p className="text-sm text-muted-foreground">Modified End Balance</p>
+                            <p className="text-sm text-muted-foreground">With your changes</p>
                             <p className="text-2xl font-bold mt-1 text-foreground">
                                 {formatCurrency(result.summary.modifiedEndBalance, currency)}
                             </p>
@@ -569,26 +537,26 @@ export default function PlaygroundPage() {
 
                     {/* Comparison chart — current vs modified over the full horizon */}
                     <Card>
-                        <h3 className="font-semibold mb-3 text-foreground">
+                        <h2 className="font-semibold mb-3 text-foreground">
                             <MdTrendingUp className="inline mr-2" />
                             Balance over time
-                        </h3>
+                        </h2>
                         <ScenarioComparisonChart current={result.current} modified={result.modified} currency={currency} />
                     </Card>
 
                     {/* Monthly comparison */}
                     <Card>
-                        <h3 className="font-semibold mb-4 text-foreground">
-                            Monthly Comparison (first 12 months)
-                        </h3>
+                        <h2 className="font-semibold mb-4 text-foreground">
+                            The next 12 months
+                        </h2>
                         <div className="overflow-x-auto">
                             <table className="w-full text-sm text-muted-foreground">
                                 <thead>
                                     <tr className="border-b border-border">
                                         <th className="text-left py-2">Month</th>
-                                        <th className="text-right py-2">Current</th>
-                                        <th className="text-right py-2">Modified</th>
-                                        <th className="text-right py-2">Diff</th>
+                                        <th className="text-right py-2">As planned</th>
+                                        <th className="text-right py-2">Changed</th>
+                                        <th className="text-right py-2">Difference</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -597,7 +565,7 @@ export default function PlaygroundPage() {
                                         const diff = (mod?.endingBalance ?? 0) - month.endingBalance;
                                         return (
                                             <tr key={month.yearMonth} className="border-b border-border">
-                                                <td className="py-2">{month.yearMonth}</td>
+                                                <td className="whitespace-nowrap py-2 pr-3">{formatYearMonth(month.yearMonth)}</td>
                                                 <td className="text-right">{formatCurrency(month.endingBalance, currency)}</td>
                                                 <td className="text-right">{formatCurrency(mod?.endingBalance ?? 0, currency)}</td>
                                                 <td className={`text-right font-medium ${diff >= 0 ? 'text-green-500' : 'text-red-500'}`}>
@@ -614,11 +582,11 @@ export default function PlaygroundPage() {
                     {/* Recent runs — quick comparison of the last few scenarios */}
                     {history.length > 1 && (
                         <Card>
-                            <h3 className="font-semibold mb-3 text-foreground">Recent runs</h3>
+                            <h2 className="font-semibold mb-3 text-foreground">Recent runs</h2>
                             <div className="flex flex-col divide-y divide-gray-100 dark:divide-gray-800">
                                 {history.map((h, i) => (
                                     <div key={i} className="flex items-center justify-between gap-3 py-2 text-sm">
-                                        <span className={`truncate ${isDark ? 'text-muted-foreground' : 'text-foreground'}`}>
+                                        <span className="truncate text-foreground">
                                             {i === 0 && <Tag value="latest" severity="info" className="mr-2 text-xs !py-0 !px-1" />}
                                             {h.label}
                                         </span>

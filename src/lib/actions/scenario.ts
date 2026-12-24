@@ -2,10 +2,14 @@
 
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
-import { calculateProjection } from '@/lib/projection';
+import { cachedGetAccountById, cachedGetAccountProjectionData, cachedGetGoals } from '@/lib/db/cached';
+import { computeGoalShifts, type GoalShift } from '@/lib/goal-impact';
+import { calculateProjection, getCurrentYearMonth } from '@/lib/projection';
 import { gatherProjectionInputs, computeCardBillTransfersForAccount } from '@/lib/projection-inputs';
 import { applyScenarioModifications, type ScenarioModification } from '@/lib/scenario-utils';
-import type { ApiResponse, MonthlyProjection } from '@/types';
+import { idSchema } from '@/lib/schemas/id.schema';
+import { gatherWealthInputs } from '@/lib/wealth-inputs';
+import type { ApiResponse, MonthlyProjection, PlannedItem, RecurringItem } from '@/types';
 
 const scenarioModSchema = z.object({
   type: z.enum(['add-income', 'add-expense', 'remove-item', 'modify-amount']),
@@ -23,9 +27,59 @@ const runScenarioSchema = z.object({
   modifications: z.array(scenarioModSchema).min(1),
 });
 
-interface ScenarioResult {
+export interface ScenarioItems {
+  recurring: RecurringItem[];
+  planned: PlannedItem[];
+  /** Recurring item id → the salary it comes from; those change in the salary form. */
+  salaryByItemId: Record<string, string>;
+}
+
+/** The plan items a scenario can cancel or change. */
+export async function getScenarioItems(accountId: string): Promise<ApiResponse<ScenarioItems>> {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    const parsed = idSchema.safeParse(accountId);
+    if (!parsed.success || !(await cachedGetAccountById(session.user.id, parsed.data))) {
+      return { success: false, error: 'Account not found' };
+    }
+    const { recurringItems, plannedItems, salaryConfigs } = await cachedGetAccountProjectionData(session.user.id, parsed.data);
+    const currentMonth = getCurrentYearMonth();
+    return {
+      success: true,
+      data: {
+        recurring: recurringItems.filter((r) => r.isActive && (!r.endDate || r.endDate >= currentMonth)),
+        planned: plannedItems.filter((p) =>
+          !p.isRecurringOverride && (p.kind === 'repeating' ? !p.endDate || p.endDate >= currentMonth : (p.scheduledDate ?? '') >= currentMonth)
+        ),
+        salaryByItemId: Object.fromEntries(
+          salaryConfigs.flatMap((c) => (c.isLinkedToRecurring && c.linkedRecurringItemId ? [[c.linkedRecurringItemId, c.id]] : []))
+        ),
+      },
+    };
+  } catch (error) {
+    console.error('Get scenario items error:', error);
+    return { success: false, error: 'Failed to load your items' };
+  }
+}
+
+/** Goals are extra information: a failed read never fails the scenario. */
+async function goalShifts(userId: string, accountId: string, modified: MonthlyProjection[]): Promise<GoalShift[]> {
+  try {
+    const goals = await cachedGetGoals(userId);
+    if (!goals.some((g) => !g.isArchived && g.trackingMethod !== 'manual')) return [];
+    return computeGoalShifts(goals, await gatherWealthInputs(userId), userId, accountId, modified, getCurrentYearMonth());
+  } catch (error) {
+    console.error('Scenario goals failed:', error);
+    return [];
+  }
+}
+
+export interface ScenarioResult {
   current: MonthlyProjection[];
   modified: MonthlyProjection[];
+  /** Goals reached in a different month because of the changes. */
+  goalShifts: GoalShift[];
   summary: {
     currentEndBalance: number;
     modifiedEndBalance: number;
@@ -114,6 +168,7 @@ export async function runScenarioProjection(
       data: {
         current,
         modified,
+        goalShifts: await goalShifts(session.user.id, accountId, modified),
         summary: {
           currentEndBalance: currentEnd?.endingBalance ?? account.startingBalance,
           modifiedEndBalance: modifiedEnd?.endingBalance ?? account.startingBalance,

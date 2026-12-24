@@ -73,7 +73,7 @@ for (const theme of ["light", "dark"] as const) {
         else if (path === "/budgets/fixture") await expect(page.getByRole("heading", { name: "Spending log", exact: true })).toBeVisible();
         else if (path === "/split/fixture") await expect(page.getByText("Synthetic linked groceries", { exact: true }).first()).toBeVisible();
         else {
-          const readyAction: Record<string, string> = { "/cashflow": "Add Expense", "/goals": "New goal", "/split": "New group", "/budgets": "Plan a new budget", "/trips": "Plan a new budget", "/playground": "Run Scenario" };
+          const readyAction: Record<string, string> = { "/cashflow": "Add Expense", "/goals": "New goal", "/split": "New group", "/budgets": "Plan a new budget", "/trips": "Plan a new budget", "/playground": "See what happens" };
           await expect(page.getByRole("button", { name: readyAction[path], exact: true }).first()).toBeVisible();
         }
         const header = page.locator('[data-slot="page-header"], [data-slot="cashflow-toolbar"]').filter({ visible: true });
