@@ -440,6 +440,7 @@ function MortgagePageInner() {
         visible={extraOpen}
         mortgageId={mortgage.id}
         loans={mortgage.loans.map((l) => ({ id: l.id, label: l.label }))}
+        actuals={inputs.actuals}
         currency={mortgage.currency}
         onClose={() => setExtraOpen(false)}
         onSaved={(msg) => { setExtraOpen(false); toast(msg); }}

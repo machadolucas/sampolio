@@ -27,10 +27,13 @@ import {
   mortgageOfferSchema,
   type MortgageOfferFormData,
 } from "@/lib/schemas/mortgage.schema";
-import { computeTransferComparison } from "@/lib/mortgage-transfer-utils";
+import {
+  computeTransferComparison,
+  remainingPayments,
+} from "@/lib/mortgage-transfer-utils";
 import { TransferComparisonChart } from "./mortgage-charts";
 import { formatCurrency, formatRate, formatYearMonth } from "@/lib/constants";
-import { addMonths, getMonthsBetween } from "@/lib/projection";
+import { addMonths } from "@/lib/projection";
 import type { MortgageProjectionInputsResult } from "@/lib/actions/shared-mortgages";
 import type { MortgageProjectionMonth, Currency, YearMonth } from "@/types";
 
@@ -81,18 +84,10 @@ export function MortgageTransferComparison({
       totalBal > 0
         ? loans.reduce((s, l, i) => s + l.margin * balances[i], 0) / totalBal
         : (loans[0]?.margin ?? 0);
-    const remaining = Math.max(
-      ...loans.map((l) =>
-        Math.max(
-          1,
-          l.originalTermMonths - getMonthsBetween(l.startDate, refiStart),
-        ),
-      ),
-    );
     return {
       latestEuribor: latest,
       defaultMargin: Math.round(weightedMargin * 100) / 100,
-      defaultTerm: remaining,
+      defaultTerm: remainingPayments(months, refiStart),
       defaultInsurance:
         Math.round((currentRow?.totalInsurance ?? 0) * 100) / 100,
       // The new bank's total monthly servicing charge — prefilled with the
@@ -103,7 +98,7 @@ export function MortgageTransferComparison({
           ) / 100
         : 2.5,
     };
-  }, [inputs.rates, loans, currentRow, refiStart]);
+  }, [inputs.rates, loans, months, currentRow, refiStart]);
 
   const { control, watch } = useForm<MortgageOfferFormData>({
     resolver: zodResolver(mortgageOfferSchema),

@@ -116,10 +116,13 @@ where `input = { mortgage, rates, costs, extraPayments, snapshots, actuals? }`.
 - **Payoff month**: `projectLoan` caps the installment at `balance + interestAccrued`,
   so the final month charges only what is left.
 - **Extra payments** (`MortgageExtraPayment`): applied in their month on top of the
-  scheduled principal, capped so the balance never goes negative. `mode: 'shorten-term'`
-  keeps the installment (loan finishes earlier), but only until the next rate change
-  ([known gap 33](known-gaps.md)); `'lower-payment'` re-annuitizes the reduced balance
-  over the remaining term after the month, shrinking future installments.
+  scheduled principal, capped so the balance never goes negative; `principalPaid` holds them.
+  `mode: 'shorten-term'` keeps the installment and moves the loan's last payment month
+  (`lastPayment` in `projectLoan`) to where that installment clears the balance, so later
+  rate resets solve for the earlier end. `'lower-payment'` keeps the last payment month and
+  re-annuitizes the reduced balance from the next payment on. In `fixed-payment` mode both
+  only end the loan sooner. A row's `calc.term` says which end its installment was set for
+  (`clearsBy`) and where the loan is heading (`endsIn`).
 - **Per-month output** (`MortgageProjectionMonth`): per-loan rows
   (`MortgageLoanProjectionMonth`, incl. `isActual` and `calc`, the debit dates, interest
   segments and installment behind the figures), summary totals (`totalRemaining`,
@@ -150,6 +153,14 @@ the explainer (§6) finds a month that was saved from an estimate.
 forecast months after the last actual hold the bank's current P+I installment until the
 next Euribor reset re-annuitizes it — forecasts do not drift back to the model's own
 annuity.
+
+**A recorded month with an extra payment**: `repayment` may hold the extra payment (the
+reconcile dialog prefills it that way) or leave it out, when the bank booked it on its own.
+`projectLoan` takes the reading nearer to the installment in force, so the extra never
+becomes the monthly installment. If the recorded `remaining` doesn't show it, it was paid
+after that month's charge: it counts in the next month instead (`late` in `projectLoan`),
+outside that month's charge, and is dropped when that month is recorded without it too or
+starts from a drift snapshot. Its mode applies in the month where it counts.
 
 **Drift snapshots** (`MortgageBalanceSnapshot`) are the lighter single-point correction:
 the loan balance is reset to `actualBalance` at the **start** of the snapshot's month,
@@ -299,7 +310,8 @@ the shared currency formatter, including Demo-mode masking.
 - **Extra payments**: `addMortgageExtraPayment` / `deleteMortgageExtraPayment` with
   `mode: 'shorten-term' | 'lower-payment'` (engine behavior in §2). The extra-payment
   and correct-a-balance dialogs stay mounted and reset their fields on every opening
-  (closed→open transition during render).
+  (closed→open transition during render). For a month that is already recorded, the
+  extra-payment dialog says from when the payment counts (§3).
 - **Confirmations**: every destructive mortgage action goes through the global
   `confirmDialog` — deleting the mortgage (for all members), reverting a month to
   forecast, clearing imported history, removing a member, and deleting a rate or fee
@@ -312,7 +324,8 @@ the shared currency formatter, including Demo-mode masking.
   inside it uses the non-gated `setMyMortgageLinkedAccount` (§5).
 - **Transfer comparison** (`mortgage-transfer-comparison.tsx` + `mortgageOfferSchema`):
   an ephemeral, client-side simulator of a competing bank's refinancing offer — never
-  persisted.
+  persisted. Its term starts at the payments left on the current schedule
+  (`remainingPayments`), so an extra payment that ended the loan sooner is compared fairly.
 
 ## 7. Verification guarantees
 

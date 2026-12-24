@@ -20,7 +20,7 @@ import {
   createMockMortgageMember,
   createMockMortgageActual,
 } from '@/test/mocks';
-import type { MortgageRateEntry } from '@/types';
+import type { MortgageActualEntry, MortgageExtraPayment, MortgageRateEntry } from '@/types';
 
 // Four Euribor resets (stored EXCLUDING the 0.5% margin), one per November.
 const RATES: MortgageRateEntry[] = [
@@ -220,6 +220,181 @@ describe('mortgage-projection engine', () => {
       const baseRegAfter = base.find((m) => m.yearMonth === '2026-06')!.loans.find((l) => l.loanId === 'loan-regular')!;
       const lowerRegAfter = withExtra.find((m) => m.yearMonth === '2026-06')!.loans.find((l) => l.loanId === 'loan-regular')!;
       expect(lowerRegAfter.scheduledPayment).toBeLessThan(baseRegAfter.scheduledPayment);
+    });
+  });
+
+  // A synthetic €100k loan over 240 months: 3 %, then 4 % from February 2027.
+  describe('extra payments and rate changes', () => {
+    const NEW_RATE: [string, number][] = [['2026-06', 2.5], ['2027-02', 3.5]];
+    const extra = (over: Partial<MortgageExtraPayment> = {}) =>
+      createMockMortgageExtraPayment({ loanId: 'loan', date: '2026-09', amount: 20000, mode: 'shorten-term', ...over });
+    const run = (
+      extraPayments: MortgageExtraPayment[],
+      { rates = NEW_RATE, actuals = [] as MortgageActualEntry[], subsidized = false, corrected = null as number | null } = {}
+    ) => {
+      const months = calculateMortgageProjection(
+        {
+          mortgage: createMockSharedMortgage({
+            rateResetMonth: 12,
+            rateResetDay: 15,
+            loans: [
+              createMockMortgageLoan({
+                id: 'loan', initialPrincipal: 100000, startDate: '2026-06', originalTermMonths: 240, margin: 0.5, paymentDayOfMonth: 1,
+                ...(subsidized && { kind: 'asp' as const, aspSubsidy: { enabled: true, thresholdRate: 3.8, subsidyShare: 0.7, eligibilityYears: 10 } }),
+              }),
+            ],
+          }),
+          rates: rates.map(([effectiveDate, euriborRate]) => createMockMortgageRate({ effectiveDate, euriborRate })),
+          costs: [
+            createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan', effectiveDate: '2026-06', amount: 20 }),
+            createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2026-06', amount: 4 }),
+          ],
+          extraPayments,
+          snapshots: corrected === null ? [] : [createMockMortgageSnapshot({ loanId: 'loan', yearMonth: '2026-10', actualBalance: corrected })],
+          actuals,
+        },
+        '2050-12'
+      );
+      const at = (ym: string) => months.find((m) => m.yearMonth === ym)!.loans[0];
+      return { at, ends: months.find((m) => m.loans[0].endingPrincipal === 0)!.yearMonth };
+    };
+    /** The month as the reconcile dialog saves it: the forecast's own figures, unless changed. */
+    const recorded = (forecast: ReturnType<typeof run>, over: Partial<MortgageActualEntry> = {}, yearMonth = '2026-09') => {
+      const row = forecast.at(yearMonth);
+      return createMockMortgageActual({
+        loanId: 'loan', yearMonth, remaining: row.endingPrincipal, repayment: row.monthlyCharge,
+        interest: row.interestPaid, insurance: row.insurance, subsidy: row.subsidy, ...over,
+      });
+    };
+    const ORIGINAL_END = '2046-05'; // 240th payment
+
+    it('keeps the earlier end when the rate changes later', () => {
+      const steady = run([extra()], { rates: [['2026-06', 2.5]] });
+      const changed = run([extra()]);
+      expect(steady.ends < ORIGINAL_END).toBe(true);
+      expect(changed.ends).toBe(steady.ends);
+      // Until the change the installment stays; then it is the smallest that still ends in time.
+      expect(changed.at('2026-10').scheduledPayment).toBe(run([]).at('2026-10').scheduledPayment);
+      expect(changed.at('2027-01').scheduledPayment).toBe(changed.at('2026-08').scheduledPayment);
+      expect(changed.at('2027-02').scheduledPayment).toBeGreaterThan(changed.at('2027-01').scheduledPayment);
+      expect(changed.at(changed.ends).scheduledPayment).toBeLessThanOrEqual(changed.at('2027-02').scheduledPayment);
+    });
+
+    it('keeps it through every later rate change, up or down', () => {
+      const { ends } = run([extra()], { rates: [['2026-06', 2.5]] });
+      expect(run([extra()], { rates: [...NEW_RATE, ['2028-02', 1.5], ['2029-02', 4.5]] }).ends).toBe(ends);
+    });
+
+    it('adds up several extra payments', () => {
+      const one = run([extra()]).ends;
+      const two = run([extra(), extra({ date: '2028-03', amount: 10000 })]).ends;
+      expect(two < one).toBe(true);
+      expect(run([extra(), extra({ date: '2028-03', amount: 10000 })], { rates: [...NEW_RATE, ['2029-02', 1.5]] }).ends).toBe(two);
+    });
+
+    it('lower-payment keeps the end it finds, original or already earlier', () => {
+      expect(run([extra({ mode: 'lower-payment' })]).ends).toBe(ORIGINAL_END);
+      const shorter = run([extra()]);
+      const both = run([extra(), extra({ date: '2026-11', amount: 5000, mode: 'lower-payment' })]);
+      expect(both.ends).toBe(shorter.ends);
+      expect(both.at('2026-12').scheduledPayment).toBeLessThan(shorter.at('2026-12').scheduledPayment);
+    });
+
+    it('splits the effect when both kinds fall in one month, in any order', () => {
+      const lower = extra({ amount: 5000, mode: 'lower-payment' });
+      const shorter = run([extra()]);
+      for (const both of [run([extra(), lower]), run([lower, extra()])]) {
+        expect(both.ends).toBe(shorter.ends);
+        expect(both.at('2026-10').scheduledPayment).toBeLessThan(shorter.at('2026-10').scheduledPayment);
+      }
+    });
+
+    it('ends the loan when the extra payment covers the rest', () => {
+      const { at, ends } = run([extra({ amount: 500000 })]);
+      expect(ends).toBe('2026-09');
+      expect(at('2026-10').monthlyCharge).toBe(0);
+    });
+
+    it('stays the same once the month is recorded, with or without the extra payment in the charge', () => {
+      for (const mode of ['shorten-term', 'lower-payment'] as const) {
+        const forecast = run([extra({ mode })]);
+        const charge = forecast.at('2026-09').monthlyCharge;
+        for (const repayment of [charge, Math.round((charge - 20000) * 100) / 100]) {
+          const after = run([extra({ mode })], { actuals: [recorded(forecast, { repayment })] });
+          expect(after.at('2026-09')).toMatchObject({
+            isActual: true, extraPayment: 20000, monthlyCharge: repayment, scheduledPayment: forecast.at('2026-09').scheduledPayment,
+          });
+          for (const ym of ['2026-10', '2027-02', '2040-01']) {
+            expect(after.at(ym).scheduledPayment, `${mode} ${ym}`).toBe(forecast.at(ym).scheduledPayment);
+          }
+          expect(after.ends).toBe(forecast.ends);
+        }
+      }
+    });
+
+    it('reads a recorded month with state support the same way', () => {
+      const options = { rates: [['2026-06', 4.5], ['2027-02', 4]] as [string, number][], subsidized: true };
+      const forecast = run([extra()], options);
+      expect(forecast.at('2026-09').subsidy).toBeGreaterThan(0);
+      const after = run([extra()], { ...options, actuals: [recorded(forecast)] });
+      expect(after.at('2026-10').scheduledPayment).toBe(forecast.at('2026-10').scheduledPayment);
+      expect(after.ends).toBe(forecast.ends);
+    });
+
+    // Paid after September's charge was recorded, so September's figures can't show it.
+    describe('when its own month is recorded without it', () => {
+      const without = run([]);
+      const september = recorded(without);
+      const counted = run([extra()], { actuals: [september] });
+
+      it('counts from the next month, without charging it again', () => {
+        expect(counted.at('2026-09')).toMatchObject({ extraPayment: 0, endingPrincipal: september.remaining });
+        expect(counted.at('2026-10')).toMatchObject({
+          extraPayment: 20000, startingPrincipal: september.remaining, monthlyCharge: without.at('2026-10').monthlyCharge,
+        });
+        expect(counted.at('2026-10').endingPrincipal).toBeCloseTo(without.at('2026-10').endingPrincipal - 20000, 2);
+        expect(counted.ends < ORIGINAL_END).toBe(true);
+        expect(counted.ends).toBe(run([extra()], { actuals: [september], rates: [['2026-06', 2.5]] }).ends);
+      });
+
+      it('is found in the next month once that is recorded too', () => {
+        const after = run([extra()], { actuals: [september, recorded(counted, {}, '2026-10')] });
+        expect(after.at('2026-10')).toMatchObject({ isActual: true, extraPayment: 20000 });
+        for (const ym of ['2026-11', '2027-02']) expect(after.at(ym).scheduledPayment).toBe(counted.at(ym).scheduledPayment);
+        expect(after.ends).toBe(counted.ends);
+      });
+
+      it('is dropped when the next recorded month does not show it either', () => {
+        const after = run([extra()], { actuals: [september, recorded(without, {}, '2026-10')] });
+        for (const ym of ['2026-10', '2026-11']) expect(after.at(ym).extraPayment).toBe(0);
+        expect(after.at('2026-11').endingPrincipal).toBe(without.at('2026-11').endingPrincipal);
+        expect(after.ends).toBe(ORIGINAL_END);
+      });
+
+      it('is told apart from an extra payment of the next month', () => {
+        const october = extra({ date: '2026-10', amount: 5000 });
+        const both = run([extra(), october], { actuals: [september] });
+        expect(both.at('2026-10').extraPayment).toBe(25000);
+        expect(both.at('2026-10').monthlyCharge).toBeCloseTo(without.at('2026-10').monthlyCharge + 5000, 2);
+        const allShown = run([extra(), october], { actuals: [september, recorded(both, {}, '2026-10')] });
+        expect(allShown.at('2026-10').extraPayment).toBe(25000);
+        expect(allShown.ends).toBe(both.ends);
+        const onlyOctober = recorded(run([october]), {}, '2026-10');
+        expect(run([extra(), october], { actuals: [september, onlyOctober] }).at('2026-10').extraPayment).toBe(5000);
+      });
+
+      it('does not come off a corrected balance a second time', () => {
+        const after = run([extra()], { actuals: [september], corrected: 79000 });
+        expect(after.at('2026-10')).toMatchObject({ startingPrincipal: 79000, extraPayment: 0 });
+      });
+    });
+
+    it('says which end the installment was set for', () => {
+      const { at, ends } = run([extra()]);
+      expect(at('2026-08').calc!.term).toEqual({ clearsBy: ORIGINAL_END, endsIn: ORIGINAL_END });
+      expect(at('2026-09').calc!.term).toEqual({ clearsBy: ORIGINAL_END, endsIn: ends });
+      expect(at('2027-01').calc!.term).toEqual({ clearsBy: ORIGINAL_END, endsIn: ends });
+      expect(at('2027-02').calc!.term).toEqual({ clearsBy: ends, endsIn: ends });
     });
   });
 

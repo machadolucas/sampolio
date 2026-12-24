@@ -193,13 +193,12 @@ function CatchUpStep({ data, currency }: { data: LoanMonthExplanation; currency:
   );
 }
 
-function SplitStep({ data, isActual, lastPayment, currency }: {
+function SplitStep({ data, isActual, currency }: {
   data: LoanMonthExplanation;
   isActual: boolean;
-  lastPayment: string | null;
   currency: Currency;
 }) {
-  const p = data.payment;
+  const { payment: p, term } = data;
   const money = (n: number) => formatCurrency(n, currency);
   const terms: Term[] = [{ tile: <Tile value={money(p.installment)} label="payment" /> }];
   if (p.subsidy > 0.005) {
@@ -245,10 +244,13 @@ function SplitStep({ data, isActual, lastPayment, currency }: {
         <ArrowRight size={16} aria-label="then" />
         <b className="tabular-nums">{money(p.owedAfter)}</b>
       </p>
-      {lastPayment && (
+      {term && (
         <p className="text-muted-foreground">
-          Why {money(p.installment)}? It is the smallest payment that clears the loan by {formatYearMonth(lastPayment)}. It
-          only changes when the rate does.
+          Why {money(p.installment)}?{' '}
+          {term.endsIn === term.clearsBy
+            ? `It is the smallest payment that clears the loan by ${formatYearMonth(term.clearsBy)}.`
+            : `It was set to clear the loan by ${formatYearMonth(term.clearsBy)}. Your extra payment didn't change it, so the loan ends in ${formatYearMonth(term.endsIn)} instead.`}{' '}
+          It only changes when the rate does.
         </p>
       )}
     </>
@@ -324,11 +326,6 @@ export function MortgageMonthExplainer({
     event.currentTarget.querySelector<HTMLButtonElement>(`[data-step="${next}"]`)?.focus();
   };
 
-  const maturity =
-    loan && loan.paymentMode !== 'fixed-payment'
-      ? [...months].reverse().find((m) => m.loans.find((l) => l.loanId === loan.id)?.calc)?.yearMonth ?? null
-      : null;
-
   return (
     <Dialog
       header={yearMonth ? `How ${formatYearMonth(yearMonth)} is calculated` : 'How this is calculated'}
@@ -403,7 +400,7 @@ export function MortgageMonthExplainer({
                 {current === 'days' && <DaysStep data={data} />}
                 {current === 'interest' && <InterestStep data={data} margin={loan.margin} currency={currency} />}
                 {current === 'catch-up' && <CatchUpStep data={data} currency={currency} />}
-                {current === 'split' && <SplitStep data={data} isActual={!!row?.isActual} lastPayment={maturity} currency={currency} />}
+                {current === 'split' && <SplitStep data={data} isActual={!!row?.isActual} currency={currency} />}
               </div>
             </div>
 

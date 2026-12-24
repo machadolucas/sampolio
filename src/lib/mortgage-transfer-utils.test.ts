@@ -3,6 +3,7 @@ import {
   buildOfferProjectionInput,
   computeTransferComparison,
   offerOneOffCosts,
+  remainingPayments,
   type TransferOfferParams,
 } from './mortgage-transfer-utils';
 import { calculateMortgageProjection, getPayoffMonth } from './mortgage-projection';
@@ -13,6 +14,7 @@ import {
   createMockMortgageLoan,
   createMockMortgageRate,
   createMockMortgageCost,
+  createMockMortgageExtraPayment,
 } from '@/test/mocks';
 
 const REFI_START = '2025-08';
@@ -94,6 +96,15 @@ describe('mortgage-transfer-utils', () => {
     expect(
       offerOneOffCosts({ ...baseOffer, arrangementFee: 500, deedTransferFee: 44, otherOneOffCosts: 100, earlyRepaymentPenalty: 0 })
     ).toBe(644);
+  });
+
+  it('counts the payments left, fewer once an extra payment ends the loan sooner', () => {
+    const { currentInputs, realMonths } = buildCurrent();
+    expect(remainingPayments(realMonths, REFI_START)).toBe(EQUAL_TERM);
+    const extraPayments = ['loan-asp', 'loan-regular'].map((loanId) => createMockMortgageExtraPayment({ loanId, date: '2025-01', amount: 20000, mode: 'shorten-term' }));
+    const sooner = calculateMortgageProjection({ ...currentInputs, extraPayments }, '2055-12');
+    expect(remainingPayments(sooner, REFI_START)).toBeLessThan(EQUAL_TERM);
+    expect(remainingPayments(sooner, '2055-11')).toBe(1); // already paid off
   });
 
   describe('buildOfferProjectionInput', () => {

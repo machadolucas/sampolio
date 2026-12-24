@@ -151,6 +151,11 @@ function forwardActiveMonths(
   return fwd.slice(0, last + 1);
 }
 
+/** Payments left on the current mortgage from `refiStart` on, which an extra payment can shorten. */
+export function remainingPayments(months: MortgageProjectionMonth[], refiStart: YearMonth): number {
+  return Math.max(1, forwardActiveMonths(months, refiStart).length);
+}
+
 /** Per-month cumulative cost-of-borrowing (interest + fees + insurance) + totals. */
 function summarize(
   active: MortgageProjectionMonth[],

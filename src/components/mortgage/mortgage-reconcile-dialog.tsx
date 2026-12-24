@@ -22,6 +22,8 @@ interface LoanDraft {
   showSubsidy: boolean;
   remaining: number;
   repayment: number; // full bank charge (P+I + insurance + invoicing share)
+  /** The part of an estimated `repayment` that is an extra payment; not known for a recorded month. */
+  extraPayment: number;
   interest: number;
   insurance: number;
   subsidy: number;
@@ -69,6 +71,7 @@ export function MortgageReconcileDialog({
           showSubsidy: loan.kind === 'asp' && !!loan.aspSubsidy?.enabled,
           remaining: round2(lr?.endingPrincipal ?? 0),
           repayment: round2(lr?.monthlyCharge ?? 0),
+          extraPayment: lr && !lr.isActual ? round2(lr.monthlyCharge - lr.scheduledPayment - lr.insurance - lr.invoicingFeeShare) : 0,
           interest: round2(lr?.interestPaid ?? 0),
           insurance: round2(lr?.insurance ?? 0),
           subsidy: round2(lr?.subsidy ?? 0),
@@ -145,7 +148,13 @@ export function MortgageReconcileDialog({
               <div>
                 <label htmlFor={`${uid}-repayment-total-charge-${d.loanId}`} className="text-xs text-muted-foreground">Repayment (total charge)</label>
                 <InputNumber inputId={`${uid}-repayment-total-charge-${d.loanId}`} value={d.repayment} onValueChange={(e) => update(d.loanId, 'repayment', e.value ?? 0)} mode="currency" currency={currency} locale="fi-FI" className="w-full" />
-                <HelpTip text="The bank's full charge this month: principal + interest + insurance + invoicing share." />
+                <HelpTip
+                  text={
+                    d.extraPayment > 0
+                      ? `The bank's full charge this month, including your extra payment of ${formatCurrency(d.extraPayment, currency)}.`
+                      : "The bank's full charge this month: principal + interest + insurance + invoicing share."
+                  }
+                />
               </div>
               <div>
                 <label htmlFor={`${uid}-interest-paid-${d.loanId}`} className="text-xs text-muted-foreground">Interest paid</label>

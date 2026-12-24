@@ -18,7 +18,7 @@ import { MonthPicker, HelpTip } from '@/components/ui/form-primitives';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useUserProfiles } from '@/lib/hooks/use-user-profiles';
 import { formatCurrency, formatDayMonth, formatRate, formatYearMonth } from '@/lib/constants';
-import { getCurrentYearMonth } from '@/lib/projection';
+import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { calculateMortgageProjection } from '@/lib/mortgage-projection';
 import type { MortgageProjectionInputsResult } from '@/lib/actions/shared-mortgages';
 import {
@@ -32,7 +32,7 @@ import {
 } from '@/lib/actions/shared-mortgages';
 import { fetchCurrentEuribor12m } from '@/lib/actions/euribor';
 import { getAccounts } from '@/lib/actions/accounts';
-import type { SharedMortgage, Currency, FinancialAccount } from '@/types';
+import type { SharedMortgage, Currency, FinancialAccount, MortgageActualEntry } from '@/types';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 
@@ -334,6 +334,7 @@ export function ExtraPaymentDialog({
   visible,
   mortgageId,
   loans,
+  actuals,
   currency,
   onClose,
   onSaved,
@@ -341,6 +342,7 @@ export function ExtraPaymentDialog({
   visible: boolean;
   mortgageId: string;
   loans: { id: string; label: string }[];
+  actuals: MortgageActualEntry[];
   currency: Currency;
   onClose: () => void;
   onSaved: (msg: string) => void;
@@ -348,6 +350,7 @@ export function ExtraPaymentDialog({
   const uid = useId();
   const [loanId, setLoanId] = useState(loans[0]?.id ?? '');
   const [date, setDate] = useState(getCurrentYearMonth());
+  const isRecorded = actuals.some((a) => a.loanId === loanId && a.yearMonth === date);
   const [amount, setAmount] = useState<number>(0);
   const [mode, setMode] = useState<'shorten-term' | 'lower-payment'>('shorten-term');
   const [error, setError] = useState('');
@@ -393,6 +396,11 @@ export function ExtraPaymentDialog({
         <div>
           <label htmlFor={`${uid}-month`} className="text-sm font-medium">Month</label>
           <MonthPicker inputId={`${uid}-month`} value={date} onChange={setDate} />
+          {isRecorded && (
+            <HelpTip
+              text={`${formatYearMonth(date)} is already recorded. If its balance doesn't show this payment yet, it counts from ${formatYearMonth(addMonths(date, 1))}.`}
+            />
+          )}
         </div>
         <div>
           <label htmlFor={`${uid}-amount`} className="text-sm font-medium">Amount</label>

@@ -109,6 +109,40 @@ describe('explainLoanMonth', () => {
     expect(data!.payment.installment).toBeLessThan(1000);
   });
 
+  it('shows a recorded extra payment, in the charge or paid on its own', () => {
+    const extraPayments = [createMockMortgageExtraPayment({ loanId: 'loan', date: '2026-07', amount: 1000, mode: 'shorten-term' })];
+    const { row, data: forecast } = setup({ extraPayments }).at('2026-07');
+    for (const repayment of [row.monthlyCharge, Math.round((row.monthlyCharge - 1000) * 100) / 100]) {
+      const actuals = [createMockMortgageActual({ loanId: 'loan', yearMonth: '2026-07', remaining: row.endingPrincipal, repayment, interest: row.interestPaid, insurance: 20 })];
+      const { data } = setup({ extraPayments, actuals }).at('2026-07');
+      expect(data!.payment).toMatchObject({ extraPayment: 1000, installment: forecast!.payment.installment, subsidy: 0, charge: row.monthlyCharge });
+      expect(data!.check).toEqual({ status: 'match' });
+    }
+  });
+
+  it('shows an extra payment in the month it counts, when its own was recorded without it', () => {
+    const extraPayments = [createMockMortgageExtraPayment({ loanId: 'loan', date: '2026-07', amount: 1000, mode: 'shorten-term' })];
+    const { row } = setup().at('2026-07');
+    const actuals = [createMockMortgageActual({ loanId: 'loan', yearMonth: '2026-07', remaining: row.endingPrincipal, repayment: row.monthlyCharge, interest: row.interestPaid, insurance: 20 })];
+    const { at } = setup({ extraPayments, actuals });
+    expect(at('2026-07').data!.payment.extraPayment).toBe(0);
+    const { payment } = at('2026-08').data!;
+    expect(payment.extraPayment).toBe(1000);
+    expect(payment.installment + payment.extraPayment + payment.insurance + payment.invoicingFee).toBeCloseTo(payment.charge, 6);
+  });
+
+  it('tells the end the payment was set for from the end after an extra payment', () => {
+    const { at } = setup({
+      extraPayments: [createMockMortgageExtraPayment({ loanId: 'loan', date: '2026-09', amount: 20000, mode: 'shorten-term' })],
+    });
+    expect(at('2026-08').data!.term).toEqual({ clearsBy: '2046-05', endsIn: '2046-05' });
+    const { clearsBy, endsIn } = at('2026-10').data!.term!;
+    expect(clearsBy).toBe('2046-05');
+    expect(endsIn < clearsBy).toBe(true);
+    expect(at('2027-02').data!.term).toEqual({ clearsBy: endsIn, endsIn });
+    expect(setup({ loan: { paymentMode: 'fixed-payment', currentMonthlyPayment: 700 } }).at('2026-07').data!.term).toBeNull();
+  });
+
   it('says so when the count is only approximate', () => {
     const { data } = setup({ loan: { paymentDayOfMonth: undefined } }).at('2026-08');
     expect(data!.strip.from).toBeNull();

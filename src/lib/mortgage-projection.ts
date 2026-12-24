@@ -5,7 +5,8 @@
  * (e.g. an interest-subsidized ASP loan + a regular loan) from its genesis,
  * driven only by a yearly Euribor rate schedule. Interest accrues actual/360
  * between real debit dates and is rounded to the cent; payments are level
- * installments re-solved at each rate reset to keep maturity fixed (tasaerä).
+ * installments re-solved at each rate reset to keep maturity fixed (tasaerä),
+ * where maturity is the agreed one or the earlier one an extra payment bought.
  * Time-effective fee/insurance schedules and one-off extra payments are
  * supported, and an observed balance ("drift snapshot") re-bases the schedule
  * from that month forward.
@@ -276,6 +277,21 @@ function resetSegments(
 }
 
 // ============================================================
+// EXTRA PAYMENTS
+// ============================================================
+
+const totalOf = (payments: MortgageExtraPayment[]) =>
+  roundCents(payments.reduce((sum, p) => sum + p.amount, 0));
+
+/** The group whose total comes nearest to `amount`; empty when zero is at least as near. */
+function nearestGroup(groups: MortgageExtraPayment[][], amount: number): MortgageExtraPayment[] {
+  return groups.reduce<MortgageExtraPayment[]>(
+    (best, group) => (Math.abs(totalOf(group) - amount) < Math.abs(totalOf(best) - amount) ? group : best),
+    []
+  );
+}
+
+// ============================================================
 // SINGLE-LOAN PROJECTION
 // ============================================================
 
@@ -324,14 +340,31 @@ function projectLoan(
   const usesDebitDates = paymentDay !== undefined && loan.dayCount === 'actual/360';
   const debitOf = (month: YearMonth) => getDebitDate(month, paymentDay ?? 1);
 
+  const isFixedPayment = loan.paymentMode === 'fixed-payment';
+  // Maturity. Rate resets keep it; only a 'shorten-term' extra payment moves it, always earlier.
+  let lastPayment = addMonths(loan.startDate, loan.originalTermMonths - 1);
+  let installmentClearsBy = lastPayment; // the maturity the installment in force was solved for
+
   /** Level payment that clears `fromBalance` by maturity, first paid in `month`. */
   const solveFrom = (month: YearMonth, fromBalance: number, rate: number, firstInterest?: number): number => {
-    const payments = Math.max(1, loan.originalTermMonths - getMonthsBetween(loan.startDate, month));
+    const payments = Math.max(1, getMonthsBetween(month, lastPayment) + 1);
     const days = Array.from({ length: payments }, (_, i) =>
       getInterestDays(loan, addMonths(month, i - 1), addMonths(month, i))
     );
     const interest = firstInterest ?? accrueCents(toCents(fromBalance), rate, days[0]) / 100;
     return solveLevelPayment(fromBalance, rate, interest, days.slice(1));
+  };
+
+  /** Month whose payment clears what is `owed` after `month`, at an unchanged installment and rate. */
+  const payoffFrom = (month: YearMonth, owed: number, rate: number, installment: number): YearMonth => {
+    let current = month;
+    let due = toCents(owed);
+    while (due > 0 && compareYearMonths(current, lastPayment) < 0) {
+      const next = addMonths(current, 1);
+      due += accrueCents(due, rate, getInterestDays(loan, current, next)) - toCents(installment);
+      current = next;
+    }
+    return current;
   };
 
   let currentDate = loan.startDate;
@@ -340,6 +373,8 @@ function projectLoan(
   const step = createMonthStepper(); // forward-only, bounded (on top of the term guard)
   let prevRate = NaN;
   const history: InterestPeriod[] = []; // past interest periods, for rate-reset catch-ups
+  // Extra payments their own month was recorded without: they were paid after its charge.
+  let late: MortgageExtraPayment[] = [];
   // The level installment, before any ASP subsidy. null ⇒ solve it when needed.
   let levelPayment: number | null = loan.currentMonthlyPayment ?? null;
 
@@ -349,7 +384,10 @@ function projectLoan(
   while (compareYearMonths(currentDate, endDate) <= 0 && balance > 0.005 && guard-- > 0) {
     // Apply a drift correction at the start of its month.
     const snap = snapByMonth.get(currentDate);
-    if (snap != null) balance = roundCents(snap);
+    if (snap != null) {
+      balance = roundCents(snap);
+      late = []; // an observed balance already holds them
+    }
 
     const startingPrincipal = balance;
     const rate = getEffectiveAnnualRate(loan, rates, currentDate);
@@ -390,7 +428,11 @@ function projectLoan(
     );
 
     // The bank only changes the installment at a reset — between resets it's fixed.
-    if (rateChanged && loan.paymentMode !== 'fixed-payment') levelPayment = null;
+    if (rateChanged && !isFixedPayment) levelPayment = null;
+    if (levelPayment === null) installmentClearsBy = lastPayment;
+
+    const own = extrasByMonth.get(currentDate) ?? [];
+    let counted: MortgageExtraPayment[] = [...late, ...own]; // what comes off the balance this month
 
     let interestPaid: number;
     let subsidy: number;
@@ -401,7 +443,6 @@ function projectLoan(
     let endingPrincipal: number;
     let monthlyCharge: number; // full bank charge: P+I + invoicing share + insurance + extra
     let installment: number; // principal + interest before subsidy
-    let recomputeAfter = false;
 
     if (actual) {
       // Recorded actual: use the bank's real figures verbatim.
@@ -412,6 +453,15 @@ function projectLoan(
       principalPaid = Math.max(0, startingPrincipal - endingPrincipal);
       monthlyCharge = actual.repayment; // full bank charge incl insurance + invoicing share
       scheduledPayment = Math.max(0, monthlyCharge - insurance - invShare); // P+I paid
+      if (counted.length > 0) {
+        // The charge holds an extra payment, or leaves it out when the bank booked it on its
+        // own; the balance shows it, or doesn't yet. What goes beyond the installment tells.
+        const groups = [own, late, counted];
+        const expected = (levelPayment ?? solveFrom(currentDate, balance, rate, interestAccrued)) - subsidy;
+        scheduledPayment = roundCents(scheduledPayment - totalOf(nearestGroup(groups, scheduledPayment - expected)));
+        counted = nearestGroup(groups, principalPaid - (scheduledPayment - interestPaid));
+        extraPayment = Math.min(totalOf(counted), principalPaid);
+      }
       // Carry the bank's installment forward — forecasts hold it until the next reset.
       installment = roundCents(scheduledPayment + subsidy);
       levelPayment = installment;
@@ -419,8 +469,7 @@ function projectLoan(
       levelPayment ??= solveFrom(currentDate, balance, rate, interestAccrued);
       subsidy = ruleSubsidy;
       interestPaid = roundCents(interestAccrued - subsidy);
-      installment =
-        loan.paymentMode === 'fixed-payment' ? loan.currentMonthlyPayment ?? levelPayment : levelPayment;
+      installment = isFixedPayment ? loan.currentMonthlyPayment ?? levelPayment : levelPayment;
       // The payoff month only charges what is left: the remaining balance plus
       // this month's interest (after a shorten-term extra payment, in
       // fixed-payment mode, or the slightly smaller last installment).
@@ -429,18 +478,24 @@ function projectLoan(
       // The subsidy lowers what is charged; it does not pay the loan off faster.
       scheduledPayment = roundCents(installment - subsidy);
 
-      const extras = extrasByMonth.get(currentDate);
-      if (extras) {
-        for (const e of extras) {
-          const applied = roundCents(Math.max(0, Math.min(balance - principalPaid, e.amount)));
-          extraPayment += applied;
-          principalPaid += applied;
-          if (e.mode === 'lower-payment') recomputeAfter = true;
-        }
-      }
+      extraPayment = roundCents(Math.min(balance - principalPaid, totalOf(counted)));
+      principalPaid = roundCents(principalPaid + extraPayment);
       endingPrincipal = roundCents(Math.max(0, startingPrincipal - principalPaid));
       insurance = getEffectiveCost(costs, 'loan-insurance', loan.id, currentDate);
-      monthlyCharge = scheduledPayment + invShare + insurance + extraPayment;
+      // A late extra payment left the account before this charge.
+      monthlyCharge = scheduledPayment + invShare + insurance + Math.max(0, extraPayment - totalOf(late));
+    }
+    late = own.filter((p) => !counted.includes(p));
+
+    // From the next payment on, an extra payment ends the loan sooner at the same installment
+    // ('shorten-term') or shrinks the installment and keeps the end ('lower-payment').
+    if (extraPayment > 0 && !isFixedPayment) {
+      const toLower = totalOf(counted.filter((p) => p.mode === 'lower-payment'));
+      if (toLower < extraPayment) {
+        const sooner = payoffFrom(currentDate, endingPrincipal + toLower, rate, levelPayment);
+        if (compareYearMonths(sooner, lastPayment) < 0) lastPayment = sooner;
+      }
+      if (toLower > 0) levelPayment = null;
     }
 
     const isWeekendDebit = nominal.getDay() === 0 || nominal.getDay() === 6;
@@ -473,12 +528,10 @@ function projectLoan(
           interest: interestAccrued,
           subsidy: ruleSubsidy,
           installment,
+          term: isFixedPayment ? null : { clearsBy: installmentClearsBy, endsIn: lastPayment },
         },
       },
     });
-
-    // A 'lower-payment' extra keeps the maturity but shrinks future installments.
-    if (recomputeAfter && loan.paymentMode !== 'fixed-payment') levelPayment = null;
 
     history.push(period);
     balance = endingPrincipal;

@@ -232,7 +232,7 @@ export function PrincipalInterestChart({ months, currency }: { months: MortgageP
   const { demoMasked } = useAppContext() ?? {};
   const description = useMemo(() => {
     if (months.length === 0) return [];
-    const principal = months.reduce((s, m) => s + m.loans.reduce((a, l) => a + l.principalPaid + l.extraPayment, 0), 0);
+    const principal = months.reduce((s, m) => s + m.loans.reduce((a, l) => a + l.principalPaid, 0), 0);
     const interest = months.reduce((s, m) => s + m.totalInterest, 0);
     return describePrincipalInterest(principal, interest, (n) => formatCurrency(n, currency));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
@@ -245,9 +245,8 @@ export function PrincipalInterestChart({ months, currency }: { months: MortgageP
   const byYear = new Map<number, { principal: number; interest: number }>();
   for (const m of months) {
     const acc = byYear.get(m.year) ?? { principal: 0, interest: 0 };
-    // principalPaidTotal is cumulative; use per-month principal via cumulative delta is complex,
-    // so derive from per-loan principalPaid summed.
-    const principal = m.loans.reduce((s, l) => s + l.principalPaid + l.extraPayment, 0);
+    // principalPaid already holds any extra payment.
+    const principal = m.loans.reduce((s, l) => s + l.principalPaid, 0);
     acc.principal += principal;
     acc.interest += m.totalInterest;
     byYear.set(m.year, acc);
@@ -364,7 +363,7 @@ export function PaymentBreakdownChart({ month, currency }: { month: MortgageProj
   const { demoMasked } = useAppContext() ?? {};
   const description = useMemo(() => {
     if (!month) return [];
-    const principalPaid = month.loans.reduce((s, l) => s + l.principalPaid + l.extraPayment, 0);
+    const principalPaid = month.loans.reduce((s, l) => s + l.principalPaid, 0);
     return describePaymentBreakdown(
       [
         { label: 'Principal', value: principalPaid },
@@ -381,7 +380,7 @@ export function PaymentBreakdownChart({ month, currency }: { month: MortgageProj
     { shape: 'dot', color: RED, text: 'Interest is the bank\'s fee; principal shrinks the loan.' },
   ];
   if (!month) return <EmptyState label="No payment this month." />;
-  const principal = month.loans.reduce((s, l) => s + l.principalPaid + l.extraPayment, 0);
+  const principal = month.loans.reduce((s, l) => s + l.principalPaid, 0);
   const segments = [
     { label: 'Principal', value: principal, color: GREEN },
     { label: 'Interest', value: month.totalInterest, color: RED },

@@ -155,7 +155,7 @@ export function LoanTermsDialog({
                       value={draft.lastPayment}
                       onChange={(lastPayment) => update(loan.id, { lastPayment })}
                     />
-                    <HelpTip text="The final month in the bank's payment plan." />
+                    <HelpTip text="The final month in the bank's payment plan. No need to change it after an extra payment." />
                   </div>
                 </div>
               </fieldset>

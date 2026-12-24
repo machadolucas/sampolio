@@ -986,6 +986,13 @@ export interface MortgageLoanCalculation {
   interest: number; // sum of the segments, before any subsidy
   subsidy: number; // by the rule; negative when a catch-up takes earlier subsidy back
   installment: number; // principal + interest, before any subsidy
+  term: MortgageInstallmentTerm | null; // null in fixed-payment mode, which aims at no end month
+}
+
+/** The two differ from a 'shorten-term' extra payment until the next rate change. */
+export interface MortgageInstallmentTerm {
+  clearsBy: YearMonth; // last payment month the installment was set for
+  endsIn: YearMonth; // last payment month the loan is heading for
 }
 
 export interface MortgageLoanProjectionMonth {
@@ -998,10 +1005,10 @@ export interface MortgageLoanProjectionMonth {
   subsidy: number; // ASP subsidy applied this month (lowers the charge, not the principal)
   interestPaid: number; // interestAccrued - subsidy
   principalPaid: number;
-  extraPayment: number;
+  extraPayment: number; // part of principalPaid
   insurance: number; // monthly insurance for this loan
   invoicingFeeShare: number; // this loan's share of the invoicing fee
-  monthlyCharge: number; // total bank charge for the loan = P+I + invoicing share + insurance + extra
+  monthlyCharge: number; // total bank charge for the loan = P+I + invoicing share + insurance + extra (unless paid on its own)
   endingPrincipal: number;
   isActual: boolean; // true when this row came from a recorded actual
   calc?: MortgageLoanCalculation; // absent for months the loan isn't running

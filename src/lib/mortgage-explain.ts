@@ -10,6 +10,7 @@
 
 import { addDays, format, isWeekend, parseISO } from 'date-fns';
 import type {
+  MortgageInstallmentTerm,
   MortgageInterestSegment,
   MortgageLoan,
   MortgageLoanProjectionMonth,
@@ -65,6 +66,7 @@ export interface LoanMonthExplanation {
     /** 0–1, interest's part of the installment. */
     interestFraction: number;
   };
+  term: MortgageInstallmentTerm | null;
   check: RuleCheck;
 }
 
@@ -153,7 +155,7 @@ export function explainLoanMonth(
       Math.abs(row.interestPaid - calc.interest) <= Math.abs(afterSubsidy - calc.interest)
         ? row.interestPaid
         : afterSubsidy;
-    subsidy = cents(principal + interest + row.extraPayment + row.insurance + row.invoicingFeeShare - row.monthlyCharge);
+    subsidy = cents(principal + interest - row.scheduledPayment);
   }
   const installment = cents(principal + interest);
 
@@ -188,11 +190,13 @@ export function explainLoanMonth(
       subsidy,
       insurance: row.insurance,
       invoicingFee: row.invoicingFeeShare,
-      charge: row.monthlyCharge,
+      // Not `monthlyCharge`, which leaves out an extra payment made on its own.
+      charge: cents(row.scheduledPayment + row.extraPayment + row.insurance + row.invoicingFeeShare),
       owedBefore: row.startingPrincipal,
       owedAfter: row.endingPrincipal,
       interestFraction: installment > 0 ? Math.min(1, Math.max(0, interest / installment)) : 0,
     },
+    term: calc.term,
     check,
   };
 }
