@@ -73,7 +73,7 @@ export function parseCsv(text: string): string[][] {
 }
 
 /**
- * Lenient amount → integer cents. Handles "1234.56", "98,90", "1.234,56" and
+ * Lenient amount → integer cents. Handles "1234.56", "93,20", "1.234,56" and
  * "1,234.56" (the last separator is the decimal), strips currency symbols and
  * the Unicode minus. Returns null when not a number.
  */

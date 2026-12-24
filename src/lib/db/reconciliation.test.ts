@@ -32,15 +32,15 @@ describe('createBalanceSnapshot — last-write-wins per entity/month', () => {
 
   it('lets a bank-sync supersede an older manual snapshot for the same month', async () => {
     // User reconciled June by hand before linking the bank.
-    await createBalanceSnapshot(userId, 'cash-account', entityId, '2026-06', 9329.34, 9329.34, 'manual');
+    await createBalanceSnapshot(userId, 'cash-account', entityId, '2026-06', 4210.5, 4210.5, 'manual');
     // The bank then syncs the real current balance for June.
-    const synced = await createBalanceSnapshot(userId, 'cash-account', entityId, '2026-06', 9300, 9263.74, 'bank-sync');
+    const synced = await createBalanceSnapshot(userId, 'cash-account', entityId, '2026-06', 4200, 4185.25, 'bank-sync');
 
     expect(synced.source).toBe('bank-sync');
-    expect(synced.actualBalance).toBe(9263.74);
+    expect(synced.actualBalance).toBe(4185.25);
 
     const latest = await getLatestSnapshot(userId, 'cash-account', entityId);
-    expect(latest?.actualBalance).toBe(9263.74);
+    expect(latest?.actualBalance).toBe(4185.25);
     expect(latest?.source).toBe('bank-sync');
 
     // Still exactly one snapshot for that month (overwrite in place, not append).
@@ -49,11 +49,11 @@ describe('createBalanceSnapshot — last-write-wins per entity/month', () => {
   });
 
   it('lets a later manual reconciliation override the bank value (user correction)', async () => {
-    const corrected = await createBalanceSnapshot(userId, 'cash-account', entityId, '2026-06', 9300, 9999, 'manual');
+    const corrected = await createBalanceSnapshot(userId, 'cash-account', entityId, '2026-06', 4200, 4999, 'manual');
     expect(corrected.source).toBe('manual');
 
     const latest = await getLatestSnapshot(userId, 'cash-account', entityId);
-    expect(latest?.actualBalance).toBe(9999);
+    expect(latest?.actualBalance).toBe(4999);
   });
 
   it('never overwrites a different (historical) month when the bank syncs the current one', async () => {

@@ -22,12 +22,12 @@ import {
 } from '@/test/mocks';
 import type { MortgageRateEntry } from '@/types';
 
-// Four Euribor resets (stored EXCLUDING the 0.4% margin), one per December.
+// Four Euribor resets (stored EXCLUDING the 0.5% margin), one per November.
 const RATES: MortgageRateEntry[] = [
-  createMockMortgageRate({ effectiveDate: '2022-12', euriborRate: 2.963 }), // 3.363%
-  createMockMortgageRate({ effectiveDate: '2023-12', euriborRate: 3.644 }), // 4.044%
-  createMockMortgageRate({ effectiveDate: '2024-12', euriborRate: 2.405 }), // 2.805%
-  createMockMortgageRate({ effectiveDate: '2025-12', euriborRate: 2.31 }), //  2.71%
+  createMockMortgageRate({ effectiveDate: '2022-11', euriborRate: 3.0 }), // 3.5%
+  createMockMortgageRate({ effectiveDate: '2023-11', euriborRate: 3.4 }), // 3.9%
+  createMockMortgageRate({ effectiveDate: '2024-11', euriborRate: 2.6 }), // 3.1%
+  createMockMortgageRate({ effectiveDate: '2025-11', euriborRate: 2.1 }), // 2.6%
 ];
 
 function buildInput(overrides?: Partial<MortgageProjectionInput>): MortgageProjectionInput {
@@ -35,10 +35,10 @@ function buildInput(overrides?: Partial<MortgageProjectionInput>): MortgageProje
     mortgage: createMockSharedMortgage(),
     rates: RATES,
     costs: [
-      createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2023-02', amount: 5.4 }),
-      createMockMortgageCost({ type: 'service-fee', effectiveDate: '2023-02', amount: 2.5 }),
-      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-asp', effectiveDate: '2023-04', amount: 36.65 }),
-      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-regular', effectiveDate: '2023-04', amount: 40.05 }),
+      createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2023-05', amount: 4 }),
+      createMockMortgageCost({ type: 'service-fee', effectiveDate: '2023-05', amount: 2 }),
+      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-asp', effectiveDate: '2023-07', amount: 21 }),
+      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-regular', effectiveDate: '2023-07', amount: 24 }),
     ],
     extraPayments: [],
     snapshots: [],
@@ -82,16 +82,16 @@ describe('mortgage-projection engine', () => {
 
   describe('rate & cost lookups', () => {
     it('picks the most recent effective rate and adds the margin', () => {
-      expect(getEffectiveAnnualRate({ margin: 0.4 }, RATES, '2025-06')).toBeCloseTo(2.805, 6);
-      expect(getEffectiveAnnualRate({ margin: 0.4 }, RATES, '2026-06')).toBeCloseTo(2.71, 6);
+      expect(getEffectiveAnnualRate({ margin: 0.5 }, RATES, '2025-06')).toBeCloseTo(3.1, 6);
+      expect(getEffectiveAnnualRate({ margin: 0.5 }, RATES, '2026-06')).toBeCloseTo(2.6, 6);
     });
     it('a fee change applies only from its effective month forward', () => {
       const costs = [
-        createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2023-02', amount: 5.4 }),
-        createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2026-01', amount: 7.0 }),
+        createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2023-05', amount: 4 }),
+        createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2026-01', amount: 5 }),
       ];
-      expect(getEffectiveCost(costs, 'invoicing-fee', undefined, '2025-12')).toBe(5.4);
-      expect(getEffectiveCost(costs, 'invoicing-fee', undefined, '2026-01')).toBe(7.0);
+      expect(getEffectiveCost(costs, 'invoicing-fee', undefined, '2025-12')).toBe(4);
+      expect(getEffectiveCost(costs, 'invoicing-fee', undefined, '2026-01')).toBe(5);
       expect(getEffectiveCost(costs, 'invoicing-fee', undefined, '2022-01')).toBe(0);
     });
   });
@@ -100,7 +100,7 @@ describe('mortgage-projection engine', () => {
     const months = calculateMortgageProjection(buildInput(), '2050-12');
 
     it('starts at genesis with the full borrowed balance', () => {
-      expect(months[0].yearMonth).toBe('2023-02');
+      expect(months[0].yearMonth).toBe('2023-05');
       expect(months[0].totalRemaining).toBeGreaterThan(217000);
       expect(months[0].totalRemaining).toBeLessThanOrEqual(220000);
     });
@@ -120,7 +120,7 @@ describe('mortgage-projection engine', () => {
     it('balance decreases monotonically and pays off near the term', () => {
       const payoff = getPayoffMonth(months);
       expect(payoff).not.toBeNull();
-      // ~25 years from early-2023 genesis → late 2040s.
+      // ~25 years from the 2023 genesis → late 2040s.
       expect(payoff! >= '2046-01' && payoff! <= '2049-12').toBe(true);
     });
 
@@ -162,7 +162,7 @@ describe('mortgage-projection engine', () => {
   });
 
   describe('ASP subsidy', () => {
-    it('is zero at sub-threshold rates (2.71% < 3.8%)', () => {
+    it('is zero at sub-threshold rates (2.6% < 3.8%)', () => {
       const months = calculateMortgageProjection(buildInput(), '2030-12');
       const totalSubsidy = months.reduce((s, m) => s + m.totalSubsidy, 0);
       expect(totalSubsidy).toBe(0);
@@ -176,7 +176,7 @@ describe('mortgage-projection engine', () => {
         subsidyShare: 0.7,
         eligibilityYears: 10,
       };
-      const rates = [createMockMortgageRate({ effectiveDate: '2022-12', euriborRate: 4.6 })]; // 5.0% total
+      const rates = [createMockMortgageRate({ effectiveDate: '2022-11', euriborRate: 4.5 })]; // 5.0% total
       const months = calculateMortgageProjection(buildInput({ mortgage, rates }), '2026-12');
       const aspRow = months[2].loans.find((l) => l.loanId === 'loan-asp')!;
       const regularRow = months[2].loans.find((l) => l.loanId === 'loan-regular')!;
@@ -272,7 +272,7 @@ describe('mortgage-projection engine', () => {
         rates: [createMockMortgageRate({ effectiveDate: '2025-12', euriborRate: 0 })],
         costs: [
           createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2026-01', amount: 5 }),
-          createMockMortgageCost({ type: 'service-fee', effectiveDate: '2026-01', amount: 2.5 }),
+          createMockMortgageCost({ type: 'service-fee', effectiveDate: '2026-01', amount: 2 }),
         ],
         extraPayments: [],
         snapshots: [],
@@ -288,7 +288,7 @@ describe('mortgage-projection engine', () => {
       expect(feb.principalPaid).toBeCloseTo(400, 6);
       expect(feb.monthlyCharge).toBeCloseTo(405, 6); // 400 + invoicing fee
       const alex = at('2026-02').members.find((p) => p.userId === 'alex')!;
-      expect(alex.monthlyDeposit).toBeCloseTo(0.5 * 405 + 2.5, 6);
+      expect(alex.monthlyDeposit).toBeCloseTo(0.5 * 405 + 2, 6);
     });
 
     it('stops the invoicing and service fees once every loan is paid off', () => {

@@ -262,7 +262,7 @@ describe('calculateRetrospective', () => {
       // May (a retro month): same bill fingerprint, no credit of its own.
       tx({
         bookingDate: '2026-05-02',
-        amount: -589.23,
+        amount: -612.5,
         counterpartyName: 'Example Bank Plc',
         remittanceInfo: '1000000001\ninvoice 88123',
       }),
@@ -278,7 +278,7 @@ describe('calculateRetrospective', () => {
     expect(may.expenseBreakdown.find((i) => i.name === 'Example Bank Plc')).toBeUndefined();
     const cardLine = may.expenseBreakdown.find((i) => i.source === 'credit-card');
     expect(cardLine?.itemId).toBe('card-one');
-    expect(cardLine?.amount).toBeCloseTo(589.23, 6);
+    expect(cardLine?.amount).toBeCloseTo(612.5, 6);
   });
 
   it('produces identical output whether cardPayments is omitted or empty (backward compatible)', () => {

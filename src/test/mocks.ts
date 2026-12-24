@@ -236,10 +236,10 @@ export function createMockMortgageLoan(overrides?: Partial<MortgageLoan>): Mortg
     label: 'Regular loan',
     kind: 'regular',
     initialPrincipal: 120000,
-    startDate: '2023-02',
+    startDate: '2023-05',
     originalTermMonths: 300,
     paymentMode: 'annuity-fixed-term',
-    margin: 0.4,
+    margin: 0.5,
     dayCount: 'actual/360',
     ...overrides,
   };
@@ -302,8 +302,8 @@ export function createMockMortgageRate(overrides?: Partial<MortgageRateEntry>): 
   return {
     id: uuidv4(),
     mortgageId: 'test-mortgage',
-    effectiveDate: '2022-12',
-    euriborRate: 2.963, // + 0.4 margin = 3.363% total
+    effectiveDate: '2022-11',
+    euriborRate: 3.0, // + 0.5 margin = 3.5% total
     createdAt: now,
     ...overrides,
   };
@@ -314,8 +314,8 @@ export function createMockMortgageCost(overrides?: Partial<MortgageCostEntry>): 
     id: uuidv4(),
     mortgageId: 'test-mortgage',
     type: 'invoicing-fee',
-    effectiveDate: '2023-02',
-    amount: 5.4,
+    effectiveDate: '2023-05',
+    amount: 4,
     createdAt: now,
     ...overrides,
   };
@@ -344,7 +344,7 @@ export function createMockMortgageSnapshot(
     mortgageId: 'test-mortgage',
     loanId: 'loan-regular',
     yearMonth: '2025-06',
-    actualBalance: 145000,
+    actualBalance: 112000,
     createdAt: now,
     ...overrides,
   };
@@ -357,7 +357,7 @@ export function createMockMortgageActual(
     id: uuidv4(),
     mortgageId: 'test-mortgage',
     loanId: 'loan-asp',
-    yearMonth: '2023-02',
+    yearMonth: '2023-05',
     remaining: 100000,
     repayment: 450.0,
     interest: 448.0,

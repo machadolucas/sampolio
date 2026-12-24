@@ -423,10 +423,10 @@ describe('calculateWealthProjection', () => {
 
   describe('shared mortgage integration', () => {
     const rates = [
-      createMockMortgageRate({ effectiveDate: '2022-12', euriborRate: 2.963 }),
-      createMockMortgageRate({ effectiveDate: '2023-12', euriborRate: 3.644 }),
-      createMockMortgageRate({ effectiveDate: '2024-12', euriborRate: 2.405 }),
-      createMockMortgageRate({ effectiveDate: '2025-12', euriborRate: 2.31 }),
+      createMockMortgageRate({ effectiveDate: '2022-11', euriborRate: 3.0 }),
+      createMockMortgageRate({ effectiveDate: '2023-11', euriborRate: 3.4 }),
+      createMockMortgageRate({ effectiveDate: '2024-11', euriborRate: 2.6 }),
+      createMockMortgageRate({ effectiveDate: '2025-11', euriborRate: 2.1 }),
     ];
     const mortgageMonths = calculateMortgageProjection(
       { mortgage: createMockSharedMortgage(), rates, costs: [], extraPayments: [], snapshots: [] },

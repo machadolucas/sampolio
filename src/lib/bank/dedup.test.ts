@@ -532,28 +532,28 @@ describe('mergeTransactions — stale pending pruning (window given)', () => {
     expect(res.merged).toHaveLength(1);
   });
 
-  it('real case: counterparty rewritten on booking → fuzzy-promote the pending, no double count', () => {
+  it('counterparty rewritten on booking → fuzzy-promote the pending, no double count', () => {
     // Stored: a pending "MERCHANT X" neither key-based promotion can match — the
     // booked twin arrives with a rewritten counterparty ("UNKNOWN*MERCHANT X"),
     // so its synthetic key differs. Same amount within the date bounds ⇒ the
     // fuzzy path claims it, which beats prune-then-re-add (the id survives).
     const strandedPending = tx({
-      id: 'pending-188',
-      dedupKey: syntheticDedupKey({ amount: -95.40, currency: 'EUR', counterpartyName: 'MERCHANT X', valueDate: '2026-07-01' }),
+      id: 'pending-x',
+      dedupKey: syntheticDedupKey({ amount: -95.40, currency: 'EUR', counterpartyName: 'MERCHANT X', valueDate: '2026-07-02' }),
       entryReference: undefined,
       status: 'pending',
       amount: -95.40,
       counterpartyName: 'MERCHANT X',
-      valueDate: '2026-07-01',
-      bookingDate: '2026-07-01',
+      valueDate: '2026-07-02',
+      bookingDate: '2026-07-02',
     });
     const bookedTwin = tx({
-      dedupKey: 'entryref-booked-188',
-      entryReference: 'entryref-booked-188',
+      dedupKey: 'entryref-booked-x',
+      entryReference: 'entryref-booked-x',
       status: 'booked',
       amount: -95.40,
       counterpartyName: 'UNKNOWN*MERCHANT X', // rewritten → synthetic key differs
-      bookingDate: '2026-07-01',
+      bookingDate: '2026-07-02',
     });
     const res = mergeTransactions([strandedPending], [bookedTwin], now, window);
     expect(res.updated).toBe(1);
@@ -561,8 +561,8 @@ describe('mergeTransactions — stale pending pruning (window given)', () => {
     expect(res.removed).toBe(0);
     expect(res.merged).toHaveLength(1); // only the booked row survives — no phantom
     expect(res.merged[0].status).toBe('booked');
-    expect(res.merged[0].dedupKey).toBe('entryref-booked-188');
-    expect(res.merged[0].id).toBe('pending-188');
+    expect(res.merged[0].dedupKey).toBe('entryref-booked-x');
+    expect(res.merged[0].id).toBe('pending-x');
   });
 
   it('prunes only stale pendings while keeping booked + confirmed + out-of-window', () => {

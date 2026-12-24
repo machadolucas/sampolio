@@ -23,9 +23,9 @@ describe('parseCsv (RFC4180)', () => {
 
 describe('parseAmountToCents', () => {
   it('parses dot-decimal, comma-decimal and thousands forms', () => {
-    expect(parseAmountToCents('197.80')).toBe(19780);
-    expect(parseAmountToCents('-98.90')).toBe(-9890);
-    expect(parseAmountToCents('98,90')).toBe(9890);
+    expect(parseAmountToCents('186.40')).toBe(18640);
+    expect(parseAmountToCents('-93.20')).toBe(-9320);
+    expect(parseAmountToCents('93,20')).toBe(9320);
     expect(parseAmountToCents('1.234,56')).toBe(123456);
     expect(parseAmountToCents('1,234.56')).toBe(123456);
     expect(parseAmountToCents('54321.07')).toBe(5432107);
@@ -38,10 +38,10 @@ describe('parseSplitwiseCsv', () => {
   const csv = [
     'Date,Description,Category,Cost,Currency,Alex Rivera,Sam Chen',
     '',
-    '2022-11-25,Desk lamp,Furniture,200.00,EUR,-100.00,100.00',
-    '2023-12-01,"Gifts, wrapping, and cards",Gifts,50.00,EUR,-25.00,25.00',
-    '2022-12-01,Alex R. paid Sam C.,Payment,250.00,EUR,250.00,-250.00',
-    '2026-07-01,Total balance, , ,EUR,-1500.00,1500.00',
+    '2023-01-19,Bookshelf,Furniture,180.00,EUR,-90.00,90.00',
+    '2024-01-11,"Gifts, wrapping, and cards",Gifts,50.00,EUR,-25.00,25.00',
+    '2023-02-02,Alex R. paid Sam C.,Payment,240.00,EUR,240.00,-240.00',
+    '2024-01-25,Total balance, , ,EUR,-600.00,600.00',
     '',
   ].join('\n');
 
@@ -55,21 +55,21 @@ describe('parseSplitwiseCsv', () => {
   it('keeps quoted-comma descriptions intact and copies signed net cents', () => {
     const res = parseSplitwiseCsv(csv);
     expect(res.rows[0]).toMatchObject({
-      description: 'Desk lamp',
+      description: 'Bookshelf',
       category: 'Furniture',
-      amountCents: 20000,
-      netByColumn: [-10000, 10000],
+      amountCents: 18000,
+      netByColumn: [-9000, 9000],
       isPayment: false,
     });
     expect(res.rows[1].description).toBe('Gifts, wrapping, and cards');
-    expect(res.rows[2]).toMatchObject({ isPayment: true, netByColumn: [25000, -25000] });
+    expect(res.rows[2]).toMatchObject({ isPayment: true, netByColumn: [24000, -24000] });
   });
 
   it('rejects a mixed-currency file outright', () => {
     const mixed = [
       'Date,Description,Category,Cost,Currency,Alex Rivera,Sam Chen',
-      '2022-11-25,Lamps,Furniture,200.00,EUR,-100.00,100.00',
-      '2022-11-26,Dinner,Food,80.00,SEK,-40.00,40.00',
+      '2023-01-19,Shelves,Furniture,180.00,EUR,-90.00,90.00',
+      '2023-01-23,Dinner,Food,80.00,SEK,-40.00,40.00',
     ].join('\n');
     const res = parseSplitwiseCsv(mixed);
     expect(res.rows).toHaveLength(0);
@@ -89,10 +89,10 @@ describe('column → member mapping', () => {
   });
 
   it('derives payment parties from the column signs', () => {
-    expect(paymentParties([25000, -25000], ['alex', 'sam'])).toEqual({
+    expect(paymentParties([24000, -24000], ['alex', 'sam'])).toEqual({
       fromUserId: 'alex',
       toUserId: 'sam',
-      amountCents: 25000,
+      amountCents: 24000,
     });
   });
 });

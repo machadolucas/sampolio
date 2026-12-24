@@ -9,7 +9,7 @@ describe('matchesTransaction', () => {
     expect(match({ query: 'helsinki kahvila' })).toBe(true);
     expect(match({ query: 'ääni' })).toBe(true);
     expect(match({ query: '12345672' })).toBe(true);
-    expect(match({ query: 'kahvila tampere' })).toBe(false);
+    expect(match({ query: 'kahvila turku' })).toBe(false);
   });
 
   it('finds an amount typed the Finnish or English way, from its first digits', () => {

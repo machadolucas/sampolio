@@ -34,11 +34,11 @@ describe('buildMortgageSankeySnapshot', () => {
   const mortgage = createMockSharedMortgage();
   const input = {
     mortgage,
-    rates: [createMockMortgageRate({ effectiveDate: '2022-12', euriborRate: 2.963 })],
+    rates: [createMockMortgageRate({ effectiveDate: '2022-11', euriborRate: 3.0 })],
     costs: [
-      createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2023-02', amount: 5.4 }),
-      createMockMortgageCost({ type: 'service-fee', effectiveDate: '2023-02', amount: 2.5 }),
-      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-asp', effectiveDate: '2023-04', amount: 36.65 }),
+      createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2023-05', amount: 4 }),
+      createMockMortgageCost({ type: 'service-fee', effectiveDate: '2023-05', amount: 2 }),
+      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-asp', effectiveDate: '2023-07', amount: 21 }),
     ],
     extraPayments: [],
     snapshots: [],
@@ -133,10 +133,10 @@ describe('isEuriborUpdateDue', () => {
 describe('suggestRateMonth', () => {
   const rates = (...months: string[]) => months.map((effectiveDate) => createMockMortgageRate({ effectiveDate }));
   it('repeats the delay of earlier resets', () => {
-    expect(suggestRateMonth(rates('2023-02', '2025-02', '2026-02'), '2026-12')).toBe('2027-02');
+    expect(suggestRateMonth(rates('2022-03', '2024-03', '2025-03'), '2025-12')).toBe('2026-03');
     expect(suggestRateMonth(rates('2023-05', '2025-06'), '2026-06')).toBe('2026-06');
   });
   it('falls back to the reset month when only the first rate is known', () => {
-    expect(suggestRateMonth(rates('2023-02'), '2026-12')).toBe('2026-12');
+    expect(suggestRateMonth(rates('2022-03'), '2025-12')).toBe('2025-12');
   });
 });

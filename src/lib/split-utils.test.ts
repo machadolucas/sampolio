@@ -27,9 +27,9 @@ const members = (...ids: string[]): SplitGroupMember[] =>
 
 describe('cents helpers', () => {
   it('round-trips drift-free', () => {
-    expect(toCents(98.9)).toBe(9890);
+    expect(toCents(33.12)).toBe(3312);
     expect(toCents(0.1 + 0.2)).toBe(30);
-    expect(fromCents(9890)).toBe(98.9);
+    expect(fromCents(3312)).toBe(33.12);
   });
 });
 
@@ -84,7 +84,7 @@ describe('resolveSplit', () => {
 
 describe('paymentNet', () => {
   it('payer gains, payee loses (matches the Splitwise export sign)', () => {
-    expect(paymentNet(A, B, 25389)).toEqual({ [A]: 25389, [B]: -25389 });
+    expect(paymentNet(A, B, 24150)).toEqual({ [A]: 24150, [B]: -24150 });
     expect(paymentNet(A, A, 100)).toEqual({});
   });
 });
@@ -205,7 +205,7 @@ describe('isAnyRecurrenceDue', () => {
 describe('guessCategory', () => {
   it('maps common merchants', () => {
     expect(guessCategory('S market')).toBe('Groceries');
-    expect(guessCategory('Lunch Puisto')).toBe('Dining out');
+    expect(guessCategory('Lunch with Sam')).toBe('Dining out');
     expect(guessCategory('Ikea sofa')).toBe('Furniture');
     expect(guessCategory('Something obscure')).toBe('General');
     expect(guessCategory('K-Citymarket')).toBe('Groceries');

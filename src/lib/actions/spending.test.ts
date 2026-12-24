@@ -36,7 +36,7 @@ beforeEach(() => {
   h.userId = 'alex';
   h.items = [];
   h.connections = [{ id: 'c', linkedAccounts: [{ id: 'card', accountRole: 'credit-card', currency: 'EUR', name: 'Visa' }] }];
-  h.ledgers = { card: [tx('t1', 'PRISMA KALEVA 123', '2026-12-10', -40), tx('old', 'PRISMA', '2025-01-10', -10)] };
+  h.ledgers = { card: [tx('t1', 'PRISMA MALLILA 123', '2026-12-10', -40), tx('old', 'PRISMA', '2025-01-10', -10)] };
   h.deleteRule.mockResolvedValue(true);
   return () => vi.useRealTimers();
 });
@@ -66,7 +66,7 @@ describe('categorizeTransaction', () => {
 
   it('stores a rule for the shop, named from the ledger, and drops the single choice', async () => {
     await categorizeTransaction({ linkedAccountId: 'card', txId: 't1', category: 'Pets', applyToShop: true });
-    expect(h.setRule).toHaveBeenCalledWith('alex', expect.objectContaining({ merchantKey: 'prisma kaleva', category: 'Pets' }));
+    expect(h.setRule).toHaveBeenCalledWith('alex', expect.objectContaining({ merchantKey: 'prisma mallila', category: 'Pets' }));
     expect(h.setCategory).toHaveBeenCalledWith('alex', 'card', 't1', null);
   });
 

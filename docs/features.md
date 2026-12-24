@@ -171,7 +171,7 @@ generated expenses after it."); the detail page's rule list shows "· until {dat
   (member columns are signed net balances summing to ~0), skips blank separator rows and
   the trailing `Total balance` footer, flags `Payment`-category rows, requires a
   non-empty per-row currency and a `YYYY-MM-DD` date, and parses amounts leniently
-  (`parseAmountToCents`: `98,90`, `1.234,56`, `1,234.56`, currency symbols, Unicode
+  (`parseAmountToCents`: `93,20`, `1.234,56`, `1,234.56`, currency symbols, Unicode
   minus). Rows whose member balances don't sum to 0 get a non-fatal warning. A file
   containing more than one currency is rejected outright (fatal error, no rows kept).
 - The import dialog (`src/components/split/split-import-dialog.tsx`) auto-maps each

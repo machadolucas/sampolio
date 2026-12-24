@@ -7,21 +7,22 @@ describe('guessItemCategory', () => {
     expect(guessItemCategory('Netflix')).toBe('Entertainment');
     expect(guessItemCategory('Prisma groceries')).toBe('Food & Groceries');
     expect(guessItemCategory('Monthly salary')).toBe('Salary');
-    expect(guessItemCategory('HSL ticket')).toBe('Transportation');
+    expect(guessItemCategory('HSL day ticket')).toBe('Transportation');
     expect(guessItemCategory('Home insurance')).toBe('Insurance');
     expect(guessItemCategory('Sähkö bill')).toBe('Utilities');
   });
 
   it('maps common Finnish merchant names (bank counterparties) to categories', () => {
-    expect(guessItemCategory('NESTE TAMPERE')).toBe('Transportation');
-    expect(guessItemCategory('HESBURGER HERVANTA')).toBe('Food & Groceries');
-    expect(guessItemCategory('ALKO TAMPERE')).toBe('Food & Groceries');
+    // Mallila and Satumaa are made-up places.
+    expect(guessItemCategory('NESTE MALLILA')).toBe('Transportation');
+    expect(guessItemCategory('HESBURGER MALLILA')).toBe('Food & Groceries');
+    expect(guessItemCategory('ALKO MALLILA')).toBe('Food & Groceries');
     expect(guessItemCategory('TOKMANNI OY')).toBe('Shopping');
-    expect(guessItemCategory('PUUILO TURTOLA')).toBe('Shopping');
-    expect(guessItemCategory('Osto Kirpputori Swap & Vintage')).toBe('Shopping');
+    expect(guessItemCategory('PUUILO MALLILA')).toBe('Shopping');
+    expect(guessItemCategory('Osto Kirpputori Satumaa')).toBe('Shopping');
     expect(guessItemCategory('HELEN OY')).toBe('Utilities');
     expect(guessItemCategory('Mehiläinen Oy')).toBe('Healthcare');
-    expect(guessItemCategory('K-CITYMARKET TAMPERE')).toBe('Food & Groceries');
+    expect(guessItemCategory('K-CITYMARKET MALLILA')).toBe('Food & Groceries');
   });
 
   it('only ever returns valid ITEM_CATEGORIES values', () => {

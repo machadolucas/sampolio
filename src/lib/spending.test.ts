@@ -21,9 +21,9 @@ const guessOnly = createCategorizer([], []);
 
 describe('merchantKey', () => {
   it('ignores case, store numbers and company forms', () => {
-    expect(merchantKey('PRISMA HERVANTA 1234')).toBe(merchantKey('Prisma Hervanta'));
+    expect(merchantKey('PRISMA SATUMAA 1234')).toBe(merchantKey('Prisma Satumaa'));
     expect(merchantKey('Verkkokauppa.com Oyj')).toBe('verkkokauppa');
-    expect(merchantKey('Prisma Hervanta')).not.toBe(merchantKey('Prisma Kaleva'));
+    expect(merchantKey('Prisma Satumaa')).not.toBe(merchantKey('Prisma Mallila'));
     expect(merchantKey('112')).toBe('112'); // never empty
   });
 });
@@ -32,12 +32,12 @@ describe('createCategorizer', () => {
   const pharmacyCode = { merchantCategoryCode: '5912' };
 
   it('prefers the choice, then the shop rule, the card code and the guess', () => {
-    const shop = tx(-10, 'Prisma Kaleva', { id: 'a', ...pharmacyCode });
-    expect(guessOnly(tx(-10, 'Prisma Kaleva'))).toEqual({ category: 'Food & Groceries', source: 'guess' });
+    const shop = tx(-10, 'Prisma Mallila', { id: 'a', ...pharmacyCode });
+    expect(guessOnly(tx(-10, 'Prisma Mallila'))).toEqual({ category: 'Food & Groceries', source: 'guess' });
     expect(guessOnly(shop)).toEqual({ category: 'Healthcare', source: 'merchant-code' });
-    const withRule = createCategorizer([rule('Prisma Kaleva', 'Shopping')], []);
+    const withRule = createCategorizer([rule('Prisma Mallila', 'Shopping')], []);
     expect(withRule(shop)).toEqual({ category: 'Shopping', source: 'rule' });
-    const withChoice = createCategorizer([rule('Prisma Kaleva', 'Shopping')], [{ txId: 'a', linkedAccountId: 'cash', category: 'Pets', updatedAt: '' }]);
+    const withChoice = createCategorizer([rule('Prisma Mallila', 'Shopping')], [{ txId: 'a', linkedAccountId: 'cash', category: 'Pets', updatedAt: '' }]);
     expect(withChoice(shop)).toEqual({ category: 'Pets', source: 'choice' });
   });
 
@@ -117,8 +117,8 @@ describe('buildSpendingEntries', () => {
 describe('summaries', () => {
   const entries = buildSpendingEntries(
     [ledger('cash', [
-      tx(-10, 'Prisma Kaleva', { bookingDate: '2026-03-05' }), tx(-30, 'Prisma Kaleva', { bookingDate: '2026-04-05' }),
-      tx(-50, 'PRISMA KALEVA 12', { bookingDate: '2026-05-05' }), tx(-400, 'Gigantti', { bookingDate: '2026-05-06' }),
+      tx(-10, 'Prisma Mallila', { bookingDate: '2026-03-05' }), tx(-30, 'Prisma Mallila', { bookingDate: '2026-04-05' }),
+      tx(-50, 'PRISMA MALLILA 12', { bookingDate: '2026-05-05' }), tx(-400, 'Gigantti', { bookingDate: '2026-05-06' }),
     ])],
     guessOnly
   );
@@ -126,7 +126,7 @@ describe('summaries', () => {
   it('totals by shop, joining spelling variants', () => {
     expect(totalsByMerchant(entries)).toEqual([
       { merchant: 'Gigantti', merchantKey: 'gigantti', total: 400, count: 1 },
-      expect.objectContaining({ merchantKey: 'prisma kaleva', total: 90, count: 3 }),
+      expect.objectContaining({ merchantKey: 'prisma mallila', total: 90, count: 3 }),
     ]);
   });
 

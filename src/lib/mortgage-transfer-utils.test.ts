@@ -17,12 +17,12 @@ import {
 
 const REFI_START = '2025-08';
 const CURRENT_MONTH = '2025-07'; // the month before refiStart
-// Nominal remaining term of the 300-month loans (started 2023-02) at refiStart.
+// Nominal remaining term of the 300-month loans (started 2023-05) at refiStart.
 // Using the nominal term (not the drag-extended active-month count) keeps the
 // offer's payoff aligned with the current loan when all else is equal.
-const EQUAL_TERM = 300 - getMonthsBetween('2023-02', REFI_START); // 270
+const EQUAL_TERM = 300 - getMonthsBetween('2023-05', REFI_START); // 273
 
-// A current mortgage whose effective rate (Euribor 4.0 + 0.4 margin = 4.4%) is
+// A current mortgage whose effective rate (Euribor 4.0 + 0.5 margin = 4.5%) is
 // ABOVE the 3.8% ASP threshold, so the ASP subsidy actually bites.
 function buildCurrent(loansOverride?: Parameters<typeof createMockSharedMortgage>[0]): {
   currentInputs: MortgageProjectionInputsResult;
@@ -37,9 +37,9 @@ function buildCurrent(loansOverride?: Parameters<typeof createMockSharedMortgage
           label: 'ASP loan',
           kind: 'asp',
           initialPrincipal: 100000,
-          startDate: '2023-02',
+          startDate: '2023-05',
           originalTermMonths: 300,
-          margin: 0.4,
+          margin: 0.5,
           aspSubsidy: { enabled: true, thresholdRate: 3.8, subsidyShare: 0.7, eligibilityYears: 10 },
         }),
         createMockMortgageLoan({
@@ -47,21 +47,21 @@ function buildCurrent(loansOverride?: Parameters<typeof createMockSharedMortgage
           label: 'Regular loan',
           kind: 'regular',
           initialPrincipal: 120000,
-          startDate: '2023-02',
+          startDate: '2023-05',
           originalTermMonths: 300,
-          margin: 0.4,
+          margin: 0.5,
         }),
       ],
     }
   );
   const currentInputs: MortgageProjectionInputsResult = {
     mortgage,
-    rates: [createMockMortgageRate({ effectiveDate: '2023-02', euriborRate: 4.0 })],
+    rates: [createMockMortgageRate({ effectiveDate: '2023-05', euriborRate: 4.0 })],
     costs: [
-      createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2023-02', amount: 5.4 }),
-      createMockMortgageCost({ type: 'service-fee', effectiveDate: '2023-02', amount: 2.5 }),
-      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-asp', effectiveDate: '2023-02', amount: 36.65 }),
-      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-regular', effectiveDate: '2023-02', amount: 40.05 }),
+      createMockMortgageCost({ type: 'invoicing-fee', effectiveDate: '2023-05', amount: 4 }),
+      createMockMortgageCost({ type: 'service-fee', effectiveDate: '2023-05', amount: 2 }),
+      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-asp', effectiveDate: '2023-05', amount: 21 }),
+      createMockMortgageCost({ type: 'loan-insurance', loanId: 'loan-regular', effectiveDate: '2023-05', amount: 24 }),
     ],
     extraPayments: [],
     snapshots: [],
@@ -76,7 +76,7 @@ function buildCurrent(loansOverride?: Parameters<typeof createMockSharedMortgage
 }
 
 const baseOffer: TransferOfferParams = {
-  margin: 0.4,
+  margin: 0.5,
   euriborRate: 4.0,
   termMonths: 240,
   paymentMode: 'annuity-fixed-term',
@@ -127,7 +127,7 @@ describe('mortgage-transfer-utils', () => {
       const aspKept = kept.mortgage.loans.find((l) => l.id === 'loan-asp')!;
       const aspDropped = dropped.mortgage.loans.find((l) => l.id === 'loan-asp')!;
       expect(aspKept.aspSubsidy?.enabled).toBe(true);
-      // Remaining eligibility window shrinks from the original 10 years (~2.5y elapsed).
+      // Remaining eligibility window shrinks from the original 10 years (~2.25y elapsed).
       expect(aspKept.aspSubsidy!.eligibilityYears).toBeLessThan(10);
       expect(aspKept.aspSubsidy!.eligibilityYears).toBeGreaterThan(7);
       expect(aspDropped.aspSubsidy).toBeUndefined();
@@ -170,8 +170,8 @@ describe('mortgage-transfer-utils', () => {
       const matched = computeTransferComparison(realMonths, currentInputs, currentRow, REFI_START, {
         ...baseOffer,
         termMonths: EQUAL_TERM,
-        monthlyServiceFee: 5.4 + 2.5, // current invoicing + service fee
-        monthlyInsurance: 36.65 + 40.05, // current total insurance
+        monthlyServiceFee: 4 + 2, // current invoicing + service fee
+        monthlyInsurance: 21 + 24, // current total insurance
       });
       // Same balance, rate, nominal term, fees → payoff aligns (±1mo) and cost is ~equal.
       const curPayoff = getPayoffMonth(realMonths)!;
@@ -182,7 +182,7 @@ describe('mortgage-transfer-utils', () => {
     it('handles a mortgage with no ASP loan without crashing', () => {
       const { currentInputs: ci, realMonths: rm, currentRow: cr } = buildCurrent({
         loans: [
-          createMockMortgageLoan({ id: 'loan-regular', kind: 'regular', initialPrincipal: 200000, startDate: '2023-02', originalTermMonths: 300, margin: 0.5 }),
+          createMockMortgageLoan({ id: 'loan-regular', kind: 'regular', initialPrincipal: 200000, startDate: '2023-05', originalTermMonths: 300, margin: 0.5 }),
         ],
       });
       const comp = computeTransferComparison(rm, ci, cr, REFI_START, { ...baseOffer, retainAsp: true, margin: 0.3 });
