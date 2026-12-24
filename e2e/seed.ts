@@ -357,19 +357,34 @@ async function seed() {
   await writeBankTransactions(
     alex.id,
     creditCardAccountId,
-    Object.values(pendingCardTransactions).map((transaction) => ({
+    [
+      // A subscription whose price went up last month.
+      ...[13.99, 12.99, 12.99, 12.99].map((amount, monthsAgo) => ({
+        id: uuidv4(),
+        linkedAccountId: creditCardAccountId,
+        dedupKey: `synthetic-streaming-${monthsAgo}`,
+        bookingDate: format(addDays(addMonths(now, -monthsAgo), -5), "yyyy-MM-dd"),
+        amount: -amount,
+        currency: "EUR" as const,
+        status: "booked" as const,
+        counterpartyName: "Synthetic Netflix",
+        firstSeenAt: timestamp,
+        lastSeenAt: timestamp,
+      })),
+      ...Object.values(pendingCardTransactions).map((transaction) => ({
       id: transaction.id,
       linkedAccountId: creditCardAccountId,
       dedupKey: `synthetic-${transaction.id}`,
       bookingDate: today,
       amount: transaction.amount,
-      currency: "EUR",
-      status: "pending",
+      currency: "EUR" as const,
+      status: "pending" as const,
       counterpartyName: transaction.title,
       remittanceInfo: "Synthetic pending credit-card purchase",
       firstSeenAt: timestamp,
       lastSeenAt: timestamp,
     })),
+    ] satisfies BankTransaction[],
   );
   const expenseId = uuidv4();
   await addExpense(group.id, {

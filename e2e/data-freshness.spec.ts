@@ -43,7 +43,7 @@ test('same-window split saves update the backdated month, Activity, and settleme
   await dialog.getByLabel('Description', { exact: true }).fill(title);
   await dialog.getByLabel('Amount', { exact: true }).fill('7,00');
   await dialog.getByRole('textbox', { name: 'Date', exact: true }).fill(backdate.value);
-  await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toBeHidden();
 
   // The new month was absent from the initial month index. The saved row must

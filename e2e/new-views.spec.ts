@@ -1,0 +1,168 @@
+import { readFileSync } from 'node:fs';
+import AxeBuilder from '@axe-core/playwright';
+import { test, expect, type Page } from './fixtures';
+
+const data = () => JSON.parse(readFileSync('test-results/synthetic.json', 'utf8'));
+const project = () => test.info().project.name;
+
+let errors: string[] = [];
+test.beforeEach(({ page }) => {
+  errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && /hydrat|uncaught|cannot update|unique "key"/i.test(m.text())) errors.push(m.text()); });
+});
+test.afterEach(() => { expect(errors).toEqual([]); });
+
+/** Fits the screen, reads well, and leaves a picture behind. */
+async function check(page: Page, name: string) {
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(page.locator('main [inert]')).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: true });
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.filter((v) => ['serious', 'critical'].includes(v.impact ?? '')).map((v) => `${v.id}: ${v.nodes[0].html}`)).toEqual([]);
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test.describe(theme, () => {
+    test.use({ colorScheme: theme });
+
+    test(`the new Bank views and Home cards are readable`, async ({ page }) => {
+      await page.goto('/');
+      await expect(page.getByRole('heading', { name: 'Hi, Alex' })).toBeVisible();
+      await check(page, 'home');
+      await page.goto('/bank?account=all');
+      await expect(page.getByRole('button', { name: 'All accounts' })).toHaveAttribute('aria-pressed', 'true');
+      await page.getByRole('button', { name: 'Filters' }).click();
+      await check(page, 'bank-all-accounts');
+      await page.goto('/bank?view=spending');
+      await expect(page.getByText('You spent so far')).toBeVisible();
+      await expect(page.getByRole('img', { name: 'Spending month by month' })).toBeVisible();
+      await check(page, 'bank-spending');
+      await page.goto('/bank?view=subscriptions');
+      await expect(page.getByText('Synthetic Netflix')).toBeVisible();
+      await expect(page.getByText(/Price went up from/)).toBeVisible();
+      await check(page, 'bank-subscriptions');
+      await page.goto('/playground');
+      await check(page, 'what-if');
+    });
+  });
+}
+
+test('a deleted goal comes back with Undo', async ({ page }) => {
+  const name = `Synthetic undo ${project()}`;
+  await page.goto('/goals');
+  await page.getByRole('button', { name: /New goal/i }).first().click();
+  const dialog = page.getByRole('dialog', { name: /goal/i });
+  await dialog.getByLabel('Name', { exact: true }).fill(name);
+  await dialog.getByLabel(/Target amount/i).fill('100');
+  await dialog.getByRole('button', { name: /^(Save|Create)/ }).click();
+  await expect(dialog).toBeHidden();
+  const card = page.getByRole('main').locator('[data-highlight-id]').filter({ hasText: name });
+  await expect(card).toBeVisible();
+  await card.getByRole('button', { name: 'Delete goal' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card).toBeHidden();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(card).toBeVisible();
+  // Tidy up for the next screen size, and find it in Settings this time.
+  await card.getByRole('button', { name: 'Delete goal' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card).toBeHidden();
+  await page.goto('/settings?tab=finance');
+  await expect(page.getByRole('button', { name: `Restore ${name}` })).toBeVisible();
+  await check(page, 'recently-deleted');
+});
+
+test('the search box finds a bill and a shared expense', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /Search/ }).filter({ visible: true }).first().click();
+  await page.getByRole('combobox').fill('synthetic rent');
+  await expect(page.getByRole('option', { name: /Synthetic rent/ })).toBeVisible();
+  await page.getByRole('combobox').fill('linked groceries');
+  await page.getByRole('option', { name: /Split · Synthetic household/ }).click();
+  await expect(page).toHaveURL(/\/split\//);
+  await expect(page.locator(`[data-expense-id="${data().expenseId}"]`)).toBeVisible();
+});
+
+test('one month of a repeating bill changes in the same form', async ({ page }) => {
+  await page.goto('/cashflow');
+  const months = page.locator('[data-slot="cashflow-month-strip"] button[data-month]').filter({ visible: true });
+  const offset = { desktop: 3, tablet: 4, mobile: 5 }[project() as 'desktop'] ?? 3;
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+  const ym = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}`;
+  await months.and(page.locator(`[data-month="${ym}"]`)).click();
+  await expect(page).toHaveURL(new RegExp(`month=${ym}`));
+  await page.getByRole('button', { name: /Synthetic rent/ }).first().click();
+  const form = page.getByRole('dialog', { name: 'Edit Item' });
+  await form.getByRole('button', { name: /^Only / }).click();
+  await form.getByLabel(/^Amount in/).fill('1111');
+  await check(page, 'only-this-month');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(form).toBeHidden();
+  await expect(page.getByRole('main')).toContainText(/1\s?111,00/);
+  await page.getByRole('button', { name: 'Today', exact: true }).filter({ visible: true }).click();
+  await expect(page).not.toHaveURL(/month=/);
+  await expect(page.getByRole('main')).not.toContainText(/1\s?111,00 €.*Synthetic rent/);
+});
+
+test('a half-filled form asks before it is thrown away', async ({ page }) => {
+  await page.goto(`/split/${data().groupId}`);
+  await page.getByRole('button', { name: 'Add expense', exact: true }).click();
+  const form = page.getByRole('dialog', { name: 'Add expense', exact: true });
+  await expect(form.getByLabel('Amount', { exact: true })).toBeFocused();
+  await form.getByLabel('Description', { exact: true }).fill('Synthetic draft');
+  await form.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(form.getByLabel('Description', { exact: true })).toHaveValue('Synthetic draft');
+  await form.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(form).toBeHidden();
+});
+
+test('a group can be archived, brought back and deleted once settled', async ({ page }) => {
+  const name = `Synthetic archive ${project()}`;
+  await page.goto('/split?new=1');
+  const create = page.getByRole('dialog', { name: 'New split group' });
+  await create.getByLabel('Group name').fill(name);
+  await create.getByRole('button', { name: 'Create group' }).click();
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await page.getByRole('button', { name: 'Group settings' }).click();
+  await page.getByRole('button', { name: 'Archive group' }).click();
+  await expect(page).toHaveURL(/\/split$/);
+  await page.getByText(/^Archived groups/).click();
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await expect(page.getByText('This group is archived.')).toBeVisible();
+  await page.getByRole('button', { name: 'Bring back' }).click();
+  await expect(page.getByRole('button', { name: 'Add expense', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Group settings' }).click();
+  await page.getByRole('button', { name: 'Delete group' }).click();
+  await page.getByRole('button', { name: 'Delete for everyone' }).click();
+  await expect(page).toHaveURL(/\/split$/);
+  await expect(page.getByText(name)).toHaveCount(0);
+});
+
+test('What If shows a cancelled bill and can end it for real', async ({ page }) => {
+  await page.goto('/playground');
+  await page.getByRole('button', { name: /^Cancel something/ }).click();
+  await page.getByLabel('Which item?').click();
+  await page.getByRole('option', { name: /Synthetic rent/ }).click();
+  await page.getByRole('button', { name: 'See what happens' }).click();
+  await expect(page.getByText('With your changes')).toBeVisible();
+  await check(page, 'what-if-result');
+  await page.getByRole('button', { name: 'End Synthetic rent' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel', exact: true }).click(); // only looking
+  await expect(page.getByRole('button', { name: 'End Synthetic rent' })).toBeEnabled();
+});
+
+test('Demo mode hides every amount in the new views', async ({ page }) => {
+  await page.goto('/bank?view=spending');
+  await expect(page.getByText('You spent so far')).toBeVisible();
+  await page.evaluate(() => localStorage.setItem('demo-mode', '1'));
+  for (const path of ['/bank?view=spending', '/bank?view=subscriptions', '/bank?account=all', '/']) {
+    await page.goto(path);
+    await expect(page.getByRole('main')).toContainText('✱');
+    expect(await page.getByRole('main').innerText()).not.toMatch(/\d,\d{2}/);
+  }
+  await page.evaluate(() => localStorage.removeItem('demo-mode'));
+});

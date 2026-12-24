@@ -72,7 +72,7 @@ test('full merchant names wrap and either deletion entry point confirms safely',
   await add.getByLabel('Description', { exact: true }).fill(title);
   await add.getByLabel('Amount', { exact: true }).fill('34,56');
   await expect(add.getByRole('button', { name: 'Delete expense', exact: true })).toHaveCount(0);
-  await add.getByRole('button', { name: 'Add', exact: true }).click();
+  await add.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(add).toBeHidden();
   const row = page.locator('[data-expense-id]').filter({ hasText: title });
   const name = row.getByText(title, { exact: true });

@@ -348,7 +348,7 @@ test("split expense saves an immediately typed comma-decimal amount", async ({
   ).toHaveValue(expected);
   await dialog.getByPlaceholder("0,00").fill("17,50");
   await expectAccessibleForm(page);
-  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(
     page.getByText(title, { exact: true }).filter({ visible: true }),
