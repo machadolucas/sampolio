@@ -117,8 +117,9 @@ where `input = { mortgage, rates, costs, extraPayments, snapshots, actuals? }`.
   so the final month charges only what is left.
 - **Extra payments** (`MortgageExtraPayment`): applied in their month on top of the
   scheduled principal, capped so the balance never goes negative. `mode: 'shorten-term'`
-  keeps the installment (loan finishes earlier); `'lower-payment'` re-annuitizes the
-  reduced balance over the remaining term after the month, shrinking future installments.
+  keeps the installment (loan finishes earlier), but only until the next rate change
+  ([known gap 33](known-gaps.md)); `'lower-payment'` re-annuitizes the reduced balance
+  over the remaining term after the month, shrinking future installments.
 - **Per-month output** (`MortgageProjectionMonth`): per-loan rows
   (`MortgageLoanProjectionMonth`, incl. `isActual` and `calc`, the debit dates, interest
   segments and installment behind the figures), summary totals (`totalRemaining`,
