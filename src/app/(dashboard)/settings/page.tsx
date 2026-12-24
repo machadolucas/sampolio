@@ -22,7 +22,7 @@ import { useTheme } from '@/components/providers/theme-provider';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { getSettings, updateSettings, revalidateAllCaches } from '@/lib/actions/admin';
-import { getUserPreferences, updateCategories, updateTaxDefaults, updateCheckInReminders, updateCheckInNotifications, updateSplitNotificationPrefs, getSplitNotifyStatus } from '@/lib/actions/user-preferences';
+import { getUserPreferences, updateCategories, updateTaxDefaults, updateCheckInReminders, updateCheckInNotifications, updateSplitNotificationPrefs, updateMoneyAlertPrefs, getSplitNotifyStatus } from '@/lib/actions/user-preferences';
 import { AlertBanner } from '@/components/ui/alert-banner';
 import { MobileNavCard } from '@/components/settings/mobile-nav-card';
 import { getAppVersion } from '@/lib/actions/app-info';
@@ -44,7 +44,7 @@ const AccountPanel = dynamic(
     () => import('@/components/settings/account-panel').then((m) => m.AccountPanel),
     { ssr: false, loading: () => <DelayedSpinner /> }
 );
-import type { TaxDefaults, SplitNotifyEvent } from '@/types';
+import type { MoneyAlertKind, TaxDefaults, SplitNotifyEvent } from '@/types';
 import { MdDownload, MdUpload, MdAccountBalanceWallet, MdAdd, MdCheck, MdGroup, MdCached, MdStorage, MdDeleteSweep } from 'react-icons/md';
 import { FaGithub } from 'react-icons/fa';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
@@ -56,6 +56,13 @@ const SPLIT_NOTIFY_TOGGLES: { key: SplitNotifyEvent; label: string }[] = [
     { key: 'expense.deleted', label: 'Deleted expenses' },
     { key: 'payment.recorded', label: 'Settle-ups' },
     { key: 'expense.generated', label: 'Recurring expenses' },
+];
+
+/** Phone alerts about the user's own money, all off until turned on. */
+const MONEY_ALERT_TOGGLES: { key: MoneyAlertKind; label: string; hint: string }[] = [
+    { key: 'below-zero', label: 'Account may go below zero', hint: 'When the forecast for this month or the next two ends in the red.' },
+    { key: 'connection', label: 'Bank connection needs you', hint: 'When it is about to expire, or updates keep failing.' },
+    { key: 'unusual-charge', label: 'Unusual payment', hint: 'When a payment is much larger than you usually make there.' },
 ];
 
 /** Records a history compaction would remove (kept anchors excluded). */
@@ -103,6 +110,7 @@ function SettingsPageInner() {
     const [splitNotifyPrefs, setSplitNotifyPrefs] = useState<Partial<Record<SplitNotifyEvent, boolean>>>({});
     // Assume configured until told otherwise, so the "not configured" note never
     // flashes on load.
+    const [moneyAlertPrefs, setMoneyAlertPrefs] = useState<Partial<Record<MoneyAlertKind, boolean>>>({});
     const [splitNotifyConfigured, setSplitNotifyConfigured] = useState(true);
     const preferencesGeneration = useRef(0);
     const [preferencesLoaded, setPreferencesLoaded] = useState(false);
@@ -148,6 +156,7 @@ function SettingsPageInner() {
             setCheckInReminders(result.data.checkInRemindersEnabled !== false);
             setCheckInNotifications(result.data.checkInNotificationsEnabled === true);
             setSplitNotifyPrefs(result.data.splitNotificationPrefs ?? {});
+            setMoneyAlertPrefs(result.data.moneyAlertPrefs ?? {});
             setPreferencesLoaded(true);
         } catch (error) {
             console.error('Failed to load settings preferences:', error);
@@ -506,12 +515,25 @@ function SettingsPageInner() {
         }
     };
 
+    const handleMoneyAlertToggle = async (key: MoneyAlertKind, label: string, enabled: boolean) => {
+        const previous = moneyAlertPrefs;
+        const next = { ...previous, [key]: enabled };
+        setMoneyAlertPrefs(next);
+        const result = await updateMoneyAlertPrefs(next);
+        if (result.success) {
+            notifyDataChanged();
+            toast.success(`${label}: ${enabled ? 'on' : 'off'}`);
+        } else {
+            setMoneyAlertPrefs(previous);
+            toast.error('Error', result.error || 'Failed to save preference');
+        }
+    };
+
     const pushNotificationsCard = (
         <Card>
             <h2 className={heading}>Push notifications</h2>
             <p className="text-sm mb-4 text-muted-foreground">
-                Split activity delivered to your phone via Home Assistant. Applies to all your
-                split groups — and you are never notified about your own changes.
+                Sent to your phone via Home Assistant.
             </p>
             {!splitNotifyConfigured && (
                 <AlertBanner severity="info" icon="ℹ️" className="mb-4">
@@ -519,6 +541,30 @@ function SettingsPageInner() {
                     Your preferences still save and will apply once it is.
                 </AlertBanner>
             )}
+            <h3 className="font-semibold text-foreground">Your money</h3>
+            <p className="text-sm mb-2 text-muted-foreground">
+                Checked after each bank update. Amounts are never included, and each alert comes once.
+            </p>
+            <div className="mb-6 divide-y divide-gray-200/40 dark:divide-gray-700/40">
+                {MONEY_ALERT_TOGGLES.map(({ key, label, hint }) => (
+                    <div key={key} className="flex items-center justify-between gap-4 min-h-11 py-2">
+                        <div className="min-w-0 flex-1">
+                            <p className="text-foreground">{label}</p>
+                            <p className="text-sm text-muted-foreground">{hint}</p>
+                        </div>
+                        <InputSwitch
+                            className="shrink-0"
+                            aria-label={label}
+                            checked={moneyAlertPrefs[key] === true}
+                            onChange={(e) => handleMoneyAlertToggle(key, label, e.value ?? false)}
+                        />
+                    </div>
+                ))}
+            </div>
+            <h3 className="font-semibold text-foreground">Split</h3>
+            <p className="text-sm mb-2 text-muted-foreground">
+                What others do in your split groups. Your own changes never notify you.
+            </p>
             <div className="divide-y divide-gray-200/40 dark:divide-gray-700/40">
                 {SPLIT_NOTIFY_TOGGLES.map(({ key, label }) => (
                     <div key={key} className="flex items-center justify-between gap-4 min-h-11 py-2">

@@ -14,6 +14,7 @@ export function PageHeader({
   actions,
   leading,
   children,
+  compact = false,
   className,
 }: {
   title: ReactNode;
@@ -21,6 +22,8 @@ export function PageHeader({
   actions?: ReactNode;
   leading?: ReactNode;
   children?: ReactNode;
+  /** On phones: one row, without the description. */
+  compact?: boolean;
   className?: string;
 }) {
   return (
@@ -28,7 +31,7 @@ export function PageHeader({
       data-slot="page-header"
       className={cn('material-rail glass-chrome', className)}
     >
-      <div className="flex min-w-0 flex-col items-stretch justify-between gap-4 sm:flex-row sm:items-center">
+      <div className={cn('flex min-w-0 justify-between', compact ? 'items-center gap-3' : 'flex-col items-stretch gap-4 sm:flex-row sm:items-center')}>
         <div className="flex min-w-0 flex-1 items-center gap-3">
           {leading && <div className="shrink-0">{leading}</div>}
           <div className="min-w-0">
@@ -36,7 +39,7 @@ export function PageHeader({
               {title}
             </h1>
             {description && (
-              <div className="mt-1 text-sm text-muted-foreground">
+              <div className={cn('mt-1 text-sm text-muted-foreground', compact && 'hidden sm:block')}>
                 {description}
               </div>
             )}

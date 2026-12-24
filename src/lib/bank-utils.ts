@@ -7,6 +7,9 @@
 import type { BankAccountLink, BankConnection, BankSyncStatus } from '@/types';
 import { CONSENT_EXPIRY_WARNING_DAYS, SYNC_FAILURE_ALERT_THRESHOLD } from './bank/constants';
 
+/** The Bank page's "All accounts" choice, in place of a linked account's id. */
+export const ALL_ACCOUNTS_ID = 'all';
+
 export interface ConsentExpiryInfo {
   /** Consent is past its valid_until or the connection is marked expired. */
   expired: boolean;
@@ -164,4 +167,9 @@ export function maskIban(iban?: string): string {
   const s = iban.replace(/\s+/g, '');
   if (s.length <= 6) return '••••';
   return `${s.slice(0, 2)}••••${s.slice(-4)}`;
+}
+
+/** What an account is called everywhere: the user's name for it, else the bank's. */
+export function bankAccountLabel(link: Pick<BankAccountLink, 'customName' | 'name' | 'iban' | 'accountRole'>): string {
+  return link.customName || link.name || maskIban(link.iban) || (link.accountRole === 'credit-card' ? 'Credit card' : 'Account');
 }

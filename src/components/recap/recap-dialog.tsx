@@ -62,8 +62,9 @@ export function RecapDialog({ request, onHide }: { request: RecapRequest | null;
       if (e.key === 'ArrowRight') go(1);
       if (e.key === 'ArrowLeft') go(-1);
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    // Capture: the dialog keeps arrow keys from bubbling out of it.
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
   }, [request, count, go]);
 
   const card = recap?.cards[index];

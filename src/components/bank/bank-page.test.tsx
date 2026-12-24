@@ -1,0 +1,182 @@
+// @vitest-environment jsdom
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import BankPage from '@/app/(dashboard)/bank/page';
+import { renderWithProviders } from '@/test/render';
+import { addMonths, getCurrentYearMonth } from '@/lib/projection';
+import type { SpendingEntry } from '@/lib/spending';
+import type { SubscriptionRow } from '@/lib/actions/spending';
+import type { BankConnection, BankTransaction } from '@/types';
+
+const h = vi.hoisted(() => ({
+  params: '', replace: vi.fn(), push: vi.fn(), openDrawer: vi.fn(),
+  pageData: vi.fn(), ledger: vi.fn(), spending: vi.fn(), subscriptions: vi.fn(), categorize: vi.fn(), error: vi.fn(),
+}));
+const router = { replace: h.replace, push: h.push };
+vi.mock('next/navigation', () => ({ useRouter: () => router, useSearchParams: () => new URLSearchParams(h.params) }));
+vi.mock('next/dynamic', () => ({ default: () => () => null }));
+vi.mock('@/components/layout/app-layout', () => ({ useAppContext: () => ({ demoMasked: false, openDrawer: h.openDrawer }) }));
+vi.mock('@/components/providers/toast-provider', () => {
+  const toast = { success: vi.fn(), error: h.error, info: vi.fn() };
+  return { useToast: () => toast };
+});
+vi.mock('@/lib/actions/bank-page', () => ({ getBankPageData: h.pageData, getBankLedger: h.ledger }));
+vi.mock('@/lib/actions/bank', () => ({ refreshBankConnection: vi.fn(), reconnectBankConnection: vi.fn() }));
+vi.mock('@/lib/actions/spending', () => ({
+  getSpendingData: h.spending, getSubscriptions: h.subscriptions, categorizeTransaction: h.categorize, removeMerchantRule: vi.fn(),
+}));
+vi.mock('@/lib/actions/recurring', () => ({ createRecurringItem: vi.fn() }));
+vi.mock('@/lib/actions/user-preferences', () => ({ updateBankAccountOrder: vi.fn() }));
+vi.mock('@/lib/actions/split-groups', () => ({
+  confirmSplitBankLink: vi.fn(), getMySplitLinkCandidates: vi.fn(), getSplitExpenseExists: vi.fn(),
+}));
+vi.mock('@/components/split/quick-add-split-modal', () => ({ QuickAddSplitModal: () => null }));
+vi.mock('@/components/split/bank-repayment-dialog', () => ({ BankRepaymentDialog: () => null }));
+
+const month = getCurrentYearMonth();
+const tx = (id: string, linkedAccountId: string, counterpartyName: string, amount = -10): BankTransaction => ({
+  id, linkedAccountId, dedupKey: id, bookingDate: `${month}-02`, amount, currency: 'EUR', status: 'booked', counterpartyName, firstSeenAt: '', lastSeenAt: '',
+});
+const connection = {
+  id: 'conn', userId: 'alex', aspspName: 'Synthetic Bank', aspspCountry: 'FI', status: 'active', psuType: 'personal', createdAt: '', updatedAt: '',
+  linkedAccounts: [
+    { id: 'daily', connectionId: 'conn', accountUid: 'a', currency: 'EUR', accountRole: 'cash', name: 'Daily', lastBalance: 100 },
+    { id: 'visa', connectionId: 'conn', accountUid: 'b', currency: 'EUR', accountRole: 'credit-card', name: 'Visa', lastBalance: -5 },
+  ],
+} satisfies BankConnection;
+const rows: Record<string, BankTransaction[]> = {
+  daily: [tx('t1', 'daily', 'Alepa'), tx('t2', 'daily', 'Employer', 2000)],
+  visa: [tx('t3', 'visa', 'Bookshop')],
+};
+rows.all = [...rows.daily, ...rows.visa];
+const ledgerOf = (linkId: string) => ({ linkId, transactions: rows[linkId], splitCandidates: [] });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  h.params = '';
+  Element.prototype.scrollIntoView = vi.fn();
+  // The phone layout; a missing IntersectionObserver would break its paging.
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener() {}, removeEventListener() {} }));
+  h.pageData.mockImplementation(async (linkId: string | null) => ({
+    success: true, data: { connections: [connection], suggestions: [], ledger: ledgerOf(linkId && rows[linkId] ? linkId : 'daily') },
+  }));
+  h.ledger.mockImplementation(async (linkId: string) => ({ success: true, data: ledgerOf(linkId) }));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe('transactions', () => {
+  it('loads the page and the first account in one request, others when chosen', async () => {
+    renderWithProviders(<BankPage />);
+    expect(await screen.findByText('Alepa')).toBeInTheDocument();
+    expect(h.pageData).toHaveBeenCalledTimes(1);
+    expect(h.ledger).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: /Visa/ }));
+    expect(await screen.findByText('Bookshop')).toBeInTheDocument();
+    expect(h.ledger).toHaveBeenCalledExactlyOnceWith('visa');
+    expect(h.replace).toHaveBeenLastCalledWith('/bank?account=visa', { scroll: false });
+  });
+
+  it('searches every account and leads to the right one', async () => {
+    renderWithProviders(<BankPage />);
+    await screen.findByText('Alepa');
+    await userEvent.click(screen.getByRole('button', { name: 'All accounts' }));
+    await screen.findByText('Bookshop');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search transactions' }), 'book');
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 3 transactions match');
+    expect(h.replace).toHaveBeenLastCalledWith('/bank?account=all', { scroll: false }); // never the search text
+    await userEvent.click(screen.getByRole('button', { name: 'Open in Visa' }));
+    expect(h.push).toHaveBeenCalledWith('/bank?account=visa&tx=t3', { scroll: false });
+  });
+
+  it('filters by direction', async () => {
+    renderWithProviders(<BankPage />);
+    await screen.findByText('Alepa');
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Money in' }));
+    expect(screen.getByText('Employer')).toBeInTheDocument();
+    expect(screen.queryByText('Alepa')).not.toBeInTheDocument();
+  });
+
+  it('falls back to a real account when the link points to one that is gone', async () => {
+    h.params = 'account=removed';
+    renderWithProviders(<BankPage />);
+    expect(await screen.findByText('Alepa')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Daily/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('offers a retry instead of "no bank" when loading fails', async () => {
+    h.pageData.mockResolvedValueOnce({ success: false, error: 'x' });
+    renderWithProviders(<BankPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Alepa')).toBeInTheDocument();
+    expect(screen.queryByText('No bank connected yet')).not.toBeInTheDocument();
+  });
+});
+
+const entry = (id: string, merchant: string, category: string, amount: number, over: Partial<SpendingEntry> = {}): SpendingEntry => ({
+  txId: id, linkedAccountId: 'visa', accountLabel: 'Visa', date: `${month}-02`, month, merchant, merchantKey: merchant.toLowerCase(),
+  amount, currency: 'EUR', category, source: 'guess', isPending: false, ...over,
+});
+
+describe('spending', () => {
+  const show = async (entries: SpendingEntry[]) => {
+    h.params = 'view=spending';
+    h.spending.mockResolvedValue({ success: true, data: { entries, rules: [], categories: ['Food & Groceries', 'Pets'], hasBank: true } });
+    renderWithProviders(<BankPage />);
+    await screen.findByText('You spent so far');
+  };
+  const total = () => screen.getByText('You spent so far').nextElementSibling!.textContent!.replace(/\s/g, ' ');
+
+  it('counts only the viewer\'s share of split purchases until told otherwise', async () => {
+    localStorage.clear();
+    await show([entry('a', 'Alepa', 'Food & Groceries', 100, { myShare: 40 }), entry('b', 'Zoo', 'Pets', 10)]);
+    expect(total()).toMatch(/50,00/);
+    await userEvent.click(screen.getByRole('switch', { name: /my share/ }));
+    expect(total()).toMatch(/110,00/);
+  });
+
+  it('goes from a category to its shops and purchases, and sorts a shop again', async () => {
+    h.categorize.mockResolvedValue({ success: true, data: { merchantName: 'Zoo' } });
+    await show([entry('a', 'Alepa', 'Food & Groceries', 100), entry('b', 'Zoo', 'Pets', 10)]);
+    await userEvent.click(screen.getByRole('button', { name: /^Pets/ }));
+    expect(screen.queryByText('Alepa')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^Zoo/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Change category of Zoo/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Change category' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(h.categorize).toHaveBeenCalledWith({ linkedAccountId: 'visa', txId: 'b', category: 'Pets', applyToShop: true }));
+  });
+
+  it('keeps the month in the address', async () => {
+    await show([entry('a', 'Alepa', 'Food & Groceries', 100), entry('old', 'Alepa', 'Food & Groceries', 90, { month: addMonths(month, -1), date: `${addMonths(month, -1)}-05` })]);
+    await userEvent.click(screen.getByRole('button', { name: 'Previous month' }));
+    expect(h.replace).toHaveBeenLastCalledWith(`/bank?view=spending&month=${addMonths(month, -1)}`, { scroll: false });
+  });
+});
+
+describe('subscriptions', () => {
+  const row = (merchant: string, over: Partial<SubscriptionRow> = {}): SubscriptionRow => ({
+    merchantKey: merchant.toLowerCase(), merchant, category: 'Entertainment', linkedAccountId: 'visa', accountLabel: 'Visa', currency: 'EUR',
+    interval: 'monthly', amount: 12, yearlyCost: 144, lastDate: `${month}-15`, nextDate: `${addMonths(month, 1)}-15`, priceChange: null,
+    planItem: null, cashAccountId: 'acc', cardLinkId: 'visa', ...over,
+  });
+
+  it('opens What If for planned ones and prefills the form for the rest', async () => {
+    h.params = 'view=subscriptions';
+    h.subscriptions.mockResolvedValue({ success: true, data: { hasBank: true, subscriptions: [
+      row('Streamflix', { planItem: { accountId: 'acc', itemId: 'item' }, priceChange: { from: 10, since: `${month}-15` } }),
+      row('Newspaper'), row('Insurer', { category: 'Insurance' }),
+    ] } });
+    renderWithProviders(<BankPage />);
+    expect(await screen.findByText(/Price went up/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Household bills' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Try cancelling Streamflix' }));
+    expect(h.push).toHaveBeenCalledWith('/playground?account=acc&cancel=item');
+    await userEvent.click(screen.getByRole('button', { name: 'Add Newspaper to your plan' }));
+    expect(h.openDrawer).toHaveBeenCalledWith(expect.objectContaining({
+      entityType: 'expense', accountId: 'acc', prefill: expect.objectContaining({ name: 'Newspaper', amount: 12, frequency: 'monthly', dueDay: 15, paidByCardLinkId: 'visa' }),
+    }));
+  });
+});

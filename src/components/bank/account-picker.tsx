@@ -5,7 +5,8 @@ import { MaterialToolbar } from '@/components/ui/page-header';
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { MdAccountBalance, MdCreditCard, MdSavings } from "react-icons/md";
-import { getConsentExpiryInfo, maskIban } from "@/lib/bank-utils";
+import { Layers2 } from "lucide-react";
+import { ALL_ACCOUNTS_ID, bankAccountLabel, getConsentExpiryInfo } from "@/lib/bank-utils";
 import { formatCurrency } from "@/lib/constants";
 import { useJiggleReorder } from "@/components/ui/jiggle-reorder";
 import type { BankConnection, BankAccountLink, Currency } from "@/types";
@@ -44,15 +45,6 @@ function connectionDot(conn: BankConnection): {
     return { dotClass: "bg-muted", title: "Pending — awaiting first sync" };
   }
   return { dotClass: "bg-green-500", title: "Connected" };
-}
-
-function accountLabel(link: BankAccountLink): string {
-  return (
-    link.customName ||
-    link.name ||
-    maskIban(link.iban) ||
-    (link.accountRole === "credit-card" ? "Credit card" : "Account")
-  );
 }
 
 function balanceLabel(link: BankAccountLink): string {
@@ -137,6 +129,26 @@ export function AccountPicker({
 
   const { ref: banksRef, ...banksRest } = banksReorder.containerProps;
   const { ref: accountsRef, ...accountsRest } = accountsReorder.containerProps;
+  const allSelected = selectedId === ALL_ACCOUNTS_ID;
+  const accountCount = connections.reduce((n, c) => n + c.linkedAccounts.length, 0);
+  const manyBanks = connections.length > 1;
+  // Not part of the reorderable chips: it always comes first.
+  const allChip = accountCount > 1 && (
+    <button
+      type="button"
+      onClick={() => onSelect(ALL_ACCOUNTS_ID)}
+      aria-pressed={allSelected}
+      disabled={jiggling}
+      className={`shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap px-3 min-h-[44px] text-sm font-medium transition-colors ${manyBanks ? "rounded-full" : "rounded-lg"} ${
+        allSelected
+          ? "bg-[var(--primary-color)] text-[var(--primary-color-text)]"
+          : "border border-border bg-card text-foreground"
+      }`}
+    >
+      <Layers2 size={16} aria-hidden />
+      All accounts
+    </button>
+  );
   const canReorder =
     connections.length > 1 || activeConn.linkedAccounts.length > 1;
 
@@ -164,9 +176,10 @@ export function AccountPicker({
           {...banksRest}
           className="flex w-full min-w-0 max-w-full gap-2 overflow-x-auto overscroll-x-contain px-1 pb-1.5"
         >
+          {allChip}
           {connections.map((conn) => {
             const dot = connectionDot(conn);
-            const active = conn.id === activeConn.id;
+            const active = !allSelected && conn.id === activeConn.id;
             const { ref: itemRef, ...itemRest } = banksReorder.getItemProps(
               conn.id,
             );
@@ -200,12 +213,13 @@ export function AccountPicker({
         </div>
       )}
 
-      <div
+      {!(allSelected && manyBanks) && <div
         data-slot="bank-account-scroll"
         ref={accountsRef as React.Ref<HTMLDivElement>}
         {...accountsRest}
         className="flex w-full min-w-0 max-w-full gap-2 overflow-x-auto overscroll-x-contain px-1 py-1"
       >
+        {!manyBanks && allChip}
         {activeConn.linkedAccounts.length === 0 ? (
           <button
             type="button"
@@ -239,7 +253,7 @@ export function AccountPicker({
                   {roleIcon(link.accountRole)}
                   <div className="min-w-0">
                     <div className="text-sm font-medium truncate max-w-[10rem]">
-                      {accountLabel(link)}
+                      {bankAccountLabel(link)}
                     </div>
                     {balance && (
                       <div className="text-xs  truncate max-w-[10rem]">
@@ -252,7 +266,7 @@ export function AccountPicker({
             );
           })
         )}
-      </div>
+      </div>}
     </MaterialToolbar>
   );
 }

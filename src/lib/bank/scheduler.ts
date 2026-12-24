@@ -18,6 +18,7 @@
 import type { BankConnection } from '@/types';
 import { getAllUsers } from '@/lib/db/users';
 import { getBankConnections } from '@/lib/db/bank-connections';
+import { runMoneyAlerts } from '@/lib/money-alerts';
 import { runSync } from './sync';
 import { redactBankError } from './client';
 import { linkIdentityKey, isLinkFresh } from './link-identity';
@@ -42,6 +43,9 @@ let timer: ReturnType<typeof setInterval> | null = null;
 // key a map, and the primary hash is stable enough per account that keying on
 // it keeps budget semantics identical for existing data.
 const fetchesToday = new Map<string, { date: string; count: number }>();
+
+// Day (UTC) each user's money alerts were last checked.
+const alertsCheckedOn = new Map<string, string>();
 
 function utcDate(now: number): string {
   return new Date(now).toISOString().slice(0, 10);
@@ -169,8 +173,10 @@ async function tick(): Promise<void> {
   skipped.noAccounts += due.length - runnable.length - budgetSkipped.length;
 
   let ran = 0;
+  const synced = new Set<string>();
   for (const { userId, connection: conn } of runnable) {
     ran++;
+    synced.add(userId);
     try {
       const run = await runSync(userId, conn.id, 'scheduled', {}, now);
       // Record a budget draw only for accounts the run actually fetched from
@@ -186,6 +192,15 @@ async function tick(): Promise<void> {
       // Per-connection isolation: one failure never breaks the loop.
       console.error('[bank-scheduler] sync failed:', redactBankError(err));
     }
+  }
+
+  // Fresh balances can change the picture. Users whose connections are all
+  // stuck or expired never sync, so they get a daily check instead.
+  const today = utcDate(now);
+  for (const user of users) {
+    if (!synced.has(user.id) && alertsCheckedOn.get(user.id) === today) continue;
+    alertsCheckedOn.set(user.id, today);
+    await runMoneyAlerts(user, new Date(now)); // never throws
   }
 
   if (verbose) {

@@ -10,7 +10,7 @@ import { getSplitNotifyConfig } from '@/lib/split-notify';
 import { NAVIGATION_PAGE_IDS, MAX_BOTTOM_NAV_TABS } from '@/lib/bottom-nav-prefs';
 import { updateTag } from '@/lib/cache-tags';
 import { z } from 'zod';
-import type { ApiResponse, UserPreferences, TaxDefaults, DisplayMode, SplitNotifyEvent } from '@/types';
+import type { ApiResponse, UserPreferences, TaxDefaults, DisplayMode, MoneyAlertKind, SplitNotifyEvent } from '@/types';
 
 export async function getUserPreferences(): Promise<ApiResponse<UserPreferences>> {
   try {
@@ -145,6 +145,30 @@ export async function updateSplitNotificationPrefs(
   } catch (error) {
     console.error('Update split notification prefs error:', error);
     return { success: false, error: 'Failed to update notification preferences' };
+  }
+}
+
+const moneyAlertPrefsSchema = z.object({
+  'below-zero': z.boolean().optional(),
+  connection: z.boolean().optional(),
+  'unusual-charge': z.boolean().optional(),
+});
+
+/** Turn phone alerts on or off per kind; the object is replaced as a whole. */
+export async function updateMoneyAlertPrefs(
+  prefsInput: Partial<Record<MoneyAlertKind, boolean>>
+): Promise<ApiResponse<UserPreferences>> {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    const parsed = moneyAlertPrefsSchema.safeParse(prefsInput);
+    if (!parsed.success) return { success: false, error: 'Invalid alert settings' };
+    const prefs = await dbUpdateUserPreferences(session.user.id, { moneyAlertPrefs: parsed.data });
+    updateTag(`user:${session.user.id}:preferences`);
+    return { success: true, data: prefs };
+  } catch (error) {
+    console.error('Update money alert prefs error:', error);
+    return { success: false, error: 'Failed to save your alert settings' };
   }
 }
 

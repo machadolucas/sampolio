@@ -47,6 +47,7 @@
 
 import { getMerchantRules, getTransactionCategories } from './spending';
 import { cacheTag, cacheLife } from 'next/cache';
+import { backgroundSafe } from './read-mode';
 
 // DB layer imports
 import { getAccounts, getAccountById } from './accounts';
@@ -141,14 +142,15 @@ import type {
 // CASHFLOW DOMAIN
 // ============================================================
 
-export async function cachedGetAccounts(userId: string): Promise<FinancialAccount[]> {
+async function readThroughCacheAccounts(userId: string): Promise<FinancialAccount[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}`, `user:${userId}:accounts`);
   cacheLife('indefinite');
   return getAccounts(userId);
 }
+export const cachedGetAccounts = backgroundSafe(readThroughCacheAccounts, getAccounts);
 
-export async function cachedGetAccountById(
+async function readThroughCacheAccountById(
   userId: string,
   accountId: string
 ): Promise<FinancialAccount | null> {
@@ -157,6 +159,7 @@ export async function cachedGetAccountById(
   cacheLife('indefinite');
   return getAccountById(userId, accountId);
 }
+export const cachedGetAccountById = backgroundSafe(readThroughCacheAccountById, getAccountById);
 
 export async function cachedGetRecurringItems(
   userId: string,
@@ -357,26 +360,29 @@ export async function cachedGetRepayments(
 // GOALS
 // ============================================================
 
-export async function cachedGetMerchantRules(userId: string): Promise<MerchantRule[]> {
+async function readThroughCacheMerchantRules(userId: string): Promise<MerchantRule[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}`, `user:${userId}:spending`);
   cacheLife('indefinite');
   return getMerchantRules(userId);
 }
+export const cachedGetMerchantRules = backgroundSafe(readThroughCacheMerchantRules, getMerchantRules);
 
-export async function cachedGetTransactionCategories(userId: string): Promise<TransactionCategory[]> {
+async function readThroughCacheTransactionCategories(userId: string): Promise<TransactionCategory[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}`, `user:${userId}:spending`);
   cacheLife('indefinite');
   return getTransactionCategories(userId);
 }
+export const cachedGetTransactionCategories = backgroundSafe(readThroughCacheTransactionCategories, getTransactionCategories);
 
-export async function cachedGetGoals(userId: string): Promise<Goal[]> {
+async function readThroughCacheGoals(userId: string): Promise<Goal[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}`, `user:${userId}:goals`);
   cacheLife('indefinite');
   return getGoals(userId);
 }
+export const cachedGetGoals = backgroundSafe(readThroughCacheGoals, getGoals);
 
 export async function cachedGetGoalById(
   userId: string,
@@ -392,12 +398,13 @@ export async function cachedGetGoalById(
 // TRIPS
 // ============================================================
 
-export async function cachedGetTrips(userId: string): Promise<Trip[]> {
+async function readThroughCacheTrips(userId: string): Promise<Trip[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}`, `user:${userId}:trips`);
   cacheLife('indefinite');
   return getTrips(userId);
 }
+export const cachedGetTrips = backgroundSafe(readThroughCacheTrips, getTrips);
 
 export async function cachedGetTripById(
   userId: string,
@@ -413,12 +420,13 @@ export async function cachedGetTripById(
 // BUDGETS
 // ============================================================
 
-export async function cachedGetBudgets(userId: string): Promise<Budget[]> {
+async function readThroughCacheBudgets(userId: string): Promise<Budget[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}`, `user:${userId}:budgets`);
   cacheLife('indefinite');
   return getBudgets(userId);
 }
+export const cachedGetBudgets = backgroundSafe(readThroughCacheBudgets, getBudgets);
 
 export async function cachedGetBudgetById(
   userId: string,
@@ -491,7 +499,7 @@ export async function cachedGetSnapshotsForMonth(
   return getSnapshotsForMonth(userId, yearMonth);
 }
 
-export async function cachedGetLatestSnapshot(
+async function readThroughCacheLatestSnapshot(
   userId: string,
   entityType: EntityType,
   entityId: string
@@ -505,6 +513,7 @@ export async function cachedGetLatestSnapshot(
   cacheLife('synced');
   return getLatestSnapshot(userId, entityType, entityId);
 }
+export const cachedGetLatestSnapshot = backgroundSafe(readThroughCacheLatestSnapshot, getLatestSnapshot);
 
 /**
  * Latest snapshot per entity (`"{entityType}:{entityId}"` → snapshot) from ONE
@@ -556,12 +565,13 @@ export async function cachedGetLatestCompletedSession(
 // every member. Only the membership list is user-scoped.
 // ============================================================
 
-export async function cachedGetMortgagesForUser(userId: string): Promise<SharedMortgage[]> {
+async function readThroughCacheMortgagesForUser(userId: string): Promise<SharedMortgage[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}:mortgages`);
   cacheLife('indefinite');
   return dbGetMortgagesForUser(userId);
 }
+export const cachedGetMortgagesForUser = backgroundSafe(readThroughCacheMortgagesForUser, dbGetMortgagesForUser);
 
 export async function cachedGetMortgageById(mortgageId: string): Promise<SharedMortgage | null> {
   'use cache';
@@ -613,7 +623,7 @@ export async function cachedGetMortgageActuals(mortgageId: string): Promise<Mort
  * Fetch everything needed to project one mortgage in a single cached call.
  * Returns null if the mortgage no longer exists.
  */
-export async function cachedGetMortgageProjectionData(mortgageId: string): Promise<{
+async function readMortgageProjectionData(mortgageId: string): Promise<{
   mortgage: SharedMortgage;
   rates: MortgageRateEntry[];
   costs: MortgageCostEntry[];
@@ -621,18 +631,6 @@ export async function cachedGetMortgageProjectionData(mortgageId: string): Promi
   snapshots: MortgageBalanceSnapshot[];
   actuals: MortgageActualEntry[];
 } | null> {
-  'use cache';
-  cacheTag(
-    'all-data',
-    `mortgage:${mortgageId}`,
-    `mortgage:${mortgageId}:rates`,
-    `mortgage:${mortgageId}:costs`,
-    `mortgage:${mortgageId}:payments`,
-    `mortgage:${mortgageId}:snapshots`,
-    `mortgage:${mortgageId}:actuals`
-  );
-  cacheLife('indefinite');
-
   const [mortgage, rates, costs, extraPayments, snapshots, actuals] = await Promise.all([
     dbGetMortgageById(mortgageId),
     dbGetMortgageRates(mortgageId),
@@ -645,6 +643,21 @@ export async function cachedGetMortgageProjectionData(mortgageId: string): Promi
   if (!mortgage) return null;
   return { mortgage, rates, costs, extraPayments, snapshots, actuals };
 }
+async function readThroughCacheMortgageProjectionData(mortgageId: string) {
+  'use cache';
+  cacheTag(
+    'all-data',
+    `mortgage:${mortgageId}`,
+    `mortgage:${mortgageId}:rates`,
+    `mortgage:${mortgageId}:costs`,
+    `mortgage:${mortgageId}:payments`,
+    `mortgage:${mortgageId}:snapshots`,
+    `mortgage:${mortgageId}:actuals`
+  );
+  cacheLife('indefinite');
+  return readMortgageProjectionData(mortgageId);
+}
+export const cachedGetMortgageProjectionData = backgroundSafe(readThroughCacheMortgageProjectionData, readMortgageProjectionData);
 
 // ============================================================
 // SPLIT GROUPS (shared expense splitting)
@@ -653,12 +666,13 @@ export async function cachedGetMortgageProjectionData(mortgageId: string): Promi
 // KPI reads never re-decrypt the expense chunks.
 // ============================================================
 
-export async function cachedGetSplitGroupsForUser(userId: string): Promise<SplitGroup[]> {
+async function readThroughCacheSplitGroupsForUser(userId: string): Promise<SplitGroup[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}:split-groups`);
   cacheLife('indefinite');
   return dbGetSplitGroupsForUser(userId);
 }
+export const cachedGetSplitGroupsForUser = backgroundSafe(readThroughCacheSplitGroupsForUser, dbGetSplitGroupsForUser);
 
 export async function cachedGetSplitGroupById(groupId: string): Promise<SplitGroup | null> {
   'use cache';
@@ -667,12 +681,13 @@ export async function cachedGetSplitGroupById(groupId: string): Promise<SplitGro
   return dbGetSplitGroupById(groupId);
 }
 
-export async function cachedGetSplitGroupSummary(groupId: string): Promise<SplitGroupSummary> {
+async function readThroughCacheSplitGroupSummary(groupId: string): Promise<SplitGroupSummary> {
   'use cache';
   cacheTag('all-data', `split-group:${groupId}:summary`);
   cacheLife('indefinite');
   return dbGetSplitGroupSummary(groupId);
 }
+export const cachedGetSplitGroupSummary = backgroundSafe(readThroughCacheSplitGroupSummary, dbGetSplitGroupSummary);
 
 export async function cachedGetSplitExpenseMonths(groupId: string): Promise<string[]> {
   'use cache';
@@ -687,12 +702,13 @@ export async function cachedGetSplitExpenseMonths(groupId: string): Promise<stri
  * drops the months it touched (`invalidateGroup` in actions/split-groups.ts
  * updates `:expenses:{ym}`; bulk writes update `:expense-chunks`).
  */
-export async function cachedGetSplitExpensesForMonth(groupId: string, yearMonth: string): Promise<SplitExpense[]> {
+async function readThroughCacheSplitExpensesForMonth(groupId: string, yearMonth: string): Promise<SplitExpense[]> {
   'use cache';
   cacheTag('all-data', `split-group:${groupId}:expense-chunks`, `split-group:${groupId}:expenses:${yearMonth}`);
   cacheLife('indefinite');
   return dbGetExpensesForMonth(groupId, yearMonth);
 }
+export const cachedGetSplitExpensesForMonth = backgroundSafe(readThroughCacheSplitExpensesForMonth, dbGetExpensesForMonth);
 
 /** A window of months composed from the per-month entries (not itself cached). */
 export async function cachedGetSplitExpensesForMonths(groupId: string, months: string[]): Promise<SplitExpense[]> {
@@ -715,7 +731,7 @@ export async function cachedGetAllSplitExpenses(groupId: string): Promise<SplitE
 // session secret is NEVER cached (read directly via the db layer).
 // ============================================================
 
-export async function cachedGetBankConnections(userId: string): Promise<BankConnection[]> {
+async function readThroughCacheBankConnections(userId: string): Promise<BankConnection[]> {
   'use cache';
   cacheTag('all-data', `user:${userId}`, `user:${userId}:bank-connections`);
   // 'synced': refreshed by the background scheduler, whose tag invalidation is
@@ -723,6 +739,7 @@ export async function cachedGetBankConnections(userId: string): Promise<BankConn
   cacheLife('synced');
   return getBankConnections(userId);
 }
+export const cachedGetBankConnections = backgroundSafe(readThroughCacheBankConnections, getBankConnections);
 
 export async function cachedGetBankConnectionById(
   userId: string,
@@ -739,7 +756,7 @@ export async function cachedGetBankConnectionById(
   return getBankConnectionById(userId, connectionId);
 }
 
-export async function cachedGetBankTransactions(
+async function readThroughCacheBankTransactions(
   userId: string,
   linkedAccountId: string
 ): Promise<BankTransaction[]> {
@@ -752,6 +769,7 @@ export async function cachedGetBankTransactions(
   cacheLife('synced'); // background-synced — see next.config.ts
   return getBankTransactions(userId, linkedAccountId);
 }
+export const cachedGetBankTransactions = backgroundSafe(readThroughCacheBankTransactions, getBankTransactions);
 
 export async function cachedGetBankSyncRuns(
   userId: string,
@@ -781,7 +799,7 @@ export async function cachedGetLatestBankSyncRun(
  * Fetch all data needed to compute cashflow projection for one account.
  * Called from the projection server action.
  */
-export async function cachedGetAccountProjectionData(
+async function readAccountProjectionData(
   userId: string,
   accountId: string
 ): Promise<{
@@ -790,6 +808,16 @@ export async function cachedGetAccountProjectionData(
   salaryConfigs: SalaryConfig[];
   taxedIncomes: TaxedIncome[];
 }> {
+  const [recurringItems, plannedItems, salaryConfigs, taxedIncomes] = await Promise.all([
+    getRecurringItems(userId, accountId),
+    getPlannedItems(userId, accountId),
+    getSalaryConfigs(userId, accountId),
+    getTaxedIncomes(userId, accountId),
+  ]);
+
+  return { recurringItems, plannedItems, salaryConfigs, taxedIncomes };
+}
+async function readThroughCacheAccountProjectionData(userId: string, accountId: string) {
   'use cache';
   cacheTag(
     'all-data',
@@ -800,16 +828,9 @@ export async function cachedGetAccountProjectionData(
     `user:${userId}:account:${accountId}:taxed-income`
   );
   cacheLife('indefinite');
-
-  const [recurringItems, plannedItems, salaryConfigs, taxedIncomes] = await Promise.all([
-    getRecurringItems(userId, accountId),
-    getPlannedItems(userId, accountId),
-    getSalaryConfigs(userId, accountId),
-    getTaxedIncomes(userId, accountId),
-  ]);
-
-  return { recurringItems, plannedItems, salaryConfigs, taxedIncomes };
+  return readAccountProjectionData(userId, accountId);
 }
+export const cachedGetAccountProjectionData = backgroundSafe(readThroughCacheAccountProjectionData, readAccountProjectionData);
 
 /**
  * Fetch all wealth-related data (investments + debts + receivables)

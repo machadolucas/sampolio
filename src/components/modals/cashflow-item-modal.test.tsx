@@ -173,7 +173,7 @@ it('connects required field errors to their actual named inputs', async () => {
 describe('CashflowItemModal (prefill and categories)', () => {
   it('fills in what was typed in the search box', async () => {
     renderModal('expense', {
-      initialRecurrence: 'one-off', initialName: 'Lunch', initialAmount: 12.5, initialYearMonth: '2099-02',
+      initialRecurrence: 'one-off', prefill: { name: 'Lunch', amount: 12.5 }, initialYearMonth: '2099-02',
     });
     expect(await screen.findByDisplayValue('Lunch')).toBeInTheDocument();
     expect((screen.getByLabelText('Amount (EUR)') as HTMLInputElement).value).toContain('12,50');

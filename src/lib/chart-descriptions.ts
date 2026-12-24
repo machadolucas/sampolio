@@ -855,3 +855,26 @@ export function describeTransferComparison(
     sentences.push('The red line is your current loan; the green line is the offer.');
     return sentences;
 }
+
+export interface SpendingMonthPoint {
+    month: string;
+    total: number;
+}
+
+/** Monthly spending: how this month compares with a usual one, and the extremes.
+ * The last point is the month still running, so it is never called the lowest. */
+export function describeSpendingTrend(points: SpendingMonthPoint[], usual: number, what: string, fmt: MoneyFn): string[] {
+    if (points.length === 0 || points.every((p) => p.total === 0)) return [`There is no spending on ${what} in these months.`];
+    const current = points[points.length - 1];
+    const finished = points.slice(0, -1).filter((p) => p.total > 0);
+    const sentences = [`So far in ${formatYearMonth(current.month)} you spent ${fmt(current.total)} on ${what}.`];
+    if (usual > 0) sentences.push(`A usual month is about ${fmt(usual)}.`);
+    if (finished.length > 1) {
+        const top = finished.reduce((a, b) => (b.total > a.total ? b : a));
+        const low = finished.reduce((a, b) => (b.total < a.total ? b : a));
+        if (top.total - low.total >= 1) {
+            sentences.push(`The most was ${fmt(top.total)} in ${formatYearMonth(top.month)}, the least ${fmt(low.total)} in ${formatYearMonth(low.month)}.`);
+        }
+    }
+    return sentences;
+}

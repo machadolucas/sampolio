@@ -6,14 +6,10 @@
 
 import { cachedGetSplitExpensesForMonths, cachedGetSplitGroupsForUser, cachedGetSplitGroupSummary } from '@/lib/db/cached';
 import { createBankDataLoader, type BankDataLoader } from '@/lib/projection-inputs';
-import { maskIban } from '@/lib/bank-utils';
+import { bankAccountLabel } from '@/lib/bank-utils';
 import { addMonths } from '@/lib/projection';
 import { buildSpendingEntries, type SpendingEntry, type SpendingLedger } from '@/lib/spending';
-import type { BankAccountLink, YearMonth } from '@/types';
-
-export function bankAccountLabel(link: Pick<BankAccountLink, 'customName' | 'name' | 'iban' | 'accountRole'>): string {
-  return link.customName || link.name || maskIban(link.iban) || (link.accountRole === 'credit-card' ? 'Credit card' : 'Account');
-}
+import type { YearMonth } from '@/types';
 
 /** Transaction id → cents of it that are the viewer's own cost. */
 async function myShareByTransaction(userId: string, from: YearMonth): Promise<Map<string, number>> {

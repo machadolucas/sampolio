@@ -104,6 +104,9 @@ export interface UserPreferences {
   // semantics: an absent object — or an absent key — means enabled, so no
   // migration is needed and new events default to on.
   splitNotificationPrefs?: Partial<Record<SplitNotifyEvent, boolean>>;
+  // Money alerts to the user's phone (src/lib/money-alerts.ts). Opt-IN: an
+  // absent object or key means off.
+  moneyAlertPrefs?: Partial<Record<MoneyAlertKind, boolean>>;
   // User-curated display order of connected bank accounts (BankAccountLink ids)
   // on the Bank page. Ids not present keep insertion order after the ordered
   // ones; stale ids are ignored. Undefined ⇒ default (connection) order.
@@ -1751,8 +1754,18 @@ export interface DrawerState {
    * Pages with their own account picker (Cashflow) pass it so the modal edits
    * the account that is on screen. */
   accountId?: string;
-  /** Values typed before the create form opened (command palette). */
-  prefill?: { type?: ItemType; name?: string; amount?: number };
+  /** What a new item starts with (typed in the search box, or from a bank charge). */
+  prefill?: ItemPrefill;
+}
+
+export interface ItemPrefill {
+  type?: ItemType;
+  name?: string;
+  amount?: number;
+  category?: string;
+  frequency?: Frequency;
+  dueDay?: number;
+  paidByCardLinkId?: string;
 }
 
 // ============================================================
@@ -1964,6 +1977,9 @@ export type SplitNotifyEvent =
   | 'expense.deleted'
   | 'payment.recorded'
   | 'expense.generated';
+
+/** Phone alerts about the user's own money (`UserPreferences.moneyAlertPrefs`; opt-in). */
+export type MoneyAlertKind = 'below-zero' | 'connection' | 'unusual-charge';
 
 /** Lightweight cross-group projection used by the bank ledger's "already split" matching. */
 export interface SplitLinkCandidate {

@@ -26,12 +26,9 @@ import {
   cachedGetBankConnectionById,
   cachedGetBankSyncRuns,
   cachedGetBankTransactions,
-  cachedGetAccountProjectionData,
   cachedGetUserPreferences,
 } from '@/lib/db/cached';
-import { detectRecurringCandidates, type RecurringSuggestion, type ExistingItemLike } from '@/lib/recurring-detection';
-import { getMortgageTransfersForAccount, getLinkedCashBankTransactions } from '@/lib/projection-inputs';
-import { getCurrentYearMonth } from '@/lib/projection';
+import { getLinkedCashBankTransactions } from '@/lib/projection-inputs';
 import { matchCardPaymentsWithFingerprints } from '@/lib/bank/card-payment-match';
 import { beginConnection, beginReconnect } from '@/lib/bank/connect';
 import { runSync } from '@/lib/bank/sync';
@@ -486,51 +483,6 @@ export async function getHomeBankGlance(): Promise<ApiResponse<HomeBankAccountGl
   }
 }
 
-/**
- * Recurring-looking bank transactions with no matching tracked item, for the
- * account linked to `accountId`'s cash/savings bank links. Computed on demand
- * from cached reads (no background job — updateTag constraints). Dismissals
- * are a client-side concern (localStorage), not stored server-side.
- */
-function monthIndexOf(ym: string): number {
-  const [y, m] = ym.split('-').map(Number);
-  return y * 12 + (m - 1);
-}
-
-export async function getRecurringSuggestions(accountId: string): Promise<ApiResponse<RecurringSuggestion[]>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const userId = session.user.id;
-    const txs = await getLinkedCashBankTransactions(userId, accountId);
-    if (txs.length === 0) return { success: true, data: [] };
-    const { recurringItems } = await cachedGetAccountProjectionData(userId, accountId);
-    const existing: ExistingItemLike[] = recurringItems.map((r) => ({ name: r.name, amount: r.amount, type: r.type }));
-    // Server-local month (Helsinki), not UTC — on the 1st before ~03:00 the
-    // UTC month is still the previous one.
-    const currentYearMonth = getCurrentYearMonth();
-    // The plan isn't only stored items: a shared mortgage paid from this account
-    // injects a monthly `mortgage-payment` line, so the bank transfer that pays
-    // it is already covered — feed those amounts in so the detector's
-    // existing-item matcher (name OR ±5% amount) suppresses the suggestion.
-    // Amounts vary over time (Euribor resets), so include each recent month's.
-    const mortgageTransfers = await getMortgageTransfersForAccount(userId, accountId);
-    const recentAmounts = new Set<number>();
-    for (const t of mortgageTransfers) {
-      if (Math.abs(monthIndexOf(t.yearMonth) - monthIndexOf(currentYearMonth)) <= 12) {
-        recentAmounts.add(Math.round(t.amount * 100) / 100);
-      }
-    }
-    for (const amount of recentAmounts) {
-      existing.push({ name: 'Mortgage payment', amount, type: 'expense' });
-    }
-    return { success: true, data: detectRecurringCandidates(txs, existing, currentYearMonth) };
-  } catch (error) {
-    console.error('Get recurring suggestions error:', error);
-    return { success: false, error: 'Failed to detect recurring transactions' };
-  }
-}
-
 export interface CreditCardOption {
   linkId: string;
   label: string;
@@ -707,25 +659,6 @@ export async function getBankSyncRuns(
     return { success: false, error: 'Failed to fetch sync runs' };
   }
 }
-
-/** Read-only transaction ledger for one linked account (verifies ownership). */
-export async function getBankTransactionsForLink(
-  linkId: string
-): Promise<ApiResponse<BankTransaction[]>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const connections = await cachedGetBankConnections(session.user.id);
-    const owns = connections.some((c) => c.linkedAccounts.some((l) => l.id === linkId));
-    if (!owns) return { success: false, error: 'Account not found' };
-    const txs = await cachedGetBankTransactions(session.user.id, linkId);
-    return { success: true, data: txs };
-  } catch (error) {
-    console.error('Get bank transactions error:', error);
-    return { success: false, error: 'Failed to fetch transactions' };
-  }
-}
-
 // Keep this reference so cachedGetBankConnectionById is exercised by a typed
 // accessor for detail views without widening the public surface unnecessarily.
 export async function getBankConnection(

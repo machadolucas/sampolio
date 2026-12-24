@@ -1,73 +1,43 @@
 'use client';
 
-import { PageHeader } from '@/components/ui/page-header';
-
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Card } from '@/components/ui/card';
+import { MdAccountBalance, MdRefresh, MdSettings } from 'react-icons/md';
+import { AccountPicker } from '@/components/bank/account-picker';
+import { AccountSummary } from '@/components/bank/account-summary';
+import { BankLedgerTable } from '@/components/bank/bank-ledger-table';
+import { RecurringSuggestions } from '@/components/bank/recurring-suggestions';
+import { SpendingView } from '@/components/bank/spending-view';
+import { SubscriptionsView } from '@/components/bank/subscriptions-view';
+import { useAppContext } from '@/components/layout/app-layout';
+import { useToast } from '@/components/providers/toast-provider';
+import { AlertBanner } from '@/components/ui/alert-banner';
 import { Button } from '@/components/ui/button';
-import { Tag } from '@/components/ui/tag';
+import { Card } from '@/components/ui/card';
+import { DelayedSkeleton } from '@/components/ui/delayed-loading';
+import { EmptyState } from '@/components/ui/empty-state';
+import { JiggleModeBar } from '@/components/ui/jiggle-reorder';
+import { LoadError } from '@/components/ui/load-error';
+import { PageHeader } from '@/components/ui/page-header';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ListPageSkeleton } from '@/components/ui/skeletons';
-import { DelayedSkeleton } from '@/components/ui/delayed-loading';
-import { MdAccountBalance, MdSettings, MdRefresh, MdAutorenew, MdErrorOutline } from 'react-icons/md';
-import { AlertBanner } from '@/components/ui/alert-banner';
-import { LoadError } from '@/components/ui/load-error';
-import {
-  getBankConnections,
-  getBankTransactionsForLink,
-  refreshBankConnection,
-  reconnectBankConnection,
-} from '@/lib/actions/bank';
-import { getUserPreferences } from '@/lib/actions/user-preferences';
-import { useToast } from '@/components/providers/toast-provider';
-import { useAppContext } from '@/components/layout/app-layout';
+import { TabPanel, TabView } from '@/components/ui/tab-view';
+import { reconnectBankConnection, refreshBankConnection } from '@/lib/actions/bank';
+import { getBankLedger, getBankPageData, type BankLedger, type BankPageData } from '@/lib/actions/bank-page';
 import { confirmSplitBankLink } from '@/lib/actions/split-groups';
-import {
-  matchTransactionsToSplits,
-  splitCandidateFromExpense,
-  type BankSplitMatch,
-} from '@/lib/bank-split-match';
-import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
-import { useBankSplitCandidates } from '@/lib/hooks/use-bank-split-candidates';
-import {
-  maskIban,
-  getConsentExpiryInfo,
-  sortConnectionsByAccountOrder,
-  effectiveCardNumbers,
-} from '@/lib/bank-utils';
-import { formatCurrency, formatDateTime } from '@/lib/constants';
-import { getLatestNonSuccessfulAttempt, isReferenceReviewRequired, REFERENCE_REVIEW_MESSAGE } from '@/lib/bank-sync-display';
-import { BankLedgerTable } from '@/components/bank/bank-ledger-table';
-import { AccountPicker, roleIcon } from '@/components/bank/account-picker';
-import { JiggleModeBar } from '@/components/ui/jiggle-reorder';
 import { updateBankAccountOrder } from '@/lib/actions/user-preferences';
-import { RecurringSuggestions } from '@/components/bank/recurring-suggestions';
-import type {
-  BankConnection,
-  BankAccountLink,
-  BankTransaction,
-  BankConnectionStatus,
-  Currency,
-  SplitExpense,
-} from '@/types';
+import { matchTransactionsToSplits, splitCandidateFromExpense, type BankSplitMatch } from '@/lib/bank-split-match';
+import { isReferenceReviewRequired, REFERENCE_REVIEW_MESSAGE } from '@/lib/bank-sync-display';
+import { ALL_ACCOUNTS_ID, bankAccountLabel, sortConnectionsByAccountOrder } from '@/lib/bank-utils';
+import { useBankSplitCandidates } from '@/lib/hooks/use-bank-split-candidates';
+import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { getCurrentYearMonth, isYearMonth } from '@/lib/projection';
+import type { BankAccountLink, BankConnection, BankTransaction, SplitExpense } from '@/types';
 
-function statusSeverity(status: BankConnectionStatus): 'success' | 'warning' | 'danger' | 'info' {
-  switch (status) {
-    case 'active':
-      return 'success';
-    case 'pending':
-      return 'info';
-    case 'expired':
-    case 'revoked':
-      return 'warning';
-    case 'error':
-      return 'danger';
-  }
-}
+const VIEWS = ['transactions', 'spending', 'subscriptions'] as const;
+type View = (typeof VIEWS)[number];
+const VIEW_TITLES: Record<View, string> = { transactions: 'Transactions', spending: 'Spending', subscriptions: 'Subscriptions' };
 
-/** Skeleton shape for the ledger region only — the header/picker above render
- * immediately once connections are loaded. */
 function LedgerSkeleton() {
   return (
     <DelayedSkeleton>
@@ -95,67 +65,94 @@ function BankPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const toast = useToast();
-  // Subscribe to the app context so this money-rendering subtree re-renders when
-  // the global demo mask toggles (formatCurrency output depends on it).
+  // Re-render when the global demo mask toggles (formatCurrency depends on it).
   useAppContext();
-  const [loading, setLoading] = useState(true);
+
+  // The address holds the tab, account and month, so Back, reload and links
+  // work. Never a search text or an amount.
+  const view = VIEWS.find((v) => v === searchParams.get('view')) ?? 'transactions';
+  const accountParam = searchParams.get('account');
+  const highlightTxId = searchParams.get('tx') ?? undefined;
+  const monthParam = searchParams.get('month');
+  const currentMonth = getCurrentYearMonth();
+  const month = monthParam && isYearMonth(monthParam) && monthParam < currentMonth ? monthParam : currentMonth;
+
+  const [data, setData] = useState<Omit<BankPageData, 'ledger'> | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [connections, setConnections] = useState<BankConnection[]>([]);
-  const [accountOrder, setAccountOrder] = useState<string[] | undefined>(undefined);
   // iOS-style jiggle reorder: long-press a picker chip to enter, drag to
   // rearrange, "Done" (or Escape) to exit. Order persists on every move.
   const [jiggling, setJiggling] = useState(false);
   const movedWhileReorderingRef = useRef(false);
-  const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
+  const [selectedLinkId, setSelectedLinkId] = useState<string | null>(accountParam);
   const [ledgers, setLedgers] = useState<Record<string, BankTransaction[]>>({});
-  // Per-link fetch state: in flight, or the last fetch failed (retryable).
-  const [ledgerPending, setLedgerPending] = useState<Record<string, boolean>>({});
-  const [ledgerErrors, setLedgerErrors] = useState<Record<string, string>>({});
-  const { candidatesByLink, loadCandidatesFor, ensureCandidatesFor, addConfirmedCandidate } = useBankSplitCandidates();
-  const [highlightTxId, setHighlightTxId] = useState<string | undefined>(undefined);
+  const [ledgerFailed, setLedgerFailed] = useState<Record<string, boolean>>({});
+  const { candidatesByLink, begin, settle, loadCandidatesFor, addConfirmedCandidate } = useBankSplitCandidates();
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
-  // Bumped after a manual refresh so the ledger effect refetches even for
-  // accounts already marked as loaded in loadedLedgersRef.
-  const [ledgerVersion, setLedgerVersion] = useState(0);
-  const hasLoadedOnce = useRef(false);
-  // Which accounts' ledgers have been fetched SUCCESSFULLY (lazily, on
-  // selection) — a link is marked only once its data is stored, so a failed
-  // or superseded request never blocks a later fetch.
-  const loadedLedgersRef = useRef<Set<string>>(new Set());
-  // Latest request per link: `{ seq, version }`. A response applies only if it
-  // is still the newest request for its link (a refresh can supersede it);
-  // switching accounts does NOT discard it — ledgers are stored per link.
-  const ledgerRequestsRef = useRef<Map<string, { seq: number; version: number }>>(new Map());
-  const ledgerSeqRef = useRef(0);
-  // Latest selection/ledgers for the data-refresh subscription.
+  // Accounts whose transactions are up to date (or on their way); everything
+  // else is fetched when it is selected, with older rows staying on screen.
+  const freshLedgersRef = useRef<Set<string>>(new Set());
+  const loadSeqRef = useRef(0);
   const selectedLinkIdRef = useRef(selectedLinkId);
-  const ledgersRef = useRef(ledgers);
-  useEffect(() => {
-    selectedLinkIdRef.current = selectedLinkId;
-    ledgersRef.current = ledgers;
+  useEffect(() => { selectedLinkIdRef.current = selectedLinkId; });
+
+  // A link to another account while the page is open (search box, reminders).
+  useEffect(() => { if (accountParam) setSelectedLinkId(accountParam); }, [accountParam]);
+
+  const applyLedger = useCallback((ledger: BankLedger, sequence: number) => {
+    freshLedgersRef.current.add(ledger.linkId);
+    setLedgerFailed((prev) => (prev[ledger.linkId] ? { ...prev, [ledger.linkId]: false } : prev));
+    setLedgers((prev) => ({ ...prev, [ledger.linkId]: ledger.transactions }));
+    void settle(ledger.linkId, sequence, ledger.transactions, ledger.splitCandidates);
+  }, [settle]);
+
+  // One request for the whole page, the selected account's rows included.
+  const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    const wanted = selectedLinkIdRef.current;
+    const sequence = wanted ? begin(wanted) : 0;
+    const res = await getBankPageData(wanted).catch(() => null);
+    if (seq !== loadSeqRef.current) return;
+    if (!res?.success || !res.data) {
+      setLoadFailed(true);
+      return;
+    }
+    const { ledger, ...page } = res.data;
+    setLoadFailed(false);
+    setData(page);
+    if (!ledger) return;
+    applyLedger(ledger, ledger.linkId === wanted ? sequence : begin(ledger.linkId));
+    // Nothing chosen yet, or a link to an account that is gone.
+    if (selectedLinkIdRef.current === wanted && ledger.linkId !== wanted) setSelectedLinkId(ledger.linkId);
+  }, [applyLedger, begin]);
+  useEffect(() => { void load(); }, [load]);
+  // After an in-app change the other accounts' rows are still right; after a
+  // background sync or a long absence they may not be.
+  useDataRefresh(async (reason) => {
+    if (reason !== 'mutation') freshLedgersRef.current.clear();
+    await load();
   });
 
-  const load = useCallback(async () => {
-    if (!hasLoadedOnce.current) setLoading(true);
-    try {
-      const [res, prefsRes] = await Promise.all([getBankConnections(), getUserPreferences()]);
-      if (res.success && res.data) setConnections(res.data);
-      setLoadFailed(!res.success);
-      if (prefsRes.success && prefsRes.data) setAccountOrder(prefsRes.data.bankAccountOrder);
-    } catch {
-      setLoadFailed(true);
-    } finally {
-      hasLoadedOnce.current = true;
-      setLoading(false);
+  const fetchLedger = useCallback(async (linkId: string) => {
+    freshLedgersRef.current.add(linkId);
+    setLedgerFailed((prev) => ({ ...prev, [linkId]: false }));
+    const sequence = begin(linkId);
+    const res = await getBankLedger(linkId).catch(() => null);
+    if (res?.success && res.data) {
+      applyLedger(res.data, sequence);
+    } else {
+      freshLedgersRef.current.delete(linkId);
+      setLedgerFailed((prev) => ({ ...prev, [linkId]: true }));
     }
-  }, []);
+  }, [applyLedger, begin]);
+  useEffect(() => {
+    if (data && selectedLinkId && !freshLedgersRef.current.has(selectedLinkId)) void fetchLedger(selectedLinkId);
+  }, [data, selectedLinkId, fetchLedger]);
 
-  // Manual "Refresh" — syncs every connected bank sequentially (fine at this
-  // scale), then refetches so balances/ledger reflect the new sync. The
-  // MIN_MANUAL_REFRESH_INTERVAL_MS "too soon" error is common (e.g. right
-  // after a scheduled sync) and not actionable, so it surfaces as an info
-  // toast rather than a scary error.
+  const connections = useMemo(() => data?.connections ?? [], [data]);
+
+  // Syncs every connected bank in turn. "Too recent" is common right after a
+  // scheduled sync and nothing to act on, so it isn't shown as an error.
   const handleRefreshAll = useCallback(async () => {
     if (connections.length === 0) return;
     setRefreshingAll(true);
@@ -164,7 +161,7 @@ function BankPageInner() {
     let referenceReviewRequired = false;
     try {
       for (const conn of connections) {
-        const res = await refreshBankConnection(conn.id);
+        const res = await refreshBankConnection(conn.id).catch(() => ({ success: false as const, error: 'offline', data: undefined }));
         if (isReferenceReviewRequired(res.data?.error) || res.data?.perAccount.some((account) => isReferenceReviewRequired(account.error))) {
           referenceReviewRequired = true;
         } else if (res.data && res.data.status !== 'ok') {
@@ -175,69 +172,38 @@ function BankPageInner() {
           else failures.push(conn.aspspName);
         }
       }
-      await load();
-      // Drop the "already fetched" marks so the ledger effect refetches the
-      // selected account's transactions (new rows from the sync would otherwise
-      // stay hidden until a full page reload). Existing rows stay on screen
-      // while the refetch runs — no skeleton flash.
-      loadedLedgersRef.current.clear();
-      setLedgerVersion((v) => v + 1);
-      // A new ledger array reloads the split candidates (see the effect below).
-      notifyDataChanged();
+      freshLedgersRef.current.clear();
+      notifyDataChanged(); // reloads this page too
     } finally {
       setRefreshingAll(false);
     }
     if (referenceReviewRequired) {
       toast.error('Bank data needs review', REFERENCE_REVIEW_MESSAGE);
     } else if (failures.length > 0) {
-      toast.error('Refresh failed', `Could not refresh: ${failures.join(', ')}`);
+      toast.error('Refresh failed', `Could not refresh: ${[...new Set(failures)].join(', ')}`);
     } else if (tooSoon) {
-      toast.info('Just synced', 'One or more banks were refreshed too recently — please wait a few minutes.');
+      toast.info('Already up to date', 'Your bank was asked a few minutes ago. Try again in a little while.');
     } else {
-      toast.success('Refreshed', 'Balances refreshed');
+      toast.success('Up to date', 'Balances and transactions are refreshed.');
     }
-  }, [connections, load, toast]);
+  }, [connections, toast]);
 
-  // Consent renewal — identical flow to the Settings banking panel
-  // (bank-connections-panel.tsx handleReconnect): re-run SCA on the same
-  // connection, then redirect the browser to the bank's auth URL.
+  // Same flow as Settings: sign in at the bank again, account choices stay.
   const handleRenewConsent = useCallback(
     async (connectionId: string) => {
       setReconnectingId(connectionId);
-      const res = await reconnectBankConnection(connectionId);
+      const res = await reconnectBankConnection(connectionId).catch(() => null);
       setReconnectingId(null);
-      if (res.success && res.data?.authUrl) {
-        window.location.href = res.data.authUrl; // re-run SCA; mappings are preserved
-      } else {
-        toast.error('Error', res.error ?? 'Could not start reconnection');
-      }
+      if (res?.success && res.data?.authUrl) window.location.href = res.data.authUrl;
+      else toast.error("Couldn't start renewing", res?.error ?? 'Check your connection and try again.');
     },
     [toast]
   );
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  // Deep link: ?account= preselects an account, ?tx= asks the ledger to
-  // scroll/flash a specific row (consumed once by BankLedgerTable, which
-  // strips it from the URL after triggering the highlight). Reactive
-  // useSearchParams (not a read-once window.location): on a client-side
-  // navigation from another page, mount effects can run before the router
-  // has synced window.location to the new URL, silently dropping the params.
-  useEffect(() => {
-    const account = searchParams.get('account');
-    const tx = searchParams.get('tx');
-    if (account) setSelectedLinkId(account);
-    setHighlightTxId(tx ?? undefined);
-  }, [searchParams]);
-
-  // Connections + their linked accounts in the user's curated display order
-  // (identity when no order is set). Drives the picker, the default selection,
-  // and the flattened link list so everything reflects the same order.
+  // Connections and their accounts in the user's own display order.
   const sortedConnections = useMemo(
-    () => sortConnectionsByAccountOrder(connections, accountOrder),
-    [connections, accountOrder]
+    () => sortConnectionsByAccountOrder(connections, data?.accountOrder),
+    [connections, data?.accountOrder]
   );
 
   // Persist a rearranged connection list as the flat curated id order. Local
@@ -246,7 +212,7 @@ function BankPageInner() {
   const persistOrderFrom = useCallback(
     (conns: BankConnection[]) => {
       const flat = conns.flatMap((c) => c.linkedAccounts.map((a) => a.id));
-      setAccountOrder(flat);
+      setData((prev) => prev && { ...prev, accountOrder: flat });
       movedWhileReorderingRef.current = true;
       void updateBankAccountOrder(flat).then((res) => {
         if (!res.success) toast.error('Could not save order', res.error);
@@ -293,58 +259,6 @@ function BankPageInner() {
     [toast]
   );
 
-  // Default selection: the first account of the first (sorted) connection, once
-  // connections have loaded — never overrides a ?account= deep link or a
-  // click that already set a selection.
-  useEffect(() => {
-    if (selectedLinkId || sortedConnections.length === 0) return;
-    const first = sortedConnections.find((c) => c.linkedAccounts.length > 0)?.linkedAccounts[0];
-    if (first) setSelectedLinkId(first.id);
-  }, [sortedConnections, selectedLinkId]);
-
-  // Lazily fetch + cache the ledger for whichever account is selected.
-  useEffect(() => {
-    if (!selectedLinkId || loadedLedgersRef.current.has(selectedLinkId)) return;
-    const linkId = selectedLinkId;
-    const inFlight = ledgerRequestsRef.current.get(linkId);
-    // Already fetching this link for the current refresh generation.
-    if (inFlight && inFlight.version === ledgerVersion) return;
-    const seq = ++ledgerSeqRef.current;
-    ledgerRequestsRef.current.set(linkId, { seq, version: ledgerVersion });
-    setLedgerPending((prev) => ({ ...prev, [linkId]: true }));
-    setLedgerErrors((prev) => {
-      if (!(linkId in prev)) return prev;
-      const next = { ...prev };
-      delete next[linkId];
-      return next;
-    });
-    const settle = (error: string | null, data?: BankTransaction[]) => {
-      if (ledgerRequestsRef.current.get(linkId)?.seq !== seq) return; // superseded
-      ledgerRequestsRef.current.delete(linkId);
-      setLedgerPending((prev) => ({ ...prev, [linkId]: false }));
-      if (data) {
-        loadedLedgersRef.current.add(linkId);
-        setLedgers((prev) => ({ ...prev, [linkId]: data }));
-      } else {
-        setLedgerErrors((prev) => ({ ...prev, [linkId]: error ?? "Couldn't load transactions" }));
-      }
-    };
-    getBankTransactionsForLink(linkId).then(
-      (res) => (res.success && res.data ? settle(null, res.data) : settle(res.error || "Couldn't load transactions")),
-      () => settle("Couldn't load transactions — check your connection")
-    );
-  }, [selectedLinkId, ledgerVersion]);
-
-  const retryLedger = useCallback(() => setLedgerVersion((v) => v + 1), []);
-
-  // A new ledger array may cover different months. Confirmed saves stay visible
-  // until a current candidate response echoes their bank link.
-  useEffect(() => {
-    if (!selectedLinkId) return;
-    const txs = ledgers[selectedLinkId];
-    if (txs) ensureCandidatesFor(selectedLinkId, txs);
-  }, [selectedLinkId, ledgers, ensureCandidatesFor]);
-
   const handleSplitSaved = useCallback(
     (expense?: SplitExpense, group?: { id: string; name: string }) => {
       const linkId = expense?.bankLink?.linkedAccountId ?? selectedLinkId;
@@ -358,23 +272,6 @@ function BankPageInner() {
     },
     [selectedLinkId, ledgers, loadCandidatesFor, addConfirmedCandidate]
   );
-
-  // Refetch when anything changes elsewhere (mutations in this or another tab)
-  // and when the user returns to the app. Bank rows only change out-of-band
-  // (background sync), so the ledger itself is refetched on focus/remote but not
-  // after an in-app mutation; existing rows stay on screen meanwhile.
-  useDataRefresh(async (reason) => {
-    await load();
-    const linkId = selectedLinkIdRef.current;
-    if (!linkId) return;
-    if (reason !== 'mutation' && ledgersRef.current[linkId]) {
-      loadedLedgersRef.current.clear();
-      setLedgerVersion((v) => v + 1); // the new ledger array reloads the candidates
-      return;
-    }
-    const txs = ledgersRef.current[linkId];
-    if (txs) await loadCandidatesFor(linkId, txs);
-  });
 
   const handleConfirmSplitSuggestion = useCallback(async (tx: BankTransaction, match: BankSplitMatch) => {
     if (!selectedLinkId) throw new Error('Select a bank account first');
@@ -400,189 +297,144 @@ function BankPageInner() {
 
   const splitMatches = useMemo(() => {
     if (!selectedLinkId) return undefined;
-    const txs = ledgers[selectedLinkId] ?? [];
-    const candidates = candidatesByLink[selectedLinkId] ?? [];
-    return matchTransactionsToSplits(txs, candidates);
+    return matchTransactionsToSplits(ledgers[selectedLinkId] ?? [], candidatesByLink[selectedLinkId] ?? []);
   }, [selectedLinkId, ledgers, candidatesByLink]);
 
-  const selectAccount = useCallback(
-    (linkId: string) => {
-      setSelectedLinkId(linkId);
-      router.replace(`/bank?account=${linkId}`, { scroll: false });
+  const navigate = useCallback(
+    (next: { view?: View; account?: string | null; month?: string }) => {
+      const nextView = next.view ?? view;
+      const params = new URLSearchParams();
+      if (nextView !== 'transactions') params.set('view', nextView);
+      const account = next.account ?? selectedLinkIdRef.current;
+      if (account && nextView === 'transactions') params.set('account', account);
+      const nextMonth = next.month ?? month;
+      if (nextView === 'spending' && nextMonth !== currentMonth) params.set('month', nextMonth);
+      const query = params.toString();
+      router.replace(query ? `/bank?${query}` : '/bank', { scroll: false });
     },
-    [router]
+    [router, view, month, currentMonth]
   );
 
-  const allLinks = useMemo(
-    () => sortedConnections.flatMap((conn) => conn.linkedAccounts.map((link) => ({ link, conn }))),
-    [sortedConnections]
-  );
-  const selected = allLinks.find((x) => x.link.id === selectedLinkId);
+  const selectAccount = (linkId: string) => {
+    setSelectedLinkId(linkId);
+    navigate({ account: linkId });
+  };
 
-  if (loading) {
-    return <div className="space-y-4 max-w-4xl mx-auto py-4 lg:py-8"><PageHeader title="Bank" /><ListPageSkeleton showTitle={false} /></div>;
+  const accountLabels = useMemo(
+    () => new Map(connections.flatMap((c) => c.linkedAccounts.map((l) => [l.id, bankAccountLabel(l)] as const))),
+    [connections]
+  );
+  const selected = sortedConnections
+    .flatMap((conn) => conn.linkedAccounts.map((link) => ({ link, conn })))
+    .find((x) => x.link.id === selectedLinkId);
+  const showingAll = selectedLinkId === ALL_ACCOUNTS_ID;
+  const ledger = selectedLinkId ? ledgers[selectedLinkId] : undefined;
+
+  const header = (
+    <PageHeader
+      title="Bank"
+      description="Your accounts and transactions. Sampolio can only look, never pay."
+      compact
+      actions={<>
+        <Button
+          label="Refresh"
+          icon={<MdRefresh />}
+          outlined
+          size="small"
+          loading={refreshingAll}
+          disabled={connections.length === 0}
+          onClick={handleRefreshAll}
+        />
+        <Button
+          icon={<MdSettings />}
+          outlined
+          size="small"
+          aria-label="Manage connections"
+          title="Manage connections"
+          onClick={() => router.push('/settings?tab=banking')}
+        />
+      </>}
+    />
+  );
+  const shell = 'mx-auto max-w-4xl space-y-4 py-4 lg:py-8';
+
+  if (!data) {
+    return (
+      <div className={shell}>
+        {header}
+        {loadFailed ? <LoadError what="your bank accounts" onRetry={load} /> : <ListPageSkeleton showTitle={false} />}
+      </div>
+    );
+  }
+  if (connections.length === 0) {
+    return (
+      <div className={shell}>
+        {header}
+        <Card>
+          <EmptyState
+            icon={<MdAccountBalance />}
+            title="No bank connected yet"
+            body="Connect one, and your balances, bills and spending fill in by themselves."
+            action={{ label: 'Connect a bank', onClick: () => router.push('/settings?tab=banking') }}
+          />
+        </Card>
+      </div>
+    );
   }
 
   return (
-    <div className="space-y-4 lg:space-y-6 max-w-4xl mx-auto py-4 lg:py-8">
-      <PageHeader title="Bank" description="Connected accounts and imported transactions (read-only, via Enable Banking)." actions={<>
-          <Button
-            label="Refresh"
-            icon={<MdRefresh />}
-            outlined
-            size="small"
-            loading={refreshingAll}
-            disabled={connections.length === 0}
-            onClick={handleRefreshAll}
-          />
-          <Button
-            label="Manage connections"
-            icon={<MdSettings />}
-            outlined
-            size="small"
-            onClick={() => router.push('/settings?tab=banking')}
-          />
-      </>} />
-
-      {loadFailed && <LoadError what="your bank accounts" stale={connections.length > 0} onRetry={load} />}
-
-      <RecurringSuggestions />
-
-      {connections.length === 0 ? (
-        !loadFailed && <Card>
-          <div className="flex flex-col items-center text-center gap-3 py-8 opacity-70">
-            <MdAccountBalance size={36} className="opacity-50" />
-            <p>No banks connected yet.</p>
-            <Button label="Connect a bank" onClick={() => router.push('/settings?tab=banking')} />
+    <div className={shell}>
+      {header}
+      {loadFailed && <LoadError what="your latest bank data" stale onRetry={load} />}
+      <TabView scrollable activeIndex={VIEWS.indexOf(view)} onTabChange={({ index }) => navigate({ view: VIEWS[index] })}>
+        <TabPanel header={VIEW_TITLES.transactions}>
+          <div className="space-y-4">
+            <RecurringSuggestions suggestions={data.suggestions} />
+            <AccountPicker
+              connections={sortedConnections}
+              selectedId={selectedLinkId}
+              onSelect={selectAccount}
+              jiggling={jiggling}
+              onJiggleChange={handleJiggleChange}
+              onReorderBanks={handleReorderBanks}
+              onReorderAccounts={handleReorderAccounts}
+            />
+            {selected && isReferenceReviewRequired(selected.conn.lastError) && (
+              <AlertBanner severity="warn">{REFERENCE_REVIEW_MESSAGE}</AlertBanner>
+            )}
+            {selected && (
+              <AccountSummary
+                link={selected.link}
+                connection={selected.conn}
+                reconnecting={reconnectingId === selected.conn.id}
+                onReconnect={() => void handleRenewConsent(selected.conn.id)}
+              />
+            )}
+            {selectedLinkId && ledgerFailed[selectedLinkId] && (
+              <LoadError what="these transactions" stale={!!ledger} onRetry={() => fetchLedger(selectedLinkId)} />
+            )}
+            {(selected || showingAll) && selectedLinkId && (ledger ? (
+              <BankLedgerTable
+                key={selectedLinkId}
+                transactions={ledger}
+                linkedAccountId={selectedLinkId}
+                bankName={selected?.conn.aspspName ?? ''}
+                accountLabels={showingAll ? accountLabels : undefined}
+                splitMatches={splitMatches}
+                onSplitSaved={handleSplitSaved}
+                onConfirmSplitSuggestion={handleConfirmSplitSuggestion}
+                highlightTxId={highlightTxId}
+              />
+            ) : !ledgerFailed[selectedLinkId] && <LedgerSkeleton />)}
           </div>
-        </Card>
-      ) : (
-        <>
-          <AccountPicker
-            connections={sortedConnections}
-            selectedId={selectedLinkId}
-            onSelect={selectAccount}
-            jiggling={jiggling}
-            onJiggleChange={handleJiggleChange}
-            onReorderBanks={handleReorderBanks}
-            onReorderAccounts={handleReorderAccounts}
-          />
-
-          {selected && (
-            <>
-              {isReferenceReviewRequired(selected.conn.lastError) && (
-                <AlertBanner severity="warn">{REFERENCE_REVIEW_MESSAGE}</AlertBanner>
-              )}
-              {/* Selected-account summary: icon, name, masked IBAN, currency,
-                  role, balance, plus the owning connection's status + consent
-                  Tags (moved here from the removed per-connection Card). */}
-              <div className="rounded-xl border border-border bg-card p-4">
-                <div className="flex items-start justify-between gap-3 flex-wrap">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {roleIcon(selected.link.accountRole)}
-                    <div className="min-w-0">
-                      <div className="font-semibold truncate">
-                        {selected.link.customName ||
-                          selected.link.name ||
-                          (selected.link.accountRole === 'credit-card' ? 'Credit card' : 'Account')}
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {maskIban(selected.link.iban)} · {selected.link.currency} · {selected.link.accountRole}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
-                    <Tag value={selected.conn.status} severity={statusSeverity(selected.conn.status)} />
-                    {(() => {
-                      const expiry = getConsentExpiryInfo(selected.conn);
-                      if (!expiry.expired && !expiry.expiringSoon) return null;
-                      return (
-                        <>
-                          <Tag
-                            value={expiry.expired ? 'consent expired' : `expires in ${expiry.daysUntilExpiry}d`}
-                            severity="warning"
-                          />
-                          <Button
-                            label="Renew consent"
-                            icon={<MdAutorenew />}
-                            size="small"
-                            severity={expiry.expired ? 'danger' : 'warning'}
-                            loading={reconnectingId === selected.conn.id}
-                            onClick={() => handleRenewConsent(selected.conn.id)}
-                          />
-                        </>
-                      );
-                    })()}
-                  </div>
-                </div>
-                {selected.link.accountRole === 'credit-card'
-                  ? (() => {
-                      const cur = selected.link.currency as Currency;
-                      const eff = effectiveCardNumbers(selected.link);
-                      const parts: string[] = [];
-                      if (typeof eff.outstanding === 'number') parts.push(`owed ${formatCurrency(eff.outstanding, cur)}`);
-                      if (typeof eff.availableCredit === 'number')
-                        parts.push(`${formatCurrency(eff.availableCredit, cur)} available`);
-                      if (typeof eff.creditLimit === 'number' && eff.creditLimit > 0)
-                        parts.push(`of ${formatCurrency(eff.creditLimit, cur)} limit`);
-                      // No card figures known → show the raw last balance, like a deposit account.
-                      if (parts.length === 0) {
-                        return typeof selected.link.lastBalance === 'number' ? (
-                          <div className="text-sm opacity-80 mt-2">{formatCurrency(selected.link.lastBalance, cur)}</div>
-                        ) : null;
-                      }
-                      return <div className="text-sm opacity-80 mt-2">{parts.join(' · ')}</div>;
-                    })()
-                  : typeof selected.link.lastBalance === 'number' && (
-                      <div className="text-sm opacity-80 mt-2">
-                        {formatCurrency(selected.link.lastBalance, selected.link.currency as Currency)}
-                      </div>
-                    )}
-                <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-                  <p>
-                    {selected.link.lastSyncedAt
-                      ? `Account last synced ${formatDateTime(selected.link.lastSyncedAt)}`
-                      : 'Account not synced yet'}
-                  </p>
-                  {(() => {
-                    const attempt = getLatestNonSuccessfulAttempt(selected.conn);
-                    if (!attempt) return null;
-                    return (
-                      <p>
-                        Latest connection attempt: {attempt.status} · {formatDateTime(attempt.at)}
-                      </p>
-                    );
-                  })()}
-                </div>
-              </div>
-
-              {ledgerPending[selected.link.id] && !ledgers[selected.link.id] ? (
-                <LedgerSkeleton />
-              ) : ledgerErrors[selected.link.id] && !ledgers[selected.link.id] ? (
-                <AlertBanner
-                  severity="error"
-                  icon={<MdErrorOutline />}
-                  action={{ label: 'Retry', onClick: retryLedger }}
-                >
-                  {ledgerErrors[selected.link.id]}
-                </AlertBanner>
-              ) : (
-                <BankLedgerTable
-                  key={selected.link.id}
-                  transactions={ledgers[selected.link.id] ?? []}
-                  currency={selected.link.currency as Currency}
-                  linkedAccountId={selected.link.id}
-                  bankName={selected.conn.aspspName}
-                  splitMatches={splitMatches}
-                  onSplitSaved={handleSplitSaved}
-                  onConfirmSplitSuggestion={handleConfirmSplitSuggestion}
-                  highlightTxId={highlightTxId}
-                />
-              )}
-            </>
-          )}
-        </>
-      )}
+        </TabPanel>
+        <TabPanel header={VIEW_TITLES.spending}>
+          <SpendingView month={month} onMonthChange={(next) => navigate({ month: next })} />
+        </TabPanel>
+        <TabPanel header={VIEW_TITLES.subscriptions}>
+          <SubscriptionsView />
+        </TabPanel>
+      </TabView>
 
       <JiggleModeBar jiggling={jiggling} onDone={() => handleJiggleChange(false)} hint="Drag to reorder accounts" />
     </div>

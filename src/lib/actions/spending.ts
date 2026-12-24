@@ -2,18 +2,21 @@
 
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
+import { format } from 'date-fns';
 import {
-  cachedGetBankConnections, cachedGetBankTransactions, cachedGetMerchantRules, cachedGetUserPreferences,
+  cachedGetAccountProjectionData, cachedGetAccounts, cachedGetBankConnections, cachedGetBankTransactions,
+  cachedGetMerchantRules, cachedGetUserPreferences,
 } from '@/lib/db/cached';
 import { deleteMerchantRule as dbDeleteMerchantRule, setMerchantRule, setTransactionCategory } from '@/lib/db/spending';
 import { updateTag } from '@/lib/cache-tags';
-import { resolveItemCategories } from '@/lib/category-utils';
+import { nameWords, resolveItemCategories } from '@/lib/category-utils';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { groupKeyFor } from '@/lib/retrospective';
 import { idSchema } from '@/lib/schemas/id.schema';
 import { categorizeTransactionSchema, spendingRangeSchema } from '@/lib/schemas/spending.schema';
 import { merchantKey, type SpendingEntry } from '@/lib/spending';
 import { gatherSpending } from '@/lib/spending-inputs';
+import { detectSubscriptions, type Subscription } from '@/lib/subscriptions';
 import type { ApiResponse, MerchantRule } from '@/types';
 
 export interface SpendingData {
@@ -42,6 +45,62 @@ export async function getSpendingData(monthsBack = 13): Promise<ApiResponse<Spen
   } catch (error) {
     console.error('Get spending error:', error);
     return { success: false, error: 'Failed to load spending' };
+  }
+}
+
+export interface SubscriptionRow extends Subscription {
+  /** The recurring item in the plan that covers this charge, if any. */
+  planItem: { accountId: string; itemId: string } | null;
+  /** The cash account it comes out of, directly or through the card's bill. */
+  cashAccountId: string | null;
+  /** Set when it is charged to a credit card. */
+  cardLinkId: string | null;
+}
+
+/** Two years and a bit, so that yearly charges show up twice. */
+const SUBSCRIPTION_MONTHS_BACK = 25;
+
+/** Regular charges found in the last two years, on every account and card. */
+export async function getSubscriptions(): Promise<ApiResponse<{ subscriptions: SubscriptionRow[]; hasBank: boolean }>> {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    const userId = session.user.id;
+    const currentMonth = getCurrentYearMonth();
+    const [{ entries, hasBank }, accounts, connections] = await Promise.all([
+      gatherSpending(userId, addMonths(currentMonth, -SUBSCRIPTION_MONTHS_BACK)),
+      cachedGetAccounts(userId),
+      cachedGetBankConnections(userId),
+    ]);
+    const links = new Map(connections.flatMap((c) => c.linkedAccounts).map((l) => [l.id, l]));
+    const plan = (
+      await Promise.all(
+        accounts
+          .filter((a) => !a.isArchived)
+          .map(async (a) =>
+            (await cachedGetAccountProjectionData(userId, a.id)).recurringItems
+              .filter((i) => i.type === 'expense' && i.isActive && (!i.endDate || i.endDate >= currentMonth))
+              .map((i) => ({ accountId: a.id, itemId: i.id, words: nameWords(i.name) }))
+          )
+      )
+    ).flat();
+    // Same thing when one name's words all appear in the other ("Netflix" / "NETFLIX.COM Amsterdam").
+    const covers = (a: string[], b: string[]) => a.some((w) => w.length > 2) && a.every((w) => b.includes(w));
+    const subscriptions = detectSubscriptions(entries, format(new Date(), 'yyyy-MM-dd')).map((s): SubscriptionRow => {
+      const words = nameWords(s.merchant);
+      const item = plan.find((i) => covers(i.words, words) || covers(s.merchantKey.split(' '), i.words));
+      const link = links.get(s.linkedAccountId);
+      return {
+        ...s,
+        planItem: item ? { accountId: item.accountId, itemId: item.itemId } : null,
+        cashAccountId: link?.linkedFinancialAccountId ?? null,
+        cardLinkId: link?.accountRole === 'credit-card' ? link.id : null,
+      };
+    });
+    return { success: true, data: { subscriptions, hasBank } };
+  } catch (error) {
+    console.error('Get subscriptions error:', error);
+    return { success: false, error: 'Failed to look for subscriptions' };
   }
 }
 

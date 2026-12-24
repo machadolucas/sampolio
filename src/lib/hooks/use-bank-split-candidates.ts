@@ -26,22 +26,18 @@ export function useBankSplitCandidates() {
   const confirmedRef = useRef(new Map<string, SplitLinkCandidate[]>());
   const requestsRef = useRef(new Map<string, number>());
   const sequenceRef = useRef(0);
-  const ledgersRef = useRef(new Map<string, BankTransaction[]>());
 
-  const loadCandidatesFor = useCallback(async (linkId: string, txs: BankTransaction[]): Promise<void> => {
+  /** Call before sending a request; pass the result to `settle` with its answer. */
+  const begin = useCallback((linkId: string): number => {
     const sequence = ++sequenceRef.current;
     requestsRef.current.set(linkId, sequence);
-    ledgersRef.current.set(linkId, txs);
-    const months = [...new Set(txs.map((tx) => txDisplayDate(tx).slice(0, 7)))];
-    let server: SplitLinkCandidate[] | null = months.length === 0 ? [] : null;
-    if (server === null) {
-      try {
-        const response = await getMySplitLinkCandidates(months, linkId);
-        if (response.success && response.data) server = response.data;
-      } catch {
-        // A failed refresh must not erase either previously read or saved candidates.
-      }
-    }
+    return sequence;
+  }, []);
+
+  /** Apply a server read of the candidates (null: it failed) unless a newer one began. */
+  const settle = useCallback(async (
+    linkId: string, sequence: number, txs: BankTransaction[], server: SplitLinkCandidate[] | null,
+  ): Promise<void> => {
     if (requestsRef.current.get(linkId) !== sequence) return;
     if (server === null) {
       const confirmed = confirmedRef.current.get(linkId) ?? [];
@@ -55,7 +51,7 @@ export function useBankSplitCandidates() {
     const pins = confirmedRef.current.get(linkId) ?? [];
     // An omitted candidate is not proof of deletion: month windows may be
     // incomplete. Verify by id in uncached storage before releasing a pin.
-    const missing = months.length === 0 ? [] : pins.filter((saved) =>
+    const missing = txs.length === 0 ? [] : pins.filter((saved) =>
       !nextServer.some((candidate) => candidate.groupId === saved.groupId && candidate.expenseId === saved.expenseId));
     const deleted = new Set<SplitLinkCandidate>();
     await Promise.all(missing.map(async (saved) => {
@@ -77,9 +73,20 @@ export function useBankSplitCandidates() {
     });
   }, []);
 
-  const ensureCandidatesFor = useCallback((linkId: string, txs: BankTransaction[]): void => {
-    if (ledgersRef.current.get(linkId) !== txs) void loadCandidatesFor(linkId, txs);
-  }, [loadCandidatesFor]);
+  const loadCandidatesFor = useCallback(async (linkId: string, txs: BankTransaction[]): Promise<void> => {
+    const sequence = begin(linkId);
+    const months = [...new Set(txs.map((tx) => txDisplayDate(tx).slice(0, 7)))];
+    let server: SplitLinkCandidate[] | null = months.length === 0 ? [] : null;
+    if (server === null) {
+      try {
+        const response = await getMySplitLinkCandidates(months, linkId);
+        if (response.success && response.data) server = response.data;
+      } catch {
+        // A failed refresh must not erase either previously read or saved candidates.
+      }
+    }
+    await settle(linkId, sequence, txs, server);
+  }, [begin, settle]);
 
   const addConfirmedCandidate = useCallback((linkId: string, candidate: SplitLinkCandidate): void => {
     // A read started before this save cannot acknowledge it or replace its server snapshot.
@@ -102,5 +109,5 @@ export function useBankSplitCandidates() {
     ]),
   ), [links]);
 
-  return { candidatesByLink, loadCandidatesFor, ensureCandidatesFor, addConfirmedCandidate };
+  return { candidatesByLink, begin, settle, loadCandidatesFor, addConfirmedCandidate };
 }

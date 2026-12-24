@@ -200,11 +200,10 @@ export function buildSplitWebhookPayload(
 /**
  * Deliver one payload. NEVER rejects: a timeout, a network error, or a non-2xx
  * response is logged (event type + status/error name only) and swallowed.
+ * False means it certainly did not arrive; a timeout counts as arrived, since
+ * sending again could notify twice.
  */
-export async function postSplitWebhook(
-  webhookUrl: string,
-  payload: SplitWebhookPayload,
-): Promise<void> {
+export async function postWebhook<Payload extends { event: string }>(webhookUrl: string, payload: Payload): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SPLIT_NOTIFY_TIMEOUT_MS);
   try {
@@ -216,12 +215,14 @@ export async function postSplitWebhook(
       cache: 'no-store',
     });
     if (!res.ok) {
-      console.error(`Split webhook delivery failed (${payload.event}): HTTP ${res.status}`);
+      console.error(`Webhook delivery failed (${payload.event}): HTTP ${res.status}`);
     }
+    return res.ok;
   } catch (error) {
     // Never log the URL or the payload — only the event and the error class.
     const name = error instanceof Error ? error.name : 'Unknown';
-    console.error(`Split webhook delivery failed (${payload.event}): ${name}`);
+    console.error(`Webhook delivery failed (${payload.event}): ${name}`);
+    return name === 'AbortError';
   } finally {
     clearTimeout(timer);
   }
@@ -257,7 +258,7 @@ export function notifySplitActivity(input: SplitNotifyInput): void {
         );
         if (!payload) return; // nobody to notify
 
-        await postSplitWebhook(config.webhookUrl, payload);
+        await postWebhook(config.webhookUrl, payload);
       } catch (error) {
         const name = error instanceof Error ? error.name : 'Unknown';
         console.error(`Split notification failed (${input.event}): ${name}`);

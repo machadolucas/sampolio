@@ -18,7 +18,8 @@ test('the search box opens the form with what was typed', async ({ page }) => {
 
 test('adding from a later month starts the item there', async ({ page }) => {
   await page.goto('/cashflow');
-  const months = page.locator('[data-slot="cashflow-month-strip"] button[data-month]');
+  // The collapsed header holds a second, hidden strip.
+  const months = page.locator('[data-slot="cashflow-month-strip"] button[data-month]').filter({ visible: true });
   await expect(months.first()).toBeVisible();
   const last = months.last();
   const year = (await last.getAttribute('data-month'))!.slice(0, 4);

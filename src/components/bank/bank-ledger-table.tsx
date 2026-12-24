@@ -1,8 +1,6 @@
 "use client";
 
-import { MaterialToolbar } from '@/components/ui/page-header';
-
-import { HandCoins, Search } from "lucide-react";
+import { ArrowUpRight, HandCoins } from "lucide-react";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -13,9 +11,6 @@ import {
 } from "@/components/ui/datatable";
 import { Column } from "@/components/ui/column";
 import { Tag } from "@/components/ui/tag";
-import { InputText } from "@/components/ui/input-text";
-import { IconField } from "@/components/ui/icon-field";
-import { InputIcon } from "@/components/ui/input-icon";
 import { Button } from "@/components/ui/button";
 import { MdCallSplit, MdExpandMore } from "react-icons/md";
 import {
@@ -32,11 +27,13 @@ import {
   QuickAddSplitModal,
   type QuickAddSplitInitial,
 } from "@/components/split/quick-add-split-modal";
+import { TransactionToolbar } from "@/components/bank/transaction-toolbar";
+import { useIsMobile } from "@/lib/hooks/use-media-query";
+import { EMPTY_TRANSACTION_FILTERS, hasTransactionFilters, matchesTransaction, type TransactionFilters } from "@/lib/transaction-search";
 import { BankRepaymentDialog } from "@/components/split/bank-repayment-dialog";
 import type { BankSplitMatch } from "@/lib/bank-split-match";
 import type {
   BankTransaction,
-  Currency,
   BankTransactionStatus,
   SplitExpense,
 } from "@/types";
@@ -81,23 +78,6 @@ const INITIAL_MONTHS = 3;
 const MONTHS_STEP = 6;
 const INITIAL_ROWS = 50;
 const ROWS_STEP = 50;
-
-/**
- * Case-insensitive match on counterparty, remittance info, the structured
- * reference number (Finnish viitenumero — how an invoice is usually looked up),
- * or amount digits.
- */
-function matchesQuery(t: BankTransaction, q: string): boolean {
-  if (!q) return true;
-  const needle = q.toLowerCase();
-  if (t.counterpartyName?.toLowerCase().includes(needle)) return true;
-  if (t.remittanceInfo?.toLowerCase().includes(needle)) return true;
-  if (t.referenceNumber?.toLowerCase().includes(needle)) return true;
-  // Amount search: compare against both '.'- and ','-decimal renderings.
-  const abs = Math.abs(t.amount);
-  if (abs.toFixed(2).includes(needle.replace(",", "."))) return true;
-  return false;
-}
 
 /** "Already split" flag — a small pill, filled when the expense was created
  * from this exact transaction ("Split this"), dashed/outlined when it's only a
@@ -151,7 +131,9 @@ function SplitFlag({
   );
 }
 
-/** Read-only transaction ledger for one linked bank account. Desktop: a
+/** Read-only transaction ledger for one linked bank account, or for all of them
+ * when `accountLabels` is given: rows then name their account and lead to it,
+ * where Split actions live. Desktop: a
  * scrollable TanStack table with expandable detail rows.
  * Mobile: month-grouped sections with sticky headers + "Load older months"
  * (the split ledger pattern) so one account can't inflate the page to
@@ -164,22 +146,25 @@ function SplitFlag({
  * BETWEEN that text column and the amount (both stop click propagation) so
  * the amount + chevron form a constant-width right rail and every row's
  * amount right-aligns at the same x-position. Both views
- * share a counterparty/amount search box and an "already split" flag from
- * `splitMatches` (see src/lib/bank-split-match.ts). */
+ * share the search and filters and an "already split" flag from
+ * `splitMatches` (see src/lib/bank-split-match.ts). Only the layout in use is
+ * rendered: the rows load after hydration, and a second hidden copy of a long
+ * ledger is slow on phones. */
 export function BankLedgerTable({
   transactions,
-  currency,
   linkedAccountId,
   bankName,
+  accountLabels,
   splitMatches,
   onSplitSaved,
   onConfirmSplitSuggestion,
   highlightTxId,
 }: {
   transactions: BankTransaction[];
-  currency: Currency;
   linkedAccountId: string;
   bankName: string;
+  /** Linked account id → name, when showing every account. */
+  accountLabels?: ReadonlyMap<string, string>;
   splitMatches?: Map<string, BankSplitMatch>;
   onSplitSaved?: (
     expense?: SplitExpense,
@@ -197,7 +182,8 @@ export function BankLedgerTable({
   const [expandedMobile, setExpandedMobile] = useState<Record<string, boolean>>(
     {},
   );
-  const [query, setQuery] = useState("");
+  const isDesktop = !useIsMobile();
+  const [filters, setFilters] = useState<TransactionFilters>(EMPTY_TRANSACTION_FILTERS);
   const [visibleMonths, setVisibleMonths] = useState(INITIAL_MONTHS);
   const [visibleRows, setVisibleRows] = useState(INITIAL_ROWS);
   // "Split this" — quick-add split dialog prefilled from a spend transaction.
@@ -262,14 +248,13 @@ export function BankLedgerTable({
   const filtered = useMemo(
     () =>
       transactions
-        .filter((t) => matchesQuery(t, query.trim()))
-        .slice()
+        .filter((t) => matchesTransaction(t, filters))
         .sort(
           (a, b) =>
             txDisplayDate(b).localeCompare(txDisplayDate(a)) ||
             b.dedupKey.localeCompare(a.dedupKey),
         ),
-    [transactions, query],
+    [transactions, filters],
   );
 
   // Keep asynchronously resolved split-match metadata on each desktop row so
@@ -295,9 +280,7 @@ export function BankLedgerTable({
 
   // Desktop infinite scroll: reveal more rows when the DataTable's inner
   // explicitly referenced scroll viewport nears
-  // its end. Listener re-binds per selected account (the wrapper node is
-  // recreated) via the transactions dep.
-  const desktopWrapRef = useRef<HTMLDivElement | null>(null);
+  // its end. Listener re-binds per selected account via the transactions dep.
   const desktopScrollRef = useRef<HTMLDivElement | null>(null);
   const visibleRowsRef = useRef(visibleRows);
   visibleRowsRef.current = visibleRows;
@@ -315,7 +298,7 @@ export function BankLedgerTable({
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
     return () => scroller.removeEventListener("scroll", onScroll);
-  }, [transactions, filtered.length, demoMasked]);
+  }, [transactions, filtered.length, demoMasked, isDesktop]);
 
   // Mobile infinite scroll: auto-load older months when the sentinel below the
   // list enters the viewport (the mobile list scrolls with the page, not an
@@ -337,7 +320,7 @@ export function BankLedgerTable({
     // visibleMonths dep: re-observe after each reveal so a sentinel that is
     // STILL in view (tall viewport) fires again — IntersectionObserver only
     // reports intersection *changes*.
-  }, [byMonth.length, visibleMonths]);
+  }, [byMonth.length, visibleMonths, isDesktop]);
 
   // Deep-link highlight (?tx=): scroll + flash the matching row on both the
   // mobile list and the desktop table, expanding whichever is visible and
@@ -428,7 +411,7 @@ export function BankLedgerTable({
   if (transactions.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        No transactions cached yet — try Refresh now in Settings.
+        No transactions here yet. Press Refresh to get them from your bank.
       </p>
     );
   }
@@ -446,6 +429,9 @@ export function BankLedgerTable({
   const counterpartyBody = (t: BankTransaction) => (
     <div className="min-w-[12rem]">
       <div className="font-medium text-sm">{t.counterpartyName ?? "—"}</div>
+      {accountLabels && (
+        <div className="text-xs text-muted-foreground">{accountLabels.get(t.linkedAccountId)}</div>
+      )}
       {t.remittanceInfo && (
         <div className="text-xs text-muted-foreground whitespace-pre-line">
           {t.remittanceInfo}
@@ -465,7 +451,7 @@ export function BankLedgerTable({
         t.amount < 0 ? "text-red-500 font-medium" : "text-green-600 font-medium"
       }
     >
-      {formatCurrency(t.amount, currency)}
+      {formatCurrency(t.amount, t.currency)}
     </span>
   );
 
@@ -501,6 +487,25 @@ export function BankLedgerTable({
     ) : null;
 
   const bankAction = (t: LedgerRow, expanded = false) => {
+    if (accountLabels) {
+      const label = `Open in ${accountLabels.get(t.linkedAccountId) ?? "its account"}`;
+      return (
+        <Button
+          label={expanded ? label : undefined}
+          aria-label={label}
+          title={label}
+          icon={<ArrowUpRight size={17} />}
+          text={!expanded}
+          outlined={expanded}
+          size="small"
+          className="min-h-11 min-w-11 shrink-0"
+          onClick={(event) => {
+            event.stopPropagation();
+            router.push(`/bank?account=${t.linkedAccountId}&tx=${t.id}`, { scroll: false });
+          }}
+        />
+      );
+    }
     const match = t._splitMatch ?? splitMatches?.get(t.id);
     const incoming = t.amount > 0 && t.status !== "other";
     if (!incoming && t.amount >= 0) return null;
@@ -557,7 +562,7 @@ export function BankLedgerTable({
       {detailRow(
         "Balance after",
         typeof t.balanceAfter === "number"
-          ? formatCurrency(t.balanceAfter, currency)
+          ? formatCurrency(t.balanceAfter, t.currency)
           : undefined,
       )}
       {detailRow("Note", t.note)}
@@ -580,37 +585,22 @@ export function BankLedgerTable({
 
   return (
     <>
-      {/* Search — counterparty, description, or amount */}
-      <MaterialToolbar aria-label="Transaction search" className="mb-3">
-        <IconField iconPosition="left" className="w-full">
-          <InputIcon>
-            <Search size={16} />
-          </InputIcon>
-          <InputText
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setVisibleMonths(INITIAL_MONTHS);
-              setVisibleRows(INITIAL_ROWS);
-            }}
-            placeholder="Search counterparty or amount…"
-            // Reserve room for the icon and keep mobile inputs at16px to avoid iOS zoom.
-            className="w-full !pl-10 !text-base lg:!text-sm"
-            aria-label="Search transactions"
-          />
-        </IconField>
-        {query.trim() && (
-          <p className="text-xs text-muted-foreground mt-1">
-            {filtered.length} of {transactions.length} transactions match
-          </p>
-        )}
-      </MaterialToolbar>
+      <TransactionToolbar
+        filters={filters}
+        onChange={(next) => {
+          setFilters(next);
+          setVisibleMonths(INITIAL_MONTHS);
+          setVisibleRows(INITIAL_ROWS);
+        }}
+        matches={filtered.length}
+        total={transactions.length}
+      />
 
       {/* Desktop: full DataTable — infinite scroll (rows revealed as the inner
           scroll area approaches its end) instead of a paginator. All data is
           already client-side; reveal in batches while keeping expanded rows
           at their natural height. */}
-      <div className="hidden lg:block" ref={desktopWrapRef}>
+      {isDesktop && <div>
         <DataTable
           // Remount when demo mode flips: DataTable's memoized internals keep
           // stale formatCurrency output across re-renders otherwise.
@@ -673,10 +663,10 @@ export function BankLedgerTable({
             ? `Showing ${Math.min(visibleRows, filtered.length)} of ${filtered.length} — scroll for more`
             : `${filtered.length} transactions`}
         </p>
-      </div>
+      </div>}
 
       {/* Mobile: static month headings stay below the sticky picker; older groups load incrementally. */}
-      <div className="lg:hidden space-y-3">
+      {!isDesktop && <div className="space-y-3">
         {visibleByMonth.map(([ym, rows]) => (
           <div key={ym} className="rounded-2xl border border-border bg-card p-3">
             <h2 data-slot="bank-month-heading" className="mb-2 rounded-xl border border-border bg-muted px-3 py-3 text-sm font-semibold tracking-tight text-foreground">
@@ -689,8 +679,10 @@ export function BankLedgerTable({
                 const displayTitle =
                   t.counterpartyName ?? t.remittanceInfo?.split("\n")[0] ?? "—";
                 const remittanceLine = t.remittanceInfo?.split("\n")[0];
-                const hasLine2 =
-                  !!remittanceLine && remittanceLine !== displayTitle;
+                const line2 = [
+                  accountLabels?.get(t.linkedAccountId),
+                  remittanceLine !== displayTitle && remittanceLine,
+                ].filter(Boolean).join(" · ");
                 return (
                   <li
                     key={t.id}
@@ -723,9 +715,9 @@ export function BankLedgerTable({
                             {displayTitle}
                           </span>
                         </div>
-                        {hasLine2 && (
+                        {line2 && (
                           <div className="truncate text-xs text-muted-foreground leading-snug pl-4">
-                            {remittanceLine}
+                            {line2}
                           </div>
                         )}
                       </div>
@@ -742,7 +734,7 @@ export function BankLedgerTable({
                       <button
                         type="button"
                         className="flex min-h-11 shrink-0 items-center gap-1 rounded text-right"
-                        aria-label={`${open ? "Hide" : "Show"} details for ${displayTitle}, ${formatCurrency(t.amount, currency)}`}
+                        aria-label={`${open ? "Hide" : "Show"} details for ${displayTitle}, ${formatCurrency(t.amount, t.currency)}`}
                         aria-expanded={open}
                         onClick={(event) => {
                           event.stopPropagation();
@@ -755,7 +747,7 @@ export function BankLedgerTable({
                         <span
                           className={`tabular-nums text-sm font-medium ${t.amount < 0 ? "text-red-500" : "text-green-600"}`}
                         >
-                          {formatCurrency(t.amount, currency)}
+                          {formatCurrency(t.amount, t.currency)}
                         </span>
                         <MdExpandMore
                           aria-hidden
@@ -790,10 +782,10 @@ export function BankLedgerTable({
         )}
         {filtered.length === 0 && (
           <p className="text-sm text-muted-foreground text-center py-4">
-            No transactions match your search.
+            No transactions match{hasTransactionFilters(filters) ? " your search" : ""}.
           </p>
         )}
-      </div>
+      </div>}
 
       {repayment && repaymentTransaction && (
         <BankRepaymentDialog

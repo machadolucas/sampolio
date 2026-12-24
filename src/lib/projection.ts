@@ -127,6 +127,10 @@ export function compareYearMonths(a: YearMonth, b: YearMonth): number {
   return a.localeCompare(b);
 }
 
+export function isYearMonth(value: string): value is YearMonth {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
 export function isYearMonthInRange(
   yearMonth: YearMonth,
   startDate: YearMonth,

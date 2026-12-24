@@ -234,7 +234,7 @@ describe('useBankSplitCandidates', () => {
     expect(result.current.candidatesByLink['account-sam']).toEqual([sam]);
   });
 
-  it('uses display months and loads automatically only for changed ledger array identity', async () => {
+  it('asks for the displayed months and keeps its callbacks and results stable', async () => {
     getCandidates.mockResolvedValue({ success: true, data: [] });
     const transactions = [
       transaction({ transactionDate: '2026-09-30T20:00:00Z' }),
@@ -242,27 +242,26 @@ describe('useBankSplitCandidates', () => {
       transaction({ id: 'tx-3', bookingDate: '2026-10-06' }),
     ];
     const { result, rerender } = renderHook(() => useBankSplitCandidates());
-    const callbacks = {
-      load: result.current.loadCandidatesFor,
-      ensure: result.current.ensureCandidatesFor,
-      add: result.current.addConfirmedCandidate,
-    };
-    await act(async () => result.current.ensureCandidatesFor('account-alex', transactions));
+    const { candidatesByLink: _, ...callbacks } = result.current;
+    await act(() => result.current.loadCandidatesFor('account-alex', transactions));
     expect(getCandidates).toHaveBeenLastCalledWith(['2026-09', '2026-10'], 'account-alex');
-    rerender();
-    act(() => result.current.ensureCandidatesFor('account-alex', transactions));
-    expect(getCandidates).toHaveBeenCalledTimes(1);
     const combined = result.current.candidatesByLink;
     rerender();
     expect(result.current.candidatesByLink).toBe(combined);
-    expect(result.current.loadCandidatesFor).toBe(callbacks.load);
-    expect(result.current.ensureCandidatesFor).toBe(callbacks.ensure);
-    expect(result.current.addConfirmedCandidate).toBe(callbacks.add);
-    await act(async () => result.current.ensureCandidatesFor('account-alex', [...transactions]));
-    expect(getCandidates).toHaveBeenCalledTimes(2);
-    await act(() => result.current.loadCandidatesFor('account-alex', transactions));
-    act(() => result.current.ensureCandidatesFor('account-alex', transactions));
-    expect(getCandidates).toHaveBeenCalledTimes(3);
+    expect(result.current).toMatchObject(callbacks);
+  });
+
+  it('applies candidates that came with the page, unless a save happened meanwhile', async () => {
+    const { result } = renderHook(() => useBankSplitCandidates());
+    const first = result.current.begin('account-alex');
+    await act(() => result.current.settle('account-alex', first, ledger, [candidate('early')]));
+    expect(result.current.candidatesByLink['account-alex']).toEqual([candidate('early')]);
+
+    const stale = result.current.begin('account-alex');
+    act(() => result.current.addConfirmedCandidate('account-alex', candidate('saved')));
+    await act(() => result.current.settle('account-alex', stale, ledger, []));
+    expect(result.current.candidatesByLink['account-alex']).toEqual([candidate('early'), candidate('saved')]);
+    expect(getCandidates).not.toHaveBeenCalled();
   });
 
   it('uses an empty ledger as an empty read without a server call and supersedes a pending response', async () => {

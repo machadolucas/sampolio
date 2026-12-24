@@ -3,7 +3,7 @@ import {
   buildSplitWebhookPayload,
   getSplitNotifyConfig,
   isSplitNotifyEnabled,
-  postSplitWebhook,
+  postWebhook,
   type SplitNotifyInput,
   type SplitWebhookPayload,
 } from './split-notify';
@@ -330,7 +330,7 @@ describe('buildSplitWebhookPayload — events', () => {
 
 // ---------- transport ----------
 
-describe('postSplitWebhook', () => {
+describe('postWebhook', () => {
   const HOOK = 'https://ha.example.com/api/webhook/s3cret-id';
   let errors: string[];
 
@@ -353,7 +353,7 @@ describe('postSplitWebhook', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const payload = payloadOf();
-    await postSplitWebhook(HOOK, payload);
+    await postWebhook(HOOK, payload);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -366,15 +366,20 @@ describe('postSplitWebhook', () => {
 
   it('resolves (never throws) when fetch rejects', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('network down')));
-    await expect(postSplitWebhook(HOOK, payloadOf())).resolves.toBeUndefined();
+    await expect(postWebhook(HOOK, payloadOf())).resolves.toBe(false);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('expense.created');
     expect(errors[0]).toContain('TypeError');
   });
 
+  it('counts a timeout as delivered, so nothing is sent twice', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('late', 'AbortError')));
+    await expect(postWebhook(HOOK, payloadOf())).resolves.toBe(true);
+  });
+
   it('resolves and logs the status when the response is not ok', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503 }));
-    await expect(postSplitWebhook(HOOK, payloadOf())).resolves.toBeUndefined();
+    await expect(postWebhook(HOOK, payloadOf())).resolves.toBe(false);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('expense.created');
     expect(errors[0]).toContain('503');
@@ -382,7 +387,7 @@ describe('postSplitWebhook', () => {
 
   it('never logs the webhook URL, member names, or amounts', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
-    await postSplitWebhook(HOOK, payloadOf());
+    await postWebhook(HOOK, payloadOf());
     const logged = errors.join('\n');
     expect(logged).not.toContain(HOOK);
     expect(logged).not.toContain('s3cret-id');

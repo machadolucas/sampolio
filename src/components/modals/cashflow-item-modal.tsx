@@ -87,6 +87,7 @@ import {
   MdCheck,
 } from 'react-icons/md';
 import type {
+  ItemPrefill,
   FinancialAccount,
   RecurringItem,
   PlannedItem,
@@ -165,8 +166,7 @@ interface CashflowItemModalProps {
   initialRecurrence?: FormRecurrence;
   /** Month a new item starts (or happens) in; a past month falls back to this one. */
   initialYearMonth?: YearMonth;
-  initialName?: string;
-  initialAmount?: number;
+  prefill?: ItemPrefill;
   autoOpenForm?: boolean;
 }
 
@@ -273,8 +273,7 @@ export function CashflowItemModal({
   initialType,
   initialRecurrence,
   initialYearMonth,
-  initialName,
-  initialAmount,
+  prefill,
   autoOpenForm,
 }: CashflowItemModalProps) {
   const uid = useId();
@@ -335,17 +334,17 @@ export function CashflowItemModal({
     (): CashflowItemFormData => ({
       recurrence: initialRecurrence ?? 'recurring',
       type: initialType ?? 'income',
-      name: initialName ?? '',
-      amount: initialAmount,
-      category: (initialName && guessItemCategory(initialName, initialType)) || '',
-      frequency: 'monthly',
+      name: prefill?.name ?? '',
+      amount: prefill?.amount,
+      category: prefill?.category ?? (prefill?.name && guessItemCategory(prefill.name, initialType)) ?? '',
+      frequency: prefill?.frequency ?? 'monthly',
       customIntervalMonths: 1,
       startDate: newItemMonth,
       endDate: '',
       isActive: true,
-      paidByCardLinkId: '',
+      paidByCardLinkId: prefill?.paidByCardLinkId ?? '',
       isFixedAmount: false,
-      dueDay: null,
+      dueDay: prefill?.dueDay ?? null,
       scheduledDate: newItemMonth,
       isReimbursable: false,
       expectedReimbursementMonth: '',
@@ -364,7 +363,7 @@ export function CashflowItemModal({
       customOtherDeductions: taxDefaults?.otherDeductions ?? 0,
       skippedOccurrences: [],
     }),
-    [initialRecurrence, initialType, initialName, initialAmount, newItemMonth, taxDefaults, hasActiveSalary],
+    [initialRecurrence, initialType, prefill, newItemMonth, taxDefaults, hasActiveSalary],
   );
 
   const {
@@ -732,8 +731,8 @@ export function CashflowItemModal({
     autoOpenKeyRef.current = key;
     setEditingItem(null);
     reset(buildDefaults());
-    setCategoryAutoSet(!!initialName);
-    setShowMore(false);
+    setCategoryAutoSet(!!prefill?.name && !prefill.category);
+    setShowMore(!!(prefill?.dueDay || prefill?.paidByCardLinkId));
     setIsFormOpen(true);
   }, [
     visible,
@@ -741,6 +740,7 @@ export function CashflowItemModal({
     autoOpenForm,
     initialType,
     initialRecurrence,
+    prefill,
     loadedAccountId,
     selectedAccountId,
     unifiedItems,
