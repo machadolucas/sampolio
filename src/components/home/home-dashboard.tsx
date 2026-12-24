@@ -16,7 +16,6 @@ import {
 import { navItems } from "@/components/layout/nav-config";
 import { HomeSkeleton } from "@/components/ui/skeletons";
 import { LoadError } from "@/components/ui/load-error";
-import { PageEntrance } from "@/components/ui/page-entrance";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
 import { SplitActivityFeed } from "@/components/split/split-activity-feed";
@@ -232,9 +231,6 @@ export function HomeDashboard() {
   };
 
   return (
-    // PageEntrance: `/` sits outside the (dashboard) group, so the group's
-    // template.tsx route-entrance doesn't cover it — apply the same entrance here.
-    <PageEntrance>
       <div
         data-slot="home-dashboard"
         data-demo-masked={demoMasked}
@@ -580,6 +576,5 @@ export function HomeDashboard() {
           ))}
         </div>
       </div>
-    </PageEntrance>
   );
 }

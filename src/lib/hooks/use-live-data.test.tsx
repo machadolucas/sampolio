@@ -24,7 +24,7 @@ describe('live data', () => {
     FakeSource.instances = [];
     vi.stubGlobal('EventSource', FakeSource);
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-    mocks.synchronize.mockResolvedValue({ success: true, data: { revision: 'a' } });
+    mocks.synchronize.mockResolvedValue({ success: true, data: { revision: 'a', flushed: true } });
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -52,8 +52,8 @@ describe('live data', () => {
     source.change('b');
     expect(mocks.remote).not.toHaveBeenCalled();
     expect(mocks.synchronize).toHaveBeenCalledTimes(1);
-    mocks.synchronize.mockResolvedValue({ success: true, data: { revision: 'b' } });
-    resolve({ success: true, data: { revision: 'a' } });
+    mocks.synchronize.mockResolvedValue({ success: true, data: { revision: 'b', flushed: false } });
+    resolve({ success: true, data: { revision: 'a', flushed: true } });
     await flush();
     expect(mocks.synchronize).toHaveBeenCalledTimes(2);
     expect(mocks.remote).toHaveBeenCalledTimes(2);
@@ -67,7 +67,7 @@ describe('live data', () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
     act(() => document.dispatchEvent(new Event('visibilitychange')));
     expect(FakeSource.instances[0].closed).toBe(true);
-    resolve({ success: true, data: { revision: 'a' } });
+    resolve({ success: true, data: { revision: 'a', flushed: true } });
     await flush();
     expect(mocks.remote).not.toHaveBeenCalled();
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -86,5 +86,46 @@ describe('live data', () => {
     act(() => vi.advanceTimersByTime(60_000));
     expect(FakeSource.instances).toHaveLength(1);
     expect(mocks.remote).not.toHaveBeenCalled();
+  });
+
+  it('does not refetch freshly loaded views on the first connection when nothing was queued', async () => {
+    mocks.synchronize.mockResolvedValue({ success: true, data: { revision: 'a', flushed: false } });
+    renderHook(() => useLiveData('alex'));
+    FakeSource.instances[0].change('a');
+    await flush();
+    expect(mocks.synchronize).toHaveBeenCalledTimes(1);
+    expect(mocks.remote).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet through the routine one-minute reconnects of an idle page', async () => {
+    vi.useFakeTimers();
+    mocks.synchronize.mockResolvedValue({ success: true, data: { revision: 'a', flushed: false } });
+    renderHook(() => useLiveData('alex'));
+    FakeSource.instances[0].change('a');
+    await flush();
+    for (let minute = 1; minute <= 3; minute++) {
+      act(() => FakeSource.instances.at(-1)!.onerror?.()); // the server closed the stream
+      await flush();
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(FakeSource.instances).toHaveLength(minute + 1);
+      FakeSource.instances.at(-1)!.change('a');
+      await flush();
+    }
+    expect(mocks.synchronize).toHaveBeenCalledTimes(1);
+    expect(mocks.remote).not.toHaveBeenCalled();
+  });
+
+  it('refreshes after a reconnect when the revision moved (a missed change or a server restart)', async () => {
+    vi.useFakeTimers();
+    mocks.synchronize.mockResolvedValueOnce({ success: true, data: { revision: 'a', flushed: false } });
+    renderHook(() => useLiveData('alex'));
+    FakeSource.instances[0].change('a');
+    await flush();
+    act(() => FakeSource.instances[0].onerror?.());
+    act(() => vi.advanceTimersByTime(1_000));
+    mocks.synchronize.mockResolvedValue({ success: true, data: { revision: 'after-restart', flushed: false } });
+    FakeSource.instances[1].change('after-restart');
+    await flush();
+    expect(mocks.remote).toHaveBeenCalledTimes(1);
   });
 });

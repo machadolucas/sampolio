@@ -69,11 +69,6 @@ export function EntityModalRouter({
         onAccountChange(accountId);
     };
 
-    const handleHide = () => {
-        onClose();
-        onDataChange();
-    };
-
     // Map entity types to the unified cashflow item modal
     const cashflowTypes: Record<string, { type?: 'income' | 'expense'; recurrence?: 'recurring' | 'one-off' | 'salary' | 'taxed-income'; source?: string }> = {
         'income': { type: 'income', recurrence: 'recurring' },
@@ -89,7 +84,7 @@ export function EntityModalRouter({
         return (
             <CashflowItemModal
                 visible={visible}
-                onHide={handleHide}
+                onHide={onClose}
                 selectedAccountId={effectiveAccountId}
                 accounts={accounts.filter(a => !a.isArchived)}
                 onAccountChange={handleAccountChange}
@@ -113,7 +108,7 @@ export function EntityModalRouter({
             <EntityListDrawer
                 visible={visible}
                 category={category}
-                onClose={handleHide}
+                onClose={onClose}
                 onRefresh={onDataChange}
                 editEntityId={editItemId}
             />
@@ -125,7 +120,7 @@ export function EntityModalRouter({
             return (
                 <UsersModal
                     visible={visible}
-                    onHide={handleHide}
+                    onHide={onClose}
                 />
             );
 

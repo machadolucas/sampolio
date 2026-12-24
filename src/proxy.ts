@@ -8,9 +8,8 @@ import { safeCallbackPath } from '@/lib/safe-redirect';
 // Next.js 16 proxy (runs on the Node.js runtime, before every matched route).
 // For app pages it only checks for the PRESENCE of a Better Auth session
 // cookie. The real session validation (DB row, isActive, deletedAt) happens
-// server-side in auth() (src/lib/auth.ts), which the (dashboard) layout and
-// src/app/page.tsx call before rendering. The one exception is a request for
-// /auth/signin or /auth/signup that carries a session cookie: there the proxy
+// server-side in auth() (src/lib/auth.ts), which the (dashboard) layout calls
+// before rendering. The one exception is a request for /auth/signin or /auth/signup that carries a session cookie: there the proxy
 // looks the session up (see handleAuthPage below).
 
 const SESSION_COOKIE_PREFIX = 'sampolio'; // = AUTH_COOKIE_PREFIX in src/lib/auth/server.ts
@@ -243,8 +242,8 @@ export async function proxy(request: NextRequest) {
   // Protect app pages - require authentication
   // Note: This is a lightweight check based on cookie presence; the actual
   // session validation happens server-side in auth() (the (dashboard) layout
-  // and src/app/page.tsx redirect on an invalid session). This check just
-  // avoids rendering page shells for obviously unauthenticated visitors.
+  // redirects on an invalid session). This check just avoids rendering page
+  // shells for obviously unauthenticated visitors.
   const isProtectedPath =
     pathname === '/' ||
     PROTECTED_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));

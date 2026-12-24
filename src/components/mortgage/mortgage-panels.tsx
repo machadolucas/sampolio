@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useMemo, useState } from "react";
 import { Calculator } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,6 @@ import {
   formatRate,
   formatDayMonth,
 } from "@/lib/constants";
-import { MortgageOwnershipSankey } from "@/components/mortgage/mortgage-sankey";
 import type { ExplainTarget } from "@/components/mortgage/mortgage-month-explainer";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
@@ -31,6 +31,18 @@ import type {
   MortgageLoan,
   Currency,
 } from "@/types";
+
+// ECharts is large; load it only when the ownership diagram is on screen.
+const MortgageOwnershipSankey = dynamic(
+  () =>
+    import("@/components/mortgage/mortgage-sankey").then(
+      (m) => m.MortgageOwnershipSankey,
+    ),
+  {
+    ssr: false,
+    loading: () => <div className="h-[320px] rounded-lg bg-muted animate-pulse" />,
+  },
+);
 
 /** A hover-info icon that teaches without crowding the layout. */
 function InfoIcon({ tip }: { tip: string }) {

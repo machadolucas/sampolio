@@ -22,7 +22,7 @@ export async function synchronizeDataChanges(...args: unknown[]): Promise<ApiRes
     // Next commits queued tag expiration before finishing the request. Another
     // client synchronizing meanwhile must still see those pending tags.
     after(() => acknowledgeDataChanges(state.pending));
-    return { success: true, data: { revision: state.revision } };
+    return { success: true, data: { revision: state.revision, flushed: state.pending.size > 0 } };
   } catch {
     return { success: false, error: 'Could not synchronize changes' };
   }

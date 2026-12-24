@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { PageHeader } from '@/components/ui/page-header';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -21,7 +22,6 @@ import { computeFeasibility, computeActualsRollup, getBudgetMonths } from '@/lib
 import { formatYearMonth, getCurrencySymbol } from '@/lib/constants';
 import { BudgetVerdictCard } from '@/components/budgets/budget-verdict-card';
 import { BudgetCoverageBars } from '@/components/budgets/budget-coverage-bars';
-import { BudgetMonthChart } from '@/components/budgets/budget-month-chart';
 import { BudgetLinesPanel, BudgetFundingPanel, type RegularIncomeInfo } from '@/components/budgets/budget-panels';
 import { BudgetExpenseLog } from '@/components/budgets/budget-expense-log';
 import { BudgetSplitExpenses } from '@/components/budgets/budget-split-expenses';
@@ -31,6 +31,12 @@ import { BudgetExportDialog } from '@/components/budgets/budget-export-dialog';
 import { statusTag } from '@/components/budgets/budget-card';
 import type { Budget, Trip } from '@/types';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
+
+// Chart.js loads with the chart, not with the page.
+const BudgetMonthChart = dynamic(
+  () => import('@/components/budgets/budget-month-chart').then((m) => m.BudgetMonthChart),
+  { ssr: false, loading: () => <div className="h-64 rounded-lg bg-muted animate-pulse" /> },
+);
 
 export default function BudgetDetailPage() {
   const params = useParams<{ id: string }>();

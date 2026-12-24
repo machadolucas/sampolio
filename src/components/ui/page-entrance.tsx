@@ -12,8 +12,7 @@ import { usePathname } from 'next/navigation';
  * are deferred until the tree is actually revealed, so the imperative
  * restart below fires exactly at reveal time. The global
  * prefers-reduced-motion kill-switch still neutralizes it (0.01ms duration).
- * Used by the dashboard group's template.tsx and the Home dashboard (which
- * lives outside the group).
+ * Used by the dashboard group's template.tsx.
  */
 export function PageEntrance({ children }: { children: React.ReactNode }) {
     const pathname = usePathname();

@@ -29,7 +29,6 @@ import type { TimeHorizon } from '@/types';
 import { MortgageHeroCard, MyMortgageSummaryCard, OwnershipBalancePanel, SubLoanCard } from '@/components/mortgage/mortgage-panels';
 import { MortgageLedgerTable } from '@/components/mortgage/mortgage-ledger-table';
 import { MortgageHistoryStrips } from '@/components/mortgage/mortgage-history-strips';
-import { MortgageTransferComparison } from '@/components/mortgage/mortgage-transfer-comparison';
 import { MortgageSetupWizard } from '@/components/mortgage/mortgage-setup-wizard';
 import { MortgageImportDialog } from '@/components/mortgage/mortgage-import-dialog';
 import { MortgageReconcileDialog } from '@/components/mortgage/mortgage-reconcile-dialog';
@@ -49,6 +48,12 @@ const CumulativeCostChart = dynamic(() => chartModule().then((m) => m.Cumulative
 const RateHistoryChart = dynamic(() => chartModule().then((m) => m.RateHistoryChart), { ssr: false, loading: MortgageChartLoading });
 const PaymentBreakdownChart = dynamic(() => chartModule().then((m) => m.PaymentBreakdownChart), { ssr: false, loading: MortgageChartLoading });
 const EquityBuildupChart = dynamic(() => chartModule().then((m) => m.EquityBuildupChart), { ssr: false, loading: MortgageChartLoading });
+
+// The Tools tab brings its own chart, so it loads with that shared chunk.
+const MortgageTransferComparison = dynamic(
+  () => import('@/components/mortgage/mortgage-transfer-comparison').then((m) => m.MortgageTransferComparison),
+  { ssr: false, loading: MortgageChartLoading },
+);
 
 const HORIZON_OPTIONS = [
   { label: '1Y', value: '1y' },

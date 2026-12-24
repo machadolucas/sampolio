@@ -431,7 +431,11 @@ export interface PasskeySummary {
 
 // Utility types
 /** Opaque server revision for the authenticated viewer's accessible data. */
-export interface DataChangeState { revision: string }
+export interface DataChangeState {
+  revision: string;
+  /** This synchronization expired queued changes, so earlier reads may be stale. */
+  flushed: boolean;
+}
 
 export interface ApiResponse<T> {
   success: boolean;

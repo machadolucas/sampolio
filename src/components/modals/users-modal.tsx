@@ -233,6 +233,7 @@ export function UsersModal({ visible, onHide }: UsersModalProps) {
               'Passkeys removed',
               `${result.data?.removed ?? 0} passkey(s) removed for ${user.name}.`,
             );
+            notifyDataChanged();
             fetchUsers();
           } else {
             toast.error('Error', result.error);

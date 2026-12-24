@@ -6,8 +6,7 @@ import { PageEntrance } from '@/components/ui/page-entrance';
  * content is interactive from frame 1). PageEntrance restarts the animation
  * on pathname change — required because Next pre-mounts prefetched routes
  * hidden, which would otherwise spend the animation before reveal. Kept out
- * of the root layout so auth/dev-login don't animate; Home (`/`) sits outside
- * this group and wraps itself in PageEntrance.
+ * of the root layout so auth/dev-login don't animate.
  */
 export default function Template({ children }: { children: React.ReactNode }) {
     return <PageEntrance>{children}</PageEntrance>;

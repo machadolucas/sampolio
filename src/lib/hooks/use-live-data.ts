@@ -4,7 +4,14 @@ import { useEffect } from 'react';
 import { synchronizeDataChanges } from '@/lib/actions/data-changes';
 import { notifyRemoteDataChanged } from './use-data-refresh';
 
-/** One notification stream per visible app window; never polls domain data. */
+/**
+ * One notification stream per visible app window; never polls domain data.
+ *
+ * Views refetch only when the server's revision moved. The server closes each
+ * stream after a minute to re-check the session, and sends the current revision
+ * on every connection, so an ordinary reconnect costs nothing; a restart
+ * changes the revision and refreshes as before.
+ */
 export function useLiveData(userId: string | undefined): void {
   useEffect(() => {
     if (!userId || typeof EventSource === 'undefined') return;
@@ -17,7 +24,8 @@ export function useLiveData(userId: string | undefined): void {
     let generation = 0;
     let syncing = false;
     let queued = false;
-    let forceRefresh = false;
+    // Whether the current connection was accepted (it always starts with an event).
+    let greeted = false;
     const visible = () => document.visibilityState !== 'hidden';
     const disconnect = () => {
       generation++;
@@ -38,8 +46,6 @@ export function useLiveData(userId: string | undefined): void {
         do {
           queued = false;
           const current = generation;
-          const force = forceRefresh;
-          forceRefresh = false;
           try {
             const result = await synchronizeDataChanges();
             if (disposed || !visible() || current !== generation) continue;
@@ -49,10 +55,13 @@ export function useLiveData(userId: string | undefined): void {
               scheduleRetry();
               return;
             }
-            if (force || result.data.revision !== revision) {
-              revision = result.data.revision;
-              notifyRemoteDataChanged();
-            }
+            // Views loaded just before the first synchronization, so they are
+            // only stale if it had queued changes to expire.
+            const changed = revision === undefined
+              ? result.data.flushed
+              : result.data.revision !== revision;
+            revision = result.data.revision;
+            if (changed) notifyRemoteDataChanged();
           } catch {
             if (!disposed && current === generation) { disconnect(); scheduleRetry(); }
           }
@@ -62,8 +71,7 @@ export function useLiveData(userId: string | undefined): void {
     function connect() {
       if (disposed || unauthorized || !visible() || source) return;
       const current = ++generation;
-      // Initial/reconnect refresh also repairs a missed event or server restart.
-      forceRefresh = true;
+      greeted = false;
       try {
         source = new EventSource('/api/data-events');
         source.addEventListener('changed', (event) => {
@@ -72,16 +80,18 @@ export function useLiveData(userId: string | undefined): void {
             const payload: unknown = JSON.parse((event as MessageEvent).data);
             if (!payload || typeof payload !== 'object' || !('revision' in payload) ||
                 typeof payload.revision !== 'string') return;
+            greeted = true;
             retryDelay = 1_000;
-            if (payload.revision !== revision || forceRefresh) void synchronize();
+            if (payload.revision !== revision) void synchronize();
           } catch { /* ignore malformed notification; reconnect/focus recovers */ }
         });
         source.onerror = () => {
           if (current !== generation || disposed) return;
+          const routineClose = greeted;
           disconnect();
-          // Probe through the authenticated action so a 401 stops reconnection.
-          forceRefresh = true;
-          void synchronize();
+          // Refused before its first event: probe through the authenticated
+          // action, so a rejected session stops the reconnecting.
+          if (!routineClose) void synchronize();
           scheduleRetry();
         };
       } catch { disconnect(); scheduleRetry(); }
