@@ -12,7 +12,7 @@ import {
 import { Column } from "@/components/ui/column";
 import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
-import { MdCallSplit, MdExpandMore } from "react-icons/md";
+import { MdCallSplit, MdExpandMore, MdLuggage } from "react-icons/md";
 import {
   formatCurrency,
   formatYearMonth,
@@ -27,7 +27,9 @@ import {
   QuickAddSplitModal,
   type QuickAddSplitInitial,
 } from "@/components/split/quick-add-split-modal";
+import { AddToBudgetDialog } from "@/components/bank/add-to-budget-dialog";
 import { TransactionToolbar } from "@/components/bank/transaction-toolbar";
+import type { BankPageBudget } from "@/lib/actions/bank-page";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
 import { EMPTY_TRANSACTION_FILTERS, hasTransactionFilters, matchesTransaction, type TransactionFilters } from "@/lib/transaction-search";
 import { BankRepaymentDialog } from "@/components/split/bank-repayment-dialog";
@@ -76,6 +78,7 @@ function fmtDateTime(value: string): { date: string; time: string | null } {
 /** How many month sections the mobile list shows initially / adds per load. */
 const INITIAL_MONTHS = 3;
 const MONTHS_STEP = 6;
+const NO_BUDGETS: BankPageBudget[] = [];
 const INITIAL_ROWS = 50;
 const ROWS_STEP = 50;
 
@@ -156,6 +159,7 @@ export function BankLedgerTable({
   bankName,
   accountLabels,
   splitMatches,
+  budgets = NO_BUDGETS,
   onSplitSaved,
   onConfirmSplitSuggestion,
   highlightTxId,
@@ -166,6 +170,7 @@ export function BankLedgerTable({
   /** Linked account id → name, when showing every account. */
   accountLabels?: ReadonlyMap<string, string>;
   splitMatches?: Map<string, BankSplitMatch>;
+  budgets?: BankPageBudget[];
   onSplitSaved?: (
     expense?: SplitExpense,
     group?: { id: string; name: string },
@@ -190,6 +195,7 @@ export function BankLedgerTable({
   const [splitInitial, setSplitInitial] = useState<QuickAddSplitInitial | null>(
     null,
   );
+  const [budgetFor, setBudgetFor] = useState<BankTransaction | null>(null);
   const [repayment, setRepayment] = useState<{ txId: string; match?: BankSplitMatch } | null>(null);
   const repaymentTransaction = repayment && transactions.find(tx => tx.id === repayment.txId);
   const [reviewConfirm, setReviewConfirm] = useState<
@@ -539,6 +545,16 @@ export function BankLedgerTable({
     );
   };
 
+  const budgetAction = (t: BankTransaction) => {
+    if (accountLabels || t.amount >= 0) return null;
+    const inBudget = budgets.find((b) => b.txIds.includes(t.id));
+    if (inBudget) {
+      return <Button label={`In ${inBudget.name}`} icon={<MdLuggage />} text size="small" onClick={() => router.push(`/budgets/${inBudget.id}`)} />;
+    }
+    if (t.status !== "booked" || !budgets.some((b) => b.currency === t.currency)) return null;
+    return <Button label="Add to a budget" icon={<MdLuggage />} outlined size="small" onClick={() => setBudgetFor(t)} />;
+  };
+
   const rowExpansion = (t: BankTransaction) => (
     <div className="px-4 py-3 text-xs space-y-1 bg-muted">
       {/* Repeat the status with its full meaning here: hover tooltips don't
@@ -579,7 +595,7 @@ export function BankLedgerTable({
         <span className="text-muted-foreground w-40 shrink-0">First seen</span>
         <span>{formatDateTime(t.firstSeenAt)}</span>
       </div>
-      <div className="pt-2">{bankAction(t, true)}</div>
+      <div className="flex flex-wrap gap-2 pt-2">{bankAction(t, true)}{budgetAction(t)}</div>
     </div>
   );
 
@@ -796,6 +812,12 @@ export function BankLedgerTable({
           onSaved={(payment, group) => onSplitSaved?.(payment, group)}
         />
       )}
+
+      <AddToBudgetDialog
+        transaction={budgetFor}
+        budgets={budgets.filter((b) => b.currency === budgetFor?.currency)}
+        onHide={() => setBudgetFor(null)}
+      />
 
       {/* "Split this" — self-contained quick-add dialog, prefilled from the row */}
       <QuickAddSplitModal

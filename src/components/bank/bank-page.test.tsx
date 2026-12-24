@@ -11,7 +11,7 @@ import type { BankConnection, BankTransaction } from '@/types';
 
 const h = vi.hoisted(() => ({
   params: '', replace: vi.fn(), push: vi.fn(), openDrawer: vi.fn(),
-  pageData: vi.fn(), ledger: vi.fn(), spending: vi.fn(), subscriptions: vi.fn(), categorize: vi.fn(), error: vi.fn(),
+  pageData: vi.fn(), ledger: vi.fn(), spending: vi.fn(), subscriptions: vi.fn(), categorize: vi.fn(), error: vi.fn(), addToBudget: vi.fn(),
 }));
 const router = { replace: h.replace, push: h.push };
 vi.mock('next/navigation', () => ({ useRouter: () => router, useSearchParams: () => new URLSearchParams(h.params) }));
@@ -26,6 +26,7 @@ vi.mock('@/lib/actions/bank', () => ({ refreshBankConnection: vi.fn(), reconnect
 vi.mock('@/lib/actions/spending', () => ({
   getSpendingData: h.spending, getSubscriptions: h.subscriptions, categorizeTransaction: h.categorize, removeMerchantRule: vi.fn(),
 }));
+vi.mock('@/lib/actions/budgets', () => ({ addTransactionToBudget: h.addToBudget }));
 vi.mock('@/lib/actions/recurring', () => ({ createRecurringItem: vi.fn() }));
 vi.mock('@/lib/actions/user-preferences', () => ({ updateBankAccountOrder: vi.fn() }));
 vi.mock('@/lib/actions/split-groups', () => ({
@@ -60,7 +61,7 @@ beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener() {}, removeEventListener() {} }));
   h.pageData.mockImplementation(async (linkId: string | null) => ({
-    success: true, data: { connections: [connection], suggestions: [], ledger: ledgerOf(linkId && rows[linkId] ? linkId : 'daily') },
+    success: true, data: { connections: [connection], suggestions: [], budgets: [], ledger: ledgerOf(linkId && rows[linkId] ? linkId : 'daily') },
   }));
   h.ledger.mockImplementation(async (linkId: string) => ({ success: true, data: ledgerOf(linkId) }));
 });
@@ -97,6 +98,27 @@ describe('transactions', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Money in' }));
     expect(screen.getByText('Employer')).toBeInTheDocument();
     expect(screen.queryByText('Alepa')).not.toBeInTheDocument();
+  });
+
+  it('adds a payment to the budget of its month, and shows where it already is', async () => {
+    const budget = (id: string, name: string, over = {}) => ({ id, name, currency: 'EUR', startMonth: '2020-01', endMonth: '2020-02', txIds: [], ...over });
+    h.addToBudget.mockResolvedValue({ success: true });
+    h.pageData.mockResolvedValue({ success: true, data: {
+      connections: [connection], suggestions: [], ledger: ledgerOf('daily'),
+      budgets: [budget('old', 'Old trip'), budget('now', 'Cabin', { startMonth: month, endMonth: month }), budget('usd', 'Dollars', { currency: 'USD' })],
+    } });
+    const { unmount } = renderWithProviders(<BankPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /details for Alepa/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add to a budget' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Add' }));
+    expect(h.addToBudget).toHaveBeenCalledWith({ budgetId: 'now', category: 'Food', linkedAccountId: 'daily', txId: 't1' });
+    unmount();
+
+    h.pageData.mockResolvedValue({ success: true, data: { connections: [connection], suggestions: [], ledger: ledgerOf('daily'), budgets: [budget('now', 'Cabin', { txIds: ['t1'] })] } });
+    renderWithProviders(<BankPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /details for Alepa/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'In Cabin' }));
+    expect(h.push).toHaveBeenCalledWith('/budgets/now');
   });
 
   it('falls back to a real account when the link points to one that is gone', async () => {

@@ -228,6 +228,26 @@ export async function addBudgetExpenseEntry(
   });
 }
 
+/**
+ * Log a bank transaction as spent, unless one of the user's budgets already has
+ * it. The check and the write are one transaction, so a double tap adds it once.
+ */
+export async function addBankTransactionToBudget(
+  userId: string,
+  budgetId: string,
+  data: CreateBudgetExpenseEntryRequest & Required<Pick<BudgetExpenseEntry, 'bankLink'>>
+): Promise<{ budget: Budget } | { alreadyIn: string } | null> {
+  return inTx(() => {
+    const taken = listDocs<Budget>(budgetTable, { userId: assertSafeId(userId, 'userId') })
+      .find((b) => b.expenseEntries.some((e) => e.bankLink?.txId === data.bankLink.txId));
+    if (taken) return { alreadyIn: taken.name };
+    const budget = readBudget(userId, budgetId);
+    if (!budget) return null;
+    const entry: BudgetExpenseEntry = { id: uuidv4(), ...data, createdAt: new Date().toISOString() };
+    return { budget: writeBudget(userId, { ...budget, expenseEntries: [...budget.expenseEntries, entry] }) };
+  });
+}
+
 export async function updateBudgetExpenseEntry(
   userId: string,
   budgetId: string,

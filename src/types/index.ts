@@ -1266,6 +1266,8 @@ export interface BudgetExpenseEntry {
   category: string;
   fundingSourceId?: string; // which source this will be claimed against
   note?: string;
+  /** The owner's bank transaction it was made from; one transaction fits in one budget. */
+  bankLink?: { linkedAccountId: string; txId: string };
   createdAt: string;
 }
 

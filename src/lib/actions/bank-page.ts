@@ -6,11 +6,11 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { getMySplitLinkCandidates } from '@/lib/actions/split-groups';
 import { ALL_ACCOUNTS_ID, sortConnectionsByAccountOrder, txDisplayDate } from '@/lib/bank-utils';
-import { cachedGetAccounts, cachedGetUserPreferences } from '@/lib/db/cached';
+import { cachedGetAccounts, cachedGetBudgets, cachedGetUserPreferences } from '@/lib/db/cached';
 import { createBankDataLoader, type BankDataLoader } from '@/lib/projection-inputs';
 import { gatherRecurringSuggestions, type AccountRecurringSuggestion } from '@/lib/recurring-suggestions';
 import { idSchema } from '@/lib/schemas/id.schema';
-import type { ApiResponse, BankConnection, BankTransaction, SplitLinkCandidate } from '@/types';
+import type { ApiResponse, BankConnection, BankTransaction, Budget, SplitLinkCandidate } from '@/types';
 
 export interface BankLedger {
   /** The linked account, or `ALL_ACCOUNTS_ID`. */
@@ -20,10 +20,17 @@ export interface BankLedger {
   splitCandidates: SplitLinkCandidate[] | null;
 }
 
+export interface BankPageBudget extends Pick<Budget, 'id' | 'name' | 'currency' | 'startMonth' | 'endMonth'> {
+  /** Bank transactions already logged in it. */
+  txIds: string[];
+}
+
 export interface BankPageData {
   connections: BankConnection[];
   accountOrder?: string[];
   suggestions: AccountRecurringSuggestion[];
+  /** Budgets a payment can be added to. */
+  budgets: BankPageBudget[];
   /** The asked-for account's transactions, or the first account's. */
   ledger: BankLedger | null;
 }
@@ -72,10 +79,11 @@ export async function getBankPageData(linkId?: string | null): Promise<ApiRespon
     const userId = session.user.id;
     const wanted = linkIdSchema.safeParse(linkId);
     const bankData = createBankDataLoader(userId);
-    const [connections, prefs, accounts] = await Promise.all([
+    const [connections, prefs, accounts, budgets] = await Promise.all([
       bankData.connections(),
       cachedGetUserPreferences(userId),
       cachedGetAccounts(userId),
+      cachedGetBudgets(userId).catch(() => []), // only an extra action on a row
     ]);
     const first = sortConnectionsByAccountOrder(connections, prefs?.bankAccountOrder)
       .find((c) => c.linkedAccounts.length > 0)?.linkedAccounts[0].id;
@@ -94,7 +102,15 @@ export async function getBankPageData(linkId?: string | null): Promise<ApiRespon
     ]);
     return {
       success: true,
-      data: { connections, accountOrder: prefs?.bankAccountOrder, suggestions: suggestions.flat(), ledger },
+      data: {
+        connections,
+        accountOrder: prefs?.bankAccountOrder,
+        suggestions: suggestions.flat(),
+        budgets: budgets.filter((b) => !b.isArchived).map(({ id, name, currency, startMonth, endMonth, expenseEntries }) => ({
+          id, name, currency, startMonth, endMonth, txIds: expenseEntries.flatMap((e) => (e.bankLink ? [e.bankLink.txId] : [])),
+        })),
+        ledger,
+      },
     };
   } catch (error) {
     console.error('Get bank page error:', error);

@@ -421,6 +421,7 @@ function BankPageInner() {
                 bankName={selected?.conn.aspspName ?? ''}
                 accountLabels={showingAll ? accountLabels : undefined}
                 splitMatches={splitMatches}
+                budgets={data.budgets}
                 onSplitSaved={handleSplitSaved}
                 onConfirmSplitSuggestion={handleConfirmSplitSuggestion}
                 highlightTxId={highlightTxId}

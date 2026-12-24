@@ -14,7 +14,9 @@ import { DataTable } from "@/components/ui/datatable";
 import { Column } from "@/components/ui/column";
 import { Message } from "@/components/ui/message";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
-import { MdDelete, MdEdit } from "react-icons/md";
+import { MdAccountBalance, MdDelete, MdEdit } from "react-icons/md";
+import Link from "next/link";
+import { useIsMobile } from "@/lib/hooks/use-media-query";
 import { BUDGET_CATEGORIES, formatCurrency, formatDate } from "@/lib/constants";
 import { useToast } from "@/components/providers/toast-provider";
 import { useAppContext } from "@/components/layout/app-layout";
@@ -64,6 +66,7 @@ export function BudgetExpenseLog({
 
   const [editEntry, setEditEntry] = useState<BudgetExpenseEntry | null>(null);
   const [seededFor, setSeededFor] = useState<string | null>(null);
+  const isMobile = useIsMobile();
 
   // Seed "last used" category/source from the most recent entry, once per
   // budget. Derive-during-render — after that the quick-entry state sticks on
@@ -158,6 +161,18 @@ export function BudgetExpenseLog({
     });
 
   const entryLabel = (e: BudgetExpenseEntry) => e.description || e.category;
+  const bankTransactionLink = (e: BudgetExpenseEntry) =>
+    e.bankLink && (
+      <Link
+        href={`/bank?account=${e.bankLink.linkedAccountId}&tx=${e.bankLink.txId}`}
+        aria-label={`Bank transaction of ${entryLabel(e)}`}
+        title="Open the bank transaction"
+        onClick={(event) => event.stopPropagation()}
+        className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted"
+      >
+        <MdAccountBalance />
+      </Link>
+    );
 
   return (
     <Card>
@@ -245,8 +260,8 @@ export function BudgetExpenseLog({
         <>
           {/* Mobile (< lg): a stacked list — date · what · amount, the row opens
             the editor; delete stays a separate labelled button. */}
-          <ul
-            className="lg:hidden divide-y surface-border border-y"
+          {isMobile && <ul
+            className="divide-y surface-border border-y"
             aria-label="Logged expenses"
           >
             {entries.map((e) => (
@@ -273,6 +288,7 @@ export function BudgetExpenseLog({
                     {formatCurrency(e.amount, budget.currency)}
                   </span>
                 </button>
+                {bankTransactionLink(e)}
                 <Button
                   type="button"
                   icon={<MdDelete />}
@@ -288,8 +304,8 @@ export function BudgetExpenseLog({
               <span>Total spent</span>
               <span>{formatCurrency(rollup.totalActual, budget.currency)}</span>
             </li>
-          </ul>
-          <div className="hidden lg:block">
+          </ul>}
+          {!isMobile && <div>
             <DataTable
               // Remount when demo mode flips: DataTable's memoized internals keep
               // stale formatCurrency output across re-renders otherwise.
@@ -348,11 +364,12 @@ export function BudgetExpenseLog({
                 )}
               />
               <Column
-                style={{ width: "6rem" }}
+                style={{ width: "9rem" }}
                 body={(e: BudgetExpenseEntry) => (
                   // Explicit, keyboard-reachable actions (the row click is a
                   // mouse shortcut only; DataTable rows are not focusable).
                   <div className="flex justify-end gap-1">
+                    {bankTransactionLink(e)}
                     <Button
                       type="button"
                       icon={<MdEdit />}
@@ -381,7 +398,7 @@ export function BudgetExpenseLog({
                 )}
               />
             </DataTable>
-          </div>
+          </div>}
         </>
       )}
 

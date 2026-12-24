@@ -16,10 +16,13 @@ import {
   updateBudgetFundingSource as dbUpdateBudgetFundingSource,
   deleteBudgetFundingSource as dbDeleteBudgetFundingSource,
   addBudgetExpenseEntry as dbAddBudgetExpenseEntry,
+  addBankTransactionToBudget as dbAddBankTransactionToBudget,
   updateBudgetExpenseEntry as dbUpdateBudgetExpenseEntry,
   deleteBudgetExpenseEntry as dbDeleteBudgetExpenseEntry,
 } from '@/lib/db/budgets';
 import {
+  cachedGetBankConnections,
+  cachedGetBankTransactions,
   cachedGetBudgets,
   cachedGetBudgetById,
   cachedGetAccountById,
@@ -28,6 +31,7 @@ import {
   cachedGetTripById,
 } from '@/lib/db/cached';
 import { calcPerDiemTotal, hydrateBudgetFundingFromTrips } from '@/lib/budget-utils';
+import { txDisplayDate } from '@/lib/bank-utils';
 import { calculatePerDiem } from '@/lib/per-diem-utils';
 import { updateTag } from '@/lib/cache-tags';
 import type { ApiResponse, Budget, Deleted } from '@/types';
@@ -537,6 +541,53 @@ export async function addBudgetExpenseEntry(
     }
     console.error('Add expense entry error:', error);
     return { success: false, error: 'Failed to log expense' };
+  }
+}
+
+const transactionToBudgetSchema = z.object({
+  budgetId: z.string().refine(isSafeId),
+  linkedAccountId: z.string().refine(isSafeId),
+  txId: z.string().refine(isSafeId),
+  category: z.string().min(1, 'Pick a category').max(100),
+});
+
+/** Log one of the user's own bank payments in a budget, once, keeping the link. */
+export async function addTransactionToBudget(
+  input: z.infer<typeof transactionToBudgetSchema>
+): Promise<ApiResponse<Budget>> {
+  try {
+    const parsed = transactionToBudgetSchema.safeParse(input);
+    if (!parsed.success) return { success: false, error: 'Transaction not found' };
+    const { budgetId, linkedAccountId, txId, category } = parsed.data;
+    const loaded = await loadOwnBudget(budgetId);
+    if (!loaded.ok) return { success: false, error: loaded.error };
+    if (loaded.budget.isArchived) return { success: false, error: 'This budget is archived' };
+
+    // Amount, date and shop come from the user's own ledger, never the caller.
+    const connections = await cachedGetBankConnections(loaded.userId);
+    const owned = connections.some((c) => c.linkedAccounts.some((l) => l.id === linkedAccountId));
+    const tx = owned ? (await cachedGetBankTransactions(loaded.userId, linkedAccountId)).find((t) => t.id === txId) : undefined;
+    if (!tx || tx.amount >= 0) return { success: false, error: 'Transaction not found' };
+    // The bank replaces a pending payment with a new one when it settles.
+    if (tx.status !== 'booked') return { success: false, error: 'The bank has not settled this payment yet. Try again in a day or two.' };
+    if (tx.currency !== loaded.budget.currency) {
+      return { success: false, error: `This budget is in ${loaded.budget.currency}. Log the payment there by hand.` };
+    }
+
+    const result = await dbAddBankTransactionToBudget(loaded.userId, budgetId, {
+      date: txDisplayDate(tx).slice(0, 10),
+      description: tx.counterpartyName ?? tx.remittanceInfo?.split('\n')[0] ?? '',
+      amount: -tx.amount,
+      category,
+      bankLink: { linkedAccountId, txId },
+    });
+    if (!result) return { success: false, error: 'Budget not found' };
+    if ('alreadyIn' in result) return { success: false, error: `Already in ${result.alreadyIn}` };
+    updateTag(`user:${loaded.userId}:budgets`);
+    return { success: true, data: result.budget };
+  } catch (error) {
+    console.error('Add transaction to budget error:', error);
+    return { success: false, error: 'Failed to add it to the budget' };
   }
 }
 
