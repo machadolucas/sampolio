@@ -453,14 +453,35 @@ function projectLoan(
       principalPaid = Math.max(0, startingPrincipal - endingPrincipal);
       monthlyCharge = actual.repayment; // full bank charge incl insurance + invoicing share
       scheduledPayment = Math.max(0, monthlyCharge - insurance - invShare); // P+I paid
-      if (counted.length > 0) {
-        // The charge holds an extra payment, or leaves it out when the bank booked it on its
-        // own; the balance shows it, or doesn't yet. What goes beyond the installment tells.
-        const groups = [own, late, counted];
-        const expected = (levelPayment ?? solveFrom(currentDate, balance, rate, interestAccrued)) - subsidy;
-        scheduledPayment = roundCents(scheduledPayment - totalOf(nearestGroup(groups, scheduledPayment - expected)));
-        counted = nearestGroup(groups, principalPaid - (scheduledPayment - interestPaid));
-        extraPayment = Math.min(totalOf(counted), principalPaid);
+
+      // The charge holds an extra payment, or leaves it out when the bank booked it on its
+      // own; the balance shows it, or doesn't yet. What goes beyond the installment tells.
+      const groups = [own, late, counted];
+      const ruleInstallment = () => solveFrom(currentDate, balance, rate, interestAccrued);
+      const inForce = levelPayment ?? ruleInstallment();
+      const inCharge = totalOf(nearestGroup(groups, scheduledPayment - (inForce - subsidy)));
+      if (inCharge > 0) scheduledPayment = roundCents(scheduledPayment - inCharge);
+
+      // The bank's figures can also show an extra payment that isn't saved here: it was never
+      // entered, or deleted. No bank doubles an installment, so a charge that does holds one.
+      // With nothing to compare it to, the loan terms may just be off: then only a far higher
+      // charge counts.
+      const last = rows.at(-1)?.row;
+      const charged = scheduledPayment + subsidy;
+      const fitsForecast = !!last && Math.abs(principalPaid - (charged - subsidy - interestPaid)) < inForce / 10;
+      const factor = last?.isActual || fitsForecast ? 2 : 5;
+      let startIsExact = snap != null || !last || last.isActual;
+      if (charged > factor * Math.max(last?.calc?.installment ?? 0, inForce) && charged > factor * ruleInstallment()) {
+        scheduledPayment = roundCents(Math.max(levelPayment ?? 0, ruleInstallment()) - subsidy);
+        startIsExact = true; // the charge itself vouches for the drop in the balance
+      }
+
+      const beyondInstallment = principalPaid - Math.max(0, scheduledPayment - interestPaid);
+      counted = nearestGroup(groups, beyondInstallment);
+      extraPayment = Math.min(totalOf(counted), principalPaid);
+      // The recorded balance wins over the saved amount, unless the gap can be older than this month.
+      if (startIsExact && Math.abs(beyondInstallment - extraPayment) > (scheduledPayment + subsidy) / 2) {
+        extraPayment = roundCents(Math.max(0, beyondInstallment));
       }
       // Carry the bank's installment forward — forecasts hold it until the next reset.
       installment = roundCents(scheduledPayment + subsidy);
@@ -491,7 +512,7 @@ function projectLoan(
     // ('shorten-term') or shrinks the installment and keeps the end ('lower-payment').
     if (extraPayment > 0 && !isFixedPayment) {
       const toLower = totalOf(counted.filter((p) => p.mode === 'lower-payment'));
-      if (toLower < extraPayment) {
+      if (counted.some((p) => p.mode === 'shorten-term')) {
         const sooner = payoffFrom(currentDate, endingPrincipal + toLower, rate, levelPayment);
         if (compareYearMonths(sooner, lastPayment) < 0) lastPayment = sooner;
       }
@@ -529,6 +550,7 @@ function projectLoan(
           subsidy: ruleSubsidy,
           installment,
           term: isFixedPayment ? null : { clearsBy: installmentClearsBy, endsIn: lastPayment },
+          extraPaymentIds: counted.map((p) => p.id),
         },
       },
     });
@@ -732,4 +754,10 @@ export function getMemberPositionForMonth(
 export function getPayoffMonth(months: MortgageProjectionMonth[]): YearMonth | null {
   const row = months.find((m) => m.totalRemaining <= 0.005);
   return row?.yearMonth ?? null;
+}
+
+/** Month of a sub-loan's last payment; null when `months` stop before it. */
+export function getLoanPayoffMonth(months: MortgageProjectionMonth[], loanId: string): YearMonth | null {
+  const last = months.find((m) => m.loans.some((l) => l.loanId === loanId && l.calc && l.endingPrincipal <= 0.005));
+  return last?.yearMonth ?? null;
 }

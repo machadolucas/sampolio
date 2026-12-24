@@ -7,6 +7,7 @@ import {
   getEffectiveCost,
   getAspSubsidyRate,
   getPayoffMonth,
+  getLoanPayoffMonth,
   getMemberPositionForMonth,
   type MortgageProjectionInput,
 } from './mortgage-projection';
@@ -389,6 +390,85 @@ describe('mortgage-projection engine', () => {
       });
     });
 
+    // Never entered, or deleted again: the bank's figures still show it.
+    describe('when recorded figures show a payment that is not saved', () => {
+      const forecast = run([extra()]);
+      const august = recorded(forecast, {}, '2026-08');
+      const charge = forecast.at('2026-09').monthlyCharge;
+
+      it.each([['in the charge', charge], ['paid on its own', Math.round((charge - 20000) * 100) / 100]])(
+        'keeps it out of the installment, %s',
+        (_, repayment) => {
+          const { at, ends } = run([], { actuals: [august, recorded(forecast, { repayment })] });
+          expect(at('2026-09')).toMatchObject({ extraPayment: 20000, monthlyCharge: repayment, endingPrincipal: forecast.at('2026-09').endingPrincipal });
+          expect(at('2026-10').scheduledPayment).toBe(forecast.at('2026-08').scheduledPayment);
+          expect(ends).toBe(ORIGINAL_END); // nothing says the loan should end sooner
+        }
+      );
+
+      it('goes by the recorded amount when the saved one has a typo', () => {
+        const typo = extra({ amount: 2000 });
+        for (const repayment of [charge, Math.round((charge - 20000) * 100) / 100]) {
+          const { at, ends } = run([typo], { actuals: [august, recorded(forecast, { repayment })] });
+          expect(at('2026-09').extraPayment).toBe(20000);
+          expect(at('2026-10').scheduledPayment).toBe(forecast.at('2026-10').scheduledPayment);
+          expect(ends).toBe(forecast.ends);
+        }
+      });
+
+      it('still takes over an installment the bank really changed', () => {
+        const raised = (yearMonth: string, installment: number) => {
+          const row = forecast.at(yearMonth);
+          return recorded(forecast, { repayment: installment + 24, remaining: Math.round((row.startingPrincipal + row.interestPaid - installment) * 100) / 100 }, yearMonth);
+        };
+        // A higher rate that isn't entered yet, and the first full payment after interest-only months.
+        expect(run([], { actuals: [august, raised('2026-09', 760)] }).at('2026-10').scheduledPayment).toBe(760);
+        const interestOnly = recorded(forecast, { repayment: forecast.at('2026-07').interestPaid + 24, remaining: forecast.at('2026-07').startingPrincipal }, '2026-07');
+        const full = run([], { actuals: [interestOnly] });
+        expect(full.at('2026-08').scheduledPayment).toBeLessThan(300);
+        expect(run([], { actuals: [interestOnly, recorded(full, { repayment: 584.5, remaining: 99400 }, '2026-08')] }).at('2026-09').scheduledPayment).toBe(560.5);
+      });
+
+      it('does not take the interest of a steep rate rise for one', () => {
+        // 1 % to 7 %: with the catch-up, February's interest is more than the whole installment.
+        const rates: [string, number][] = [['2026-06', 0.5], ['2027-02', 6.5]];
+        const steep = run([], { rates });
+        expect(steep.at('2027-02').principalPaid).toBe(0);
+        const months = ['2026-12', '2027-01', '2027-02'].map((ym) => recorded(steep, {}, ym));
+        expect(run([], { rates, actuals: months }).at('2027-02').extraPayment).toBe(0);
+      });
+
+      it('follows the bank when the terms saved here are off', () => {
+        // The real loan runs 90 months, not 240, so the bank charges more than twice the rule's installment.
+        let balance = 100000;
+        const actuals = ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12', '2027-01', '2027-02'].map((yearMonth) => {
+          const interest = Math.round(balance * 0.25) / 100;
+          balance = Math.round((balance - (1240 - interest)) * 100) / 100;
+          return createMockMortgageActual({ loanId: 'loan', yearMonth, remaining: balance, repayment: 1264, interest, insurance: 20 });
+        });
+        const { at } = run([], { actuals });
+        for (const { yearMonth } of actuals) expect(at(yearMonth), yearMonth).toMatchObject({ extraPayment: 0, scheduledPayment: 1240 });
+        expect(at('2027-03').scheduledPayment).toBe(1240);
+      });
+
+      it('does not take a corrected forecast for an extra payment', () => {
+        // Nothing before September is recorded, so the gap can be older than September.
+        const after = run([], { actuals: [recorded(run([]), { remaining: 95000 })] });
+        expect(after.at('2026-09').extraPayment).toBe(0);
+      });
+    });
+
+    it('names the saved payments a month counts', () => {
+      const ids = (r: ReturnType<typeof run>, ym: string) => r.at(ym).calc!.extraPaymentIds;
+      const payment = extra();
+      const planned = run([payment]);
+      expect([ids(planned, '2026-08'), ids(planned, '2026-09'), ids(planned, '2026-10')]).toEqual([[], [payment.id], []]);
+      const later = run([payment], { actuals: [recorded(run([]))] });
+      expect([ids(later, '2026-09'), ids(later, '2026-10')]).toEqual([[], [payment.id]]);
+      const dropped = run([payment], { actuals: [recorded(run([])), recorded(run([]), {}, '2026-10')] });
+      expect([ids(dropped, '2026-09'), ids(dropped, '2026-10'), ids(dropped, '2026-11')]).toEqual([[], [], []]);
+    });
+
     it('says which end the installment was set for', () => {
       const { at, ends } = run([extra()]);
       expect(at('2026-08').calc!.term).toEqual({ clearsBy: ORIGINAL_END, endsIn: ORIGINAL_END });
@@ -420,6 +500,17 @@ describe('mortgage-projection engine', () => {
     });
   });
 
+
+  it('finds the last payment of each sub-loan, also when one starts later', () => {
+    const loans = [
+      createMockMortgageLoan({ id: 'long', initialPrincipal: 10000, startDate: '2026-01', originalTermMonths: 24 }),
+      createMockMortgageLoan({ id: 'late', initialPrincipal: 5000, startDate: '2026-04', originalTermMonths: 12 }),
+    ];
+    const months = calculateMortgageProjection({ mortgage: createMockSharedMortgage({ loans }), rates: RATES, costs: [], extraPayments: [], snapshots: [] }, '2029-01');
+    expect(getLoanPayoffMonth(months, 'long')).toBe('2027-12');
+    expect(getLoanPayoffMonth(months, 'late')).toBe('2027-03'); // not January 2026, before it starts
+    expect(getLoanPayoffMonth(months.slice(0, 6), 'late')).toBeNull();
+  });
 
   describe('payoff month and fees after payoff', () => {
     // One €1,000 loan at 0% paying a fixed €600/month: €600 in Jan, €400 left for Feb.

@@ -51,7 +51,7 @@ Entity create/edit forms:
 Investment / debt / receivable create-edit forms are no longer standalone modal files — they are rendered from `ui/entity-list-drawer.tsx` (routed via `ui/entity-modal-router.tsx`).
 
 ### `mortgage/`
-Shared-mortgage UI: `mortgage-setup-wizard.tsx`, `mortgage-ledger-table.tsx`, `mortgage-charts.tsx`, `mortgage-sankey.tsx`, `mortgage-history-strips.tsx`, `mortgage-panels.tsx`, `mortgage-dialogs.tsx`, `mortgage-terms-dialog.tsx`, `mortgage-month-explainer.tsx` (the step-by-step "How is this calculated?" sheet; `docs/mortgage.md` §6), `mortgage-reconcile-dialog.tsx`, `mortgage-import-dialog.tsx`.
+Shared-mortgage UI: `mortgage-setup-wizard.tsx`, `mortgage-ledger-table.tsx`, `mortgage-charts.tsx`, `mortgage-sankey.tsx`, `mortgage-history-strips.tsx`, `mortgage-extra-payments.tsx`, `mortgage-panels.tsx`, `mortgage-dialogs.tsx`, `mortgage-terms-dialog.tsx`, `mortgage-month-explainer.tsx` (the step-by-step "How is this calculated?" sheet; `docs/mortgage.md` §6), `mortgage-reconcile-dialog.tsx`, `mortgage-import-dialog.tsx`.
 
 ### `budgets/`
 Trip/project budget UI (`budget-card.tsx` is a `next/link` to `/budgets/{id}`; `budget-expense-log.tsx` renders a stacked `lg:hidden` list beside its desktop table): `budgets-section.tsx` (the Budgets half of the merged "Trips & Budgets" page at `/budgets`, `<section id="budgets">`), `budget-setup-wizard.tsx`, `budget-card.tsx`, `budget-verdict-card.tsx`, `budget-coverage-bars.tsx`, `budget-vs-actual-bars.tsx`, `budget-expense-log.tsx`, `budget-month-chart.tsx`, `budget-panels.tsx`, `budget-dialogs.tsx`, `budget-confirm-dialog.tsx`, `budget-export-dialog.tsx`, `budget-templates.ts`.

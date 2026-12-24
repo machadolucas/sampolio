@@ -379,7 +379,7 @@ export function ExtraPaymentDialog({
     setSaving(false);
     if (res.success) {
       notifyDataChanged();
-      onSaved('Extra payment added.');
+      onSaved("Extra payment added. It's listed under Schedule.");
     } else setError(res.error ?? 'Failed to save');
   };
 

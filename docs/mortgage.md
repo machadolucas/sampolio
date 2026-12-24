@@ -122,7 +122,8 @@ where `input = { mortgage, rates, costs, extraPayments, snapshots, actuals? }`.
   rate resets solve for the earlier end. `'lower-payment'` keeps the last payment month and
   re-annuitizes the reduced balance from the next payment on. In `fixed-payment` mode both
   only end the loan sooner. A row's `calc.term` says which end its installment was set for
-  (`clearsBy`) and where the loan is heading (`endsIn`).
+  (`clearsBy`) and where the loan is heading (`endsIn`); `calc.extraPaymentIds` names the
+  saved payments that come off the balance in that month.
 - **Per-month output** (`MortgageProjectionMonth`): per-loan rows
   (`MortgageLoanProjectionMonth`, incl. `isActual` and `calc`, the debit dates, interest
   segments and installment behind the figures), summary totals (`totalRemaining`,
@@ -161,6 +162,15 @@ becomes the monthly installment. If the recorded `remaining` doesn't show it, it
 after that month's charge: it counts in the next month instead (`late` in `projectLoan`),
 outside that month's charge, and is dropped when that month is recorded without it too or
 starts from a drift snapshot. Its mode applies in the month where it counts.
+
+Recorded figures can also show an extra payment that isn't saved, because it was never
+entered or was deleted. A charge of more than twice the installment (last month's, the one
+in force and the rule's) holds one. In the first recorded month it takes five times as much,
+unless the figures fit the forecast, because the saved loan terms may simply be off. A
+balance that falls by over half an installment more than the charge explains shows one too,
+when the month before is recorded as well (otherwise the gap can be older). The row then has
+it as `extraPayment` and the installment stays, but without a mode the loan keeps its end.
+The recorded balance also wins over a saved amount that is far off.
 
 **Drift snapshots** (`MortgageBalanceSnapshot`) are the lighter single-point correction:
 the loan balance is reset to `actualBalance` at the **start** of the snapshot's month,
@@ -311,11 +321,15 @@ the shared currency formatter, including Demo-mode masking.
   `mode: 'shorten-term' | 'lower-payment'` (engine behavior in §2). The extra-payment
   and correct-a-balance dialogs stay mounted and reset their fields on every opening
   (closed→open transition during render). For a month that is already recorded, the
-  extra-payment dialog says from when the payment counts (§3).
+  extra-payment dialog says from when the payment counts (§3). `MortgageExtraPayments`
+  (`mortgage-extra-payments.tsx`) lists the saved ones in the Schedule pane, in Simple mode
+  only while there are any: what each does, from when it counts, or why it doesn't
+  (`getExtraPaymentStanding`). Deleting asks first and names the loan's end with and without
+  the payment. Recorded months keep their figures.
 - **Confirmations**: every destructive mortgage action goes through the global
   `confirmDialog` — deleting the mortgage (for all members), reverting a month to
-  forecast, clearing imported history, removing a member, and deleting a rate or fee
-  entry (`mortgage-history-strips.tsx`; the message notes every member's projection is
+  forecast, clearing imported history, removing a member, and deleting an extra payment, a
+  rate or a fee entry (`mortgage-history-strips.tsx`; the message notes every member's projection is
   recalculated).
 - **Members dialog**: owner-gated add/remove/update (`addMortgageMemberByEmail`,
   `removeMortgageMember`, `updateMortgageMember`) — an owner sees a role dropdown

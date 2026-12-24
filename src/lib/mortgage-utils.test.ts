@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { deriveLoanShares, isEuriborUpdateDue, suggestRateMonth, buildMortgageSankeySnapshot } from './mortgage-utils';
+import { deriveLoanShares, getExtraPaymentStanding, getRateLoan, isEuriborUpdateDue, suggestRateMonth, buildMortgageSankeySnapshot } from './mortgage-utils';
 import { calculateMortgageProjection } from './mortgage-projection';
-import { createMockSharedMortgage, createMockMortgageRate, createMockMortgageCost } from '@/test/mocks';
+import {
+  createMockSharedMortgage, createMockMortgageRate, createMockMortgageCost, createMockMortgageActual, createMockMortgageExtraPayment,
+} from '@/test/mocks';
 
 describe('deriveLoanShares', () => {
   it('derives the loan split from unequal down payments', () => {
@@ -83,6 +85,40 @@ describe('buildMortgageSankeySnapshot', () => {
     const s = buildMortgageSankeySnapshot(months, mortgage, 0)!;
     const alex = s.members.find((m) => m.name === 'Alex')!;
     expect(alex.paidSoFar).toBeGreaterThanOrEqual(18000);
+  });
+});
+
+it('takes the rate of a month from a loan that is still running', () => {
+  const months = calculateMortgageProjection({
+    mortgage: createMockSharedMortgage(), rates: [createMockMortgageRate({ euriborRate: 3 })], costs: [], snapshots: [],
+    extraPayments: [createMockMortgageExtraPayment({ loanId: 'loan-asp', date: '2026-01', amount: 500000 })], // pays off the first loan
+  }, '2050-02');
+  const at = (yearMonth: string) => getRateLoan(months.find((m) => m.yearMonth === yearMonth));
+  expect([at('2026-01')?.loanId, at('2026-02')?.loanId]).toEqual(['loan-asp', 'loan-regular']);
+  expect(at('2026-02')?.effectiveAnnualRate).toBe(3.5);
+  expect(at('2050-01')).toBeUndefined(); // both paid off
+});
+
+describe('getExtraPaymentStanding', () => {
+  const payment = createMockMortgageExtraPayment({ loanId: 'loan-asp', date: '2026-01', amount: 5000 });
+  const standing = (extra = payment, recorded: string[] = []) => {
+    const base = { mortgage: createMockSharedMortgage(), rates: [createMockMortgageRate()], costs: [], snapshots: [] };
+    const plain = calculateMortgageProjection({ ...base, extraPayments: [] }, '2050-02');
+    const actuals = recorded.map((yearMonth) => {
+      const row = plain.find((m) => m.yearMonth === yearMonth)!.loans.find((l) => l.loanId === 'loan-asp')!;
+      return createMockMortgageActual({ loanId: 'loan-asp', yearMonth, remaining: row.endingPrincipal, repayment: row.monthlyCharge, interest: row.interestPaid });
+    });
+    return getExtraPaymentStanding(calculateMortgageProjection({ ...base, extraPayments: [extra], actuals }, '2050-02'), extra);
+  };
+
+  it('counts in its own month, or in the next when its own is recorded without it', () => {
+    expect(standing()).toEqual({ countsIn: '2026-01', isLoanRunning: true });
+    expect(standing(payment, ['2026-01'])).toEqual({ countsIn: '2026-02', isLoanRunning: true });
+  });
+
+  it('does not count when two recorded months lack it, or when the loan is not running', () => {
+    expect(standing(payment, ['2026-01', '2026-02'])).toEqual({ countsIn: null, isLoanRunning: true });
+    expect(standing({ ...payment, date: '2020-01' })).toEqual({ countsIn: null, isLoanRunning: false });
   });
 });
 

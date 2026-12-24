@@ -22,6 +22,8 @@ import {
   formatRate,
   formatDayMonth,
 } from "@/lib/constants";
+import { getLoanPayoffMonth } from "@/lib/mortgage-projection";
+import { getRateLoan } from "@/lib/mortgage-utils";
 import type { ExplainTarget } from "@/components/mortgage/mortgage-month-explainer";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
@@ -106,9 +108,11 @@ export function MortgageHeroCard({
   payoffMonth: string | null;
 }) {
   const row = findCurrentRow(months, currentMonth);
-  const firstLoan = mortgage.loans[0];
-  const rate = row?.loans[0]?.effectiveAnnualRate ?? 0;
-  const euribor = rate - (firstLoan?.margin ?? 0);
+  const rateLoan = getRateLoan(row);
+  const rate = rateLoan?.effectiveAnnualRate ?? 0;
+  const margin =
+    mortgage.loans.find((l) => l.id === rateLoan?.loanId)?.margin ?? 0;
+  const euribor = rate - margin;
   // The full amount transferred to the loan account this month = sum of each member's deposit.
   const monthlyPayment = (row?.members ?? []).reduce(
     (s, m) => s + m.monthlyDeposit,
@@ -136,7 +140,7 @@ export function MortgageHeroCard({
           icon={<MdPercent />}
           label="Current rate"
           value={formatRate(rate)}
-          sub={`Euribor ${formatRate(euribor)} + ${formatRate(firstLoan?.margin ?? 0)}`.replace(
+          sub={`Euribor ${formatRate(euribor)} + ${formatRate(margin)}`.replace(
             / %/g,
             "%",
           )}
@@ -477,12 +481,7 @@ export function SubLoanCard({
     loan.initialPrincipal > 0
       ? ((loan.initialPrincipal - remaining) / loan.initialPrincipal) * 100
       : 0;
-  const payoff =
-    months.find(
-      (m) =>
-        (m.loans.find((l) => l.loanId === loan.id)?.endingPrincipal ?? 1) <=
-        0.005,
-    )?.yearMonth ?? null;
+  const payoff = getLoanPayoffMonth(months, loan.id);
   const monthlyPI =
     loanRow?.scheduledPayment ?? loan.currentMonthlyPayment ?? 0;
 

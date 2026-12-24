@@ -4,7 +4,9 @@
  * so the setup wizard, panels, and charts share one source of truth.
  */
 
-import type { SharedMortgage, MortgageRateEntry, MortgageProjectionMonth, YearMonth } from '@/types';
+import type {
+  SharedMortgage, MortgageExtraPayment, MortgageLoanProjectionMonth, MortgageRateEntry, MortgageProjectionMonth, YearMonth,
+} from '@/types';
 import { addMonths, compareYearMonths, parseYearMonth } from './projection';
 
 /**
@@ -17,8 +19,8 @@ import { addMonths, compareYearMonths, parseYearMonth } from './projection';
  *   remainingToTarget_m = targetPercent_m * housePrice − initialPayment_m
  *   share_m             = remainingToTarget_m / Σ remainingToTarget
  *
- * With a €328k home, equal 50% targets, and €31k / €4k down payments this yields
- * the spreadsheet's 45.4% / 54.6% split.
+ * With a €250k home, equal 50% targets, and €18k / €12k down payments this yields
+ * a 48.6% / 51.4% split.
  *
  * @param targetPercents per-member target ownership fraction (should sum to 1).
  */
@@ -99,6 +101,33 @@ export function buildMortgageSankeySnapshot(
     amortizationLeft: clamp(lifetimeAmortization - row.cumPrincipalPaid),
     downPayments,
     feesAndInsurance: clamp(lifetimeDeposits - lifetimeInterest - lifetimeAmortization),
+  };
+}
+
+/**
+ * The loan whose rate stands for a whole month: the first one still running.
+ * Sub-loans can end at different times, and a paid-off one has no rate.
+ */
+export function getRateLoan(month: MortgageProjectionMonth | undefined): MortgageLoanProjectionMonth | undefined {
+  return month?.loans.find((l) => l.calc);
+}
+
+export interface ExtraPaymentStanding {
+  /** Month the payment comes off the balance; null when the schedule doesn't count it. */
+  countsIn: YearMonth | null;
+  /** Whether the loan is running in the payment's own month. */
+  isLoanRunning: boolean;
+}
+
+/** Where a saved extra payment stands in the schedule the engine built with it. */
+export function getExtraPaymentStanding(
+  months: MortgageProjectionMonth[],
+  payment: Pick<MortgageExtraPayment, 'id' | 'loanId' | 'date'>
+): ExtraPaymentStanding {
+  const calcOf = (m: MortgageProjectionMonth) => m.loans.find((l) => l.loanId === payment.loanId)?.calc;
+  return {
+    countsIn: months.find((m) => calcOf(m)?.extraPaymentIds.includes(payment.id))?.yearMonth ?? null,
+    isLoanRunning: months.some((m) => m.yearMonth === payment.date && !!calcOf(m)),
   };
 }
 

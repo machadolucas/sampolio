@@ -213,7 +213,7 @@ for (const theme of ["light", "dark"] as const) {
         .click();
       await expect(dialog).toBeHidden();
       await expect(
-        page.getByText("Extra payment added.", { exact: true }),
+        page.getByText("Extra payment added. It's listed under Schedule.", { exact: true }),
       ).toBeVisible();
       await page.getByRole("tab", { name: "Schedule", exact: true }).click();
       await expect(
@@ -264,6 +264,17 @@ for (const theme of ["light", "dark"] as const) {
       await page.screenshot({
         path: test.info().outputPath("mortgage-populated.png"),
       });
+
+      const saved = page.getByText("€20,50 (Example loan)", { exact: true });
+      await saved.scrollIntoViewIfNeeded();
+      await expect(saved).toBeVisible();
+      await expectAccessibleForm(page);
+      await page.getByRole("button", { name: /^Delete €20,50/ }).click();
+      const question = page.getByRole("alertdialog", { name: "Delete extra payment?" });
+      await expect(question).toContainText("€20,50 extra payment (Example loan)");
+      await question.getByRole("button", { name: "Delete", exact: true }).click();
+      await expect(page.getByText("Extra payment removed.", { exact: true })).toBeVisible();
+      await expect(saved).toHaveCount(0);
     });
   });
 }

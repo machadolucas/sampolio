@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 // Positional ids that reach a DB path must come back as ApiResponse errors,
 // never as a thrown server action (UnsafePathError / I/O failures).
 
-vi.mock('next/cache', () => ({ updateTag: vi.fn(), cacheTag: vi.fn(), cacheLife: vi.fn() }));
+const updateTag = vi.hoisted(() => vi.fn());
+vi.mock('next/cache', () => ({ updateTag, cacheTag: vi.fn(), cacheLife: vi.fn() }));
 vi.mock('@/lib/auth', () => ({ auth: vi.fn(async () => ({ user: { id: 'alex-id', email: 'alex@example.com' } })) }));
 vi.mock('@/lib/db/cached', () => ({
   cachedGetMortgageById: vi.fn(async () => ({
@@ -19,10 +20,11 @@ vi.mock('@/lib/db/cached', () => ({
   }),
 }));
 const dbDeleteRate = vi.hoisted(() => vi.fn(async () => true));
+const dbDeleteExtraPayment = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/lib/db/shared-mortgages', () => ({
   deleteRate: dbDeleteRate,
   deleteCost: vi.fn(async () => true),
-  deleteExtraPayment: vi.fn(async () => true),
+  deleteExtraPayment: dbDeleteExtraPayment,
   deleteBalanceSnapshot: vi.fn(async () => true),
   deleteActualsForMonth: vi.fn(async () => 0),
   updateMortgageMember: vi.fn(async () => null),
@@ -52,6 +54,12 @@ describe('shared-mortgage actions with positional ids', () => {
   it('still deletes with a safe id', async () => {
     await expect(deleteMortgageRate('m1', 'rate-1')).resolves.toEqual({ success: true });
     expect(dbDeleteRate).toHaveBeenCalledWith('m1', 'rate-1');
+  });
+
+  it('deletes an extra payment and refreshes the mortgage for every member', async () => {
+    await expect(deleteMortgageExtraPayment('m1', 'payment-1')).resolves.toEqual({ success: true });
+    expect(dbDeleteExtraPayment).toHaveBeenCalledWith('m1', 'payment-1');
+    expect(updateTag).toHaveBeenCalledWith('mortgage:m1:payments');
   });
 
   it('turns a thrown read into an ApiResponse error', async () => {

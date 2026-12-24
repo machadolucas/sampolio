@@ -23,6 +23,7 @@ import {
   describeEquityBuildup,
   describeTransferComparison,
 } from '@/lib/chart-descriptions';
+import { getRateLoan } from '@/lib/mortgage-utils';
 import type { SharedMortgage, MortgageProjectionMonth, Currency } from '@/types';
 
 const RED = 'rgb(239, 68, 68)';
@@ -309,30 +310,28 @@ export function CumulativeCostChart({ months, currency }: { months: MortgageProj
 }
 
 // ── (e) Interest-rate history (stepped) ────────────────────────────────────
-export function RateHistoryChart({ months, mortgage }: { months: MortgageProjectionMonth[]; mortgage: SharedMortgage }) {
+export function RateHistoryChart({ months }: { months: MortgageProjectionMonth[] }) {
   const description = useMemo(() => {
     if (months.length === 0) return [];
-    const loanId = mortgage.loans[0]?.id;
-    const rates = months.map((m) => m.loans.find((l) => l.loanId === loanId)?.effectiveAnnualRate ?? 0);
+    const rates = months.map((m) => getRateLoan(m)?.effectiveAnnualRate ?? 0);
     const positive = rates.filter((r) => r > 0);
     if (positive.length === 0) return [];
     const ti = todayIndexOf(months);
     const cur = ti >= 0 && rates[ti] > 0 ? rates[ti] : positive[positive.length - 1];
     return describeRateHistory(cur, Math.min(...positive), Math.max(...positive));
-  }, [months, mortgage]);
+  }, [months]);
   const howToRead: ReadCue[] = [
     { shape: 'line', color: BLUE, text: 'The line is your interest rate; it steps whenever the rate changes.' },
     { shape: 'line', color: GRAY, dashed: true, text: "The dashed 'Today' line splits the past from what's expected next." },
   ];
   if (months.length === 0) return <EmptyState label="No rate history yet." />;
-  const firstLoanId = mortgage.loans[0]?.id;
   const labels = months.map((m) => formatYearMonthShort(m.yearMonth));
   const data = {
     labels,
     datasets: [
       {
         label: 'Interest rate',
-        data: months.map((m) => m.loans.find((l) => l.loanId === firstLoanId)?.effectiveAnnualRate ?? 0),
+        data: months.map((m) => getRateLoan(m)?.effectiveAnnualRate ?? 0),
         borderColor: BLUE,
         backgroundColor: 'rgba(59,130,246,0.15)',
         stepped: true,

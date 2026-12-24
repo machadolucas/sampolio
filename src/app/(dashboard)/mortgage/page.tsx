@@ -30,6 +30,7 @@ import type { TimeHorizon } from '@/types';
 import { MortgageHeroCard, MyMortgageSummaryCard, OwnershipBalancePanel, SubLoanCard } from '@/components/mortgage/mortgage-panels';
 import { MortgageLedgerTable } from '@/components/mortgage/mortgage-ledger-table';
 import { MortgageHistoryStrips } from '@/components/mortgage/mortgage-history-strips';
+import { MortgageExtraPayments } from '@/components/mortgage/mortgage-extra-payments';
 import { MortgageSetupWizard } from '@/components/mortgage/mortgage-setup-wizard';
 import { MortgageImportDialog } from '@/components/mortgage/mortgage-import-dialog';
 import { MortgageReconcileDialog } from '@/components/mortgage/mortgage-reconcile-dialog';
@@ -341,7 +342,7 @@ function MortgagePageInner() {
                 <>
                   <ChartCard title="Where each payment goes"><PrincipalInterestChart months={months} currency={mortgage.currency} /></ChartCard>
                   <ChartCard title="What the loan has cost you so far"><CumulativeCostChart months={windowedMonths} currency={mortgage.currency} /></ChartCard>
-                  <ChartCard title="How your rate has changed"><RateHistoryChart months={windowedMonths} mortgage={mortgage} /></ChartCard>
+                  <ChartCard title="How your rate has changed"><RateHistoryChart months={windowedMonths} /></ChartCard>
                   <ChartCard title="This month's payment, broken down"><PaymentBreakdownChart month={currentRow} currency={mortgage.currency} /></ChartCard>
                 </>
               )}
@@ -394,6 +395,10 @@ function MortgagePageInner() {
                 onExplain={(yearMonth) => setExplain({ yearMonth })}
               />
             </Card>
+            {/* Kept in Simple mode too: the menu adds payments there, so they must be removable. */}
+            {(!isSimple || inputs.extraPayments.length > 0) && (
+              <MortgageExtraPayments inputs={inputs} months={months} onAdd={() => setExtraOpen(true)} onChanged={(msg) => { toast(msg); }} />
+            )}
             {!isSimple && (
               <MortgageHistoryStrips
                 mortgage={mortgage}

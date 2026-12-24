@@ -18,6 +18,7 @@ import {
   formatRate,
 } from "@/lib/constants";
 import { getCurrentYearMonth } from "@/lib/projection";
+import { getRateLoan } from '@/lib/mortgage-utils';
 import type {
   SharedMortgage,
   MortgageProjectionMonth,
@@ -107,7 +108,7 @@ export function MortgageLedgerTable({
         isActual: m.isAllActual,
         isHistorical: m.isHistorical,
         hasCalc: m.loans.some((l) => l.calc),
-        rate: m.loans[0]?.effectiveAnnualRate ?? 0,
+        rate: getRateLoan(m)?.effectiveAnnualRate ?? 0,
         totalRemaining: m.totalRemaining,
         totalCharge: m.totalCharge,
         totalInterest: m.totalInterest,

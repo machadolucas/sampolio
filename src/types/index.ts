@@ -987,6 +987,7 @@ export interface MortgageLoanCalculation {
   subsidy: number; // by the rule; negative when a catch-up takes earlier subsidy back
   installment: number; // principal + interest, before any subsidy
   term: MortgageInstallmentTerm | null; // null in fixed-payment mode, which aims at no end month
+  extraPaymentIds: string[]; // saved extra payments that come off the balance this month
 }
 
 /** The two differ from a 'shorten-term' extra payment until the next rate change. */
