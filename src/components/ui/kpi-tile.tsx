@@ -79,7 +79,7 @@ export function KpiTile({
                 it on narrow cards — never place them in the same row. */}
       <div className="flex items-start justify-between gap-2">
         <p
-          className="text-sm font-medium min-w-0 text-muted-foreground"
+          className="flex min-h-11 min-w-0 items-center text-sm font-medium text-muted-foreground"
         >
           {onClick ? (
             <button

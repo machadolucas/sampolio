@@ -12,10 +12,12 @@ import {
 import { guessItemCategory } from "@/lib/category-utils";
 import {
   formatCurrency,
+  formatYearMonth,
   formatYearMonthShort,
   getCategoryColor,
 } from "@/lib/constants";
 import { plainTerm, helpText } from "@/lib/plain-language";
+import { getCurrentYearMonth } from "@/lib/projection";
 import { HelpHint } from "@/components/ui/help-hint";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useTheme } from "@/components/providers/theme-provider";
@@ -302,7 +304,9 @@ export function PlanCheckCard({
       </div>
       <p className={`text-xs mb-3 ${mutedText}`}>
         {activeView === "month" ? (
-          "What you've paid so far out of this month's plan."
+          current && current.yearMonth !== getCurrentYearMonth()
+            ? `What you paid in ${formatYearMonth(current.yearMonth)}, out of that month's plan.`
+            : "What you've paid so far out of this month's plan."
         ) : (
           <>
             {plainTerm("lastMonthBaseline", isSimple)}

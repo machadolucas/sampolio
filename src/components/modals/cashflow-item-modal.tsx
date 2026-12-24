@@ -2909,11 +2909,12 @@ export function CashflowItemModal({
               />
               {!editingItem && showAmountAndCategory && (
                 <Button
-                  type="submit"
+                  // Not a submit button: Enter presses the first of those, and
+                  // Enter means "Save".
                   label="Save & add another"
                   outlined
                   disabled={isSaving}
-                  onClick={() => { addAnotherRef.current = true; }}
+                  onClick={(e) => { addAnotherRef.current = true; e.currentTarget.form?.requestSubmit(); }}
                 />
               )}
               <Button

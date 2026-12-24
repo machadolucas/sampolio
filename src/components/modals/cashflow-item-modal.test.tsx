@@ -2,6 +2,7 @@
 import type { ComponentProps } from 'react';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test/render';
 import { createMockAccount } from '@/test/mocks';
 import { getCashflowItems, type CashflowItemsData } from '@/lib/actions/cashflow-page';
@@ -248,4 +249,13 @@ it('keeps the form open for the next item with "Save & add another"', async () =
   await waitFor(() => expect(createRecurringItem).toHaveBeenCalledWith('acc-1', expect.objectContaining({ name: 'Gym', amount: 30, type: 'expense' })));
   await waitFor(() => expect(screen.getByLabelText('Name', { exact: true })).toHaveValue(''));
   expect(onHide).not.toHaveBeenCalled();
+});
+
+it('saves and closes on Enter', async () => {
+  const onHide = vi.fn();
+  renderModal('expense', { onHide, prefill: { name: 'Gym', amount: 30 } });
+  await userEvent.click(await screen.findByDisplayValue('Gym'));
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(createRecurringItem).toHaveBeenCalled());
+  await waitFor(() => expect(onHide).toHaveBeenCalled());
 });
