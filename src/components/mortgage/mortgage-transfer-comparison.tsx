@@ -373,6 +373,7 @@ export function MortgageTransferComparison({
                 control={control}
                 render={({ field }) => (
                   <SelectButton
+                    aria-label="Payment mode"
                     value={field.value}
                     onChange={(e) => e.value && field.onChange(e.value)}
                     options={[

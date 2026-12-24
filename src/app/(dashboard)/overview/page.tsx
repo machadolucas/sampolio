@@ -35,6 +35,7 @@ import { plainTerm, helpText } from '@/lib/plain-language';
 import { PlanCheckCard } from '@/components/overview/forecast-vs-actual-card';
 import { MdSync, MdShowChart, MdEuro, MdAccountBalanceWallet, MdBarChart, MdGroup, MdCreditCard, MdArrowForward, MdAddCircle, MdRemoveCircle, MdHouse, MdHomeWork, MdErrorOutline } from 'react-icons/md';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { oneOf, useUrlParam } from '@/lib/hooks/use-url-param';
 
 // Chart.js (@/components/ui/chart) is heavy and client-only — code-split both charts
 // so they leave the Overview route's first-load JS. Imported from their own
@@ -68,6 +69,8 @@ function hasMixedCurrencies(accounts: FinancialAccount[]): boolean {
     return currencies.size > 1;
 }
 
+const parseHorizon = oneOf<TimeHorizon>('6m', '1y', '3y', '5y', 'custom');
+const parseScope = oneOf<'liquid' | 'total'>('liquid', 'total');
 const HORIZON_OPTIONS = [
     { label: '6M', value: '6m' },
     { label: '1Y', value: '1y' },
@@ -86,10 +89,10 @@ export default function OverviewPage() {
     const appContext = useAppContext();
 
     const [isLoading, setIsLoading] = useState(true);
-    const [horizon, setHorizon] = useState<TimeHorizon>('1y');
+    const [horizon, setHorizon] = useUrlParam<TimeHorizon>('range', parseHorizon, '1y');
     const [showBreakdown, setShowBreakdown] = useState(true);
     // 'total' folds in mortgage equity/split balance; 'liquid' is cash + investments only.
-    const [wealthScope, setWealthScope] = useState<'liquid' | 'total'>('total');
+    const [wealthScope, setWealthScope] = useUrlParam<'liquid' | 'total'>('scope', parseScope, 'total');
     // Simple mode: the grouped KPI grid stays collapsed behind "See all balances".
     const [showAllKpis, setShowAllKpis] = useState(false);
     const [entityDrawer, setEntityDrawer] = useState<{ visible: boolean; category: EntityCategory }>({ visible: false, category: 'cash' });
@@ -529,12 +532,14 @@ export default function OverviewPage() {
                             </div>
                             <ControlGroup aria-label="Projection controls">
                                 <SelectButton
+                                    aria-label="How far ahead"
                                     value={horizon}
                                     options={HORIZON_OPTIONS}
                                     onChange={(e) => e.value && setHorizon(e.value)}
                                     className="text-sm"
                                 />
                                 <SelectButton
+                                    aria-label="What to count"
                                     value={wealthScope}
                                     options={SCOPE_OPTIONS}
                                     onChange={(e) => e.value && setWealthScope(e.value)}

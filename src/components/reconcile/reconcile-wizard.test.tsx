@@ -49,10 +49,9 @@ describe('ReconcileWizard', () => {
     expect(screen.getByText('Balances')).toBeInTheDocument();
     expect(screen.getByText('Review')).toBeInTheDocument();
     // Entity counts from the mocked fetches
-    expect(screen.getByText('1 Cash Accounts')).toBeInTheDocument();
-    expect(screen.getByText('1 Investments')).toBeInTheDocument();
-    expect(screen.getByText('0 Receivables')).toBeInTheDocument();
-    expect(screen.getByText('0 Debts')).toBeInTheDocument();
+    expect(screen.getByText('1 cash account')).toBeInTheDocument();
+    expect(screen.getByText('1 investment')).toBeInTheDocument();
+    expect(screen.queryByText(/debt/)).not.toBeInTheDocument();
   });
 
   it('advances through balances to the review step with a confirm affordance', async () => {
@@ -69,9 +68,9 @@ describe('ReconcileWizard', () => {
 
     // Step 2 → 3: review & confirm
     fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
-    expect(await screen.findByText(/Reconciliation Summary for/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your check-in for/)).toBeInTheDocument();
     // Nothing was changed, so the zero-variance note shows
-    expect(screen.getByText(/All balances match/)).toBeInTheDocument();
+    expect(screen.getByText(/Everything matches/)).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Save check-in/ })
     ).toBeInTheDocument();
@@ -96,7 +95,7 @@ describe('ReconcileWizard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
     await screen.findByText(/Check your actual balances for/);
     fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
-    await screen.findByText(/Reconciliation Summary for/);
+    await screen.findByText(/Your check-in for/);
     fireEvent.click(screen.getByRole('button', { name: /Save check-in/ }));
 
     expect(await screen.findByText(/Could not save the balance for Index Fund \(Disk full\)/)).toBeInTheDocument();

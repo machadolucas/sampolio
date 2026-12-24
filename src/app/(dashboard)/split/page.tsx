@@ -108,6 +108,7 @@ function SplitInsightsCharts({
           <div className="flex items-center gap-2">
             {mixed && <span className="text-xs text-muted-foreground">(mixed currencies)</span>}
             <SelectButton
+              aria-label="Compare spending"
               value={spendMode}
               onChange={(e) => e.value && setSpendMode(e.value)}
               options={spendModeOptions}

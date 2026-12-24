@@ -57,6 +57,13 @@ const WIZARD_STEPS = [
     { label: 'Review' },
 ];
 
+const ENTITY_KINDS: { type: EntityType; title: string; one: string; many: string }[] = [
+    { type: 'cash-account', title: 'Cash accounts', one: 'cash account', many: 'cash accounts' },
+    { type: 'investment', title: 'Investments', one: 'investment', many: 'investments' },
+    { type: 'receivable', title: 'Owed to you', one: 'thing owed to you', many: 'things owed to you' },
+    { type: 'debt', title: 'Debts', one: 'debt', many: 'debts' },
+];
+
 export function ReconcileWizard({
     visible,
     onHide,
@@ -476,10 +483,10 @@ export function ReconcileWizard({
                             <div className="text-sm text-muted-foreground">
                                 <p className="font-medium mb-2">What we&apos;ll check:</p>
                                 <ul className="list-disc list-inside space-y-1">
-                                    <li>{entities.filter(e => e.entityType === 'cash-account').length} Cash Accounts</li>
-                                    <li>{entities.filter(e => e.entityType === 'investment').length} Investments</li>
-                                    <li>{entities.filter(e => e.entityType === 'receivable').length} Receivables</li>
-                                    <li>{entities.filter(e => e.entityType === 'debt').length} Debts</li>
+                                    {ENTITY_KINDS.map(({ type, one, many }) => {
+                                        const count = entities.filter(e => e.entityType === type).length;
+                                        return count > 0 && <li key={type}>{count} {count === 1 ? one : many}</li>;
+                                    })}
                                 </ul>
                             </div>
                         </Card>
@@ -495,16 +502,14 @@ export function ReconcileWizard({
                                 : <>Check your actual balances for {formatYearMonth(selectedYearMonth)}. We&apos;ve pre-filled what we expect — just update anything that&apos;s different.</>}
                         </p>
 
-                        {['cash-account', 'investment', 'receivable', 'debt'].map((type) => {
+                        {ENTITY_KINDS.map(({ type, title }) => {
                             const typeEntities = entities.filter(e => e.entityType === type);
                             if (typeEntities.length === 0) return null;
 
                             return (
                                 <div key={type} className="mb-6">
                                     <h3 className="text-sm font-semibold uppercase tracking-wide mb-3 text-muted-foreground">
-                                        {type === 'cash-account' ? 'Cash Accounts' :
-                                            type === 'investment' ? 'Investments' :
-                                                type === 'receivable' ? 'Receivables' : 'Debts'}
+                                        {title}
                                     </h3>
                                     <div className="space-y-3">
                                         {typeEntities.map((entity) => (
@@ -591,13 +596,13 @@ export function ReconcileWizard({
                     <div className="space-y-6">
                         <div className={`p-6 rounded-lg ${isDark ? 'bg-card' : 'bg-muted'}`}>
                             <h3 className="text-lg font-semibold mb-4 text-foreground">
-                                Reconciliation Summary for {formatYearMonth(selectedYearMonth)}
+                                Your check-in for {formatYearMonth(selectedYearMonth)}
                             </h3>
 
                             <div className="grid grid-cols-2 gap-4 mb-6">
                                 <div>
                                     <span className="text-sm text-muted-foreground">
-                                        Entities Changed
+                                        Different from expected
                                     </span>
                                     <p className="text-2xl font-bold text-foreground">
                                         {entitiesChanged.length}
@@ -605,7 +610,7 @@ export function ReconcileWizard({
                                 </div>
                                 <div>
                                     <span className="text-sm text-muted-foreground">
-                                        Total Variance
+                                        Difference in total
                                     </span>
                                     <p className={`text-2xl font-bold ${totalVariance >= 0 ? 'text-green-500' : 'text-red-500'}`}>
                                         {totalVariance >= 0 ? '+' : ''}{formatCurrency(totalVariance, entities[0]?.currency || 'EUR')}
@@ -643,7 +648,7 @@ export function ReconcileWizard({
                         {entitiesChanged.length === 0 && (
                             <div className={`flex items-center justify-center py-4 ${isDark ? 'text-green-400' : 'text-green-600'}`}>
                                 <MdCheck className="mr-2" />
-                                All balances match — we&apos;ll still record this check-in to keep your forecasts anchored.
+                                Everything matches. Save it anyway: your forecasts start from these balances.
                             </div>
                         )}
                     </div>

@@ -356,6 +356,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                         <div className="max-w-md mx-auto space-y-4">
                             <div className="flex justify-center">
                                 <SelectButton
+                                    aria-label="How to enter your income"
                                     value={incomeType}
                                     onChange={(e) => setIncomeType(e.value as IncomeType)}
                                     options={INCOME_TYPE_OPTIONS}
@@ -664,6 +665,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                                 How much detail do you want to see?
                             </p>
                             <SelectButton
+                                aria-label="How much detail"
                                 value={displayModeChoice}
                                 onChange={(e) => e.value && setDisplayModeChoice(e.value as DisplayMode)}
                                 options={[

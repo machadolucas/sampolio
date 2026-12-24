@@ -287,12 +287,10 @@ export function BankConnectionsPanel() {
         <div>
           <h2 className={heading}>Bank connections</h2>
           <p className={subtle}>
-            Read-only PSD2 (AIS) sync via Enable Banking. Balances auto-anchor
-            your forecasts; the app only ever reads the local encrypted cache.
-            IBANs are masked and never logged. Hover (or tap) the{" "}
-            <MdHelpOutline className="inline align-text-bottom" /> icons for
-            help. Account settings save as you edit them. Use the save button
-            for individual statement closing dates.
+            Sampolio reads your balances and transactions a few times a day and
+            keeps them encrypted on this server. It can never make payments.
+            Changes here are saved as you make them. Tap{" "}
+            <MdHelpOutline className="inline align-text-bottom" /> for help.
           </p>
         </div>
         {configured && (
@@ -457,9 +455,9 @@ export function BankConnectionsPanel() {
 const TIPS = {
   customName:
     "A friendly name for this account, shown everywhere in Sampolio (cashflow lines, overview, the ledger). Cards often arrive unnamed from the bank — e.g. name it “Nordea Platinum”. Leave blank to use the bank’s name.",
-  type: "How Sampolio uses this account. Cash / Savings: its balance auto-anchors the linked account’s forecast on every sync. Credit card: its statement is billed into the paying account and the outstanding counts as a liability. Other: synced for reference only — no forecast impact.",
+  type: "How Sampolio uses this account. Cash and savings: every update sets the balance your forecast starts from. Credit card: its bill shows up in the account that pays it, and what you owe counts as debt. Other: only for looking at.",
   anchors:
-    "The Sampolio cash account this bank account keeps truthful. After each sync, that account’s forecast re-anchors to this real balance (a “bank-sync” snapshot for the current month). Leave unlinked to store transactions only, without touching any forecast.",
+    "The cash account in Sampolio that follows this bank account. Its forecast then always starts from the real balance. Leave it empty to only collect transactions.",
   paidFrom:
     "The Sampolio cash account that pays this card. The latest statement balance is injected as a future expense on the payment-due day, and the current outstanding is subtracted from your net worth as a liability.",
   statementDay:
@@ -704,7 +702,7 @@ function AccountLinkRow({
 
         <div>
           <FieldLabel
-            label={isCard ? "Paid from account" : "Anchors account"}
+            label={isCard ? "Paid from account" : "Keeps up to date"}
             tip={isCard ? TIPS.paidFrom : TIPS.anchors}
             isDark={isDark}
             htmlFor={`${fieldId}-linked`}

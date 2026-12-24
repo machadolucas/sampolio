@@ -335,8 +335,8 @@ function SettingsPageInner() {
         const total = compactableCount(compactPreview);
         if (total === 0) return;
         confirmDialog({
-            header: 'Remove old history?',
-            message: `Remove ${total} old history record(s)? Your latest balances and all forecasts stay the same. This cannot be undone.`,
+            header: 'Remove old check-ins?',
+            message: `${total} old ${total === 1 ? 'entry' : 'entries'} will be removed. Your balances and forecasts stay the same. This cannot be undone.`,
             icon: <UiWarningIcon size={16}/>,
             acceptLabel: 'Remove',
             rejectLabel: 'Cancel',
@@ -347,11 +347,11 @@ function SettingsPageInner() {
                 try {
                     const res = await compactHistory();
                     if (res.success && res.data) {
-                        setCompactMessage({ type: 'success', text: `Removed ${res.data.snapshots} snapshots, ${res.data.sessions} check-in logs, ${res.data.adjustments} adjustments, ${res.data.overrides} expired one-time changes.` });
+                        setCompactMessage({ type: 'success', text: 'Old check-ins are removed.' });
                         setCompactPreview(null);
                         notifyDataChanged();
                     } else {
-                        setCompactMessage({ type: 'error', text: res.error || 'Failed to compact history' });
+                        setCompactMessage({ type: 'error', text: res.error || 'Could not remove old check-ins' });
                     }
                 } finally {
                     setIsCompacting(false);
@@ -855,9 +855,8 @@ function SettingsPageInner() {
                 Data &amp; storage
             </h2>
             <p className="text-sm mb-4 text-muted-foreground">
-                Old reconciliation history — balance snapshots and check-in logs from before your latest check-in —
-                isn&apos;t used by your forecasts. Clearing it keeps your data tidy. Your latest balances (the anchors
-                your forecasts build on) and every projection stay exactly the same.
+                Check-ins from before your latest one are no longer used. You can remove them; your
+                balances and forecasts stay exactly the same.
             </p>
             {compactPreview && (
                 <Message
@@ -865,8 +864,8 @@ function SettingsPageInner() {
                     className="mb-3 block"
                     text={
                         compactableCount(compactPreview) > 0
-                            ? `Can remove ${compactPreview.snapshots} old snapshot(s), ${compactPreview.sessions} check-in log(s), ${compactPreview.adjustments} adjustment(s) and ${compactPreview.overrides} expired one-time change(s) to repeating items. ${compactPreview.keptAnchors} current balance anchor(s) will be kept.`
-                            : `Nothing to clean up — your history is already compact (${compactPreview.keptAnchors} anchor(s) kept).`
+                            ? `${compactableCount(compactPreview)} old entries can go. The ${compactPreview.keptAnchors} balances your forecasts start from stay.`
+                            : 'Nothing to clean up.'
                     }
                 />
             )}
@@ -875,7 +874,7 @@ function SettingsPageInner() {
             )}
             <div className="flex gap-2">
                 <Button
-                    label="Preview cleanup"
+                    label="See what can go"
                     icon={<MdStorage />}
                     outlined
                     size="small"
@@ -883,7 +882,7 @@ function SettingsPageInner() {
                     loading={isPreviewing}
                 />
                 <Button
-                    label="Compact now"
+                    label="Remove old check-ins"
                     icon={<MdDeleteSweep />}
                     severity="warning"
                     size="small"

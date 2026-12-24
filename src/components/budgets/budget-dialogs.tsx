@@ -362,6 +362,7 @@ export function BudgetFundingDialog({
           <div className="space-y-3">
             {eurBudget ? (
               <SelectButton
+                aria-label="Where the days come from"
                 value={effectiveMode}
                 options={PER_DIEM_SOURCE_OPTIONS}
                 onChange={(e) => e.value && setPerDiemMode(e.value)}

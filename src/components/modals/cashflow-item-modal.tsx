@@ -33,6 +33,7 @@ import { ProgressSpinner } from '@/components/ui/progress-spinner';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import { useToast } from '@/components/providers/toast-provider';
+import { useIsMobile } from '@/lib/hooks/use-media-query';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 import {
@@ -258,9 +259,9 @@ function recurrenceTag(recurrence: FormRecurrence): {
     case 'taxed-income':
       return { label: 'Gross income', severity: 'contrast' };
     case 'one-off':
-      return { label: 'One-off', severity: 'warning' };
+      return { label: 'Once', severity: 'warning' };
     default:
-      return { label: 'Recurring', severity: 'secondary' };
+      return { label: 'Repeats', severity: 'secondary' };
   }
 }
 
@@ -279,6 +280,7 @@ export function CashflowItemModal({
   autoOpenForm,
 }: CashflowItemModalProps) {
   const uid = useId();
+  const isMobile = useIsMobile();
   const toast = useToast();
   const announceDeleted = useUndoToast();
   const [isSaving, setIsSaving] = useState(false);
@@ -1279,7 +1281,7 @@ export function CashflowItemModal({
       onChange: (key: MobileSortKey) => void;
     },
   ) => (
-    <div className="lg:hidden space-y-1">
+    isMobile && <div className="space-y-1">
       <div
         className="flex items-center justify-end gap-1 text-xs"
         role="group"
@@ -1352,18 +1354,17 @@ export function CashflowItemModal({
                   placeholder="Select Account"
                   className="w-48"
                 />
-                <div className="flex gap-1">
-                  {(['all', 'income', 'expense'] as const).map((t) => (
-                    <Button
-                      key={t}
-                      label={t.charAt(0).toUpperCase() + t.slice(1)}
-                      size="small"
-                      severity={filterType === t ? undefined : 'secondary'}
-                      outlined={filterType !== t}
-                      onClick={() => setFilterType(t)}
-                    />
-                  ))}
-                </div>
+                <SelectButton
+                  aria-label="Show"
+                  value={filterType}
+                  allowEmpty={false}
+                  options={[
+                    { label: 'All', value: 'all' },
+                    { label: 'Income', value: 'income' },
+                    { label: 'Expenses', value: 'expense' },
+                  ]}
+                  onChange={(e) => { if (e.value) setFilterType(e.value as typeof filterType); }}
+                />
               </div>
               <Button
                 label="Add Item"
@@ -1445,7 +1446,7 @@ export function CashflowItemModal({
                         onChange: setRegularMobileSort,
                       },
                     )}
-                    <div className="hidden lg:block overflow-x-auto">
+                    {!isMobile && <div className="overflow-x-auto">
                       <DataTable
                         value={regularItems}
                         dataKey="id"
@@ -1519,7 +1520,7 @@ export function CashflowItemModal({
                           body={actionsColumn}
                         />
                       </DataTable>
-                    </div>
+                    </div>}
                   </div>
                 )}
 
@@ -1558,7 +1559,7 @@ export function CashflowItemModal({
                         onChange: setOneTimeMobileSort,
                       },
                     )}
-                    <div className="hidden lg:block overflow-x-auto">
+                    {!isMobile && <div className="overflow-x-auto">
                       <DataTable
                         value={oneTimeItems}
                         dataKey="id"
@@ -1617,7 +1618,7 @@ export function CashflowItemModal({
                           body={actionsColumn}
                         />
                       </DataTable>
-                    </div>
+                    </div>}
                   </div>
                 )}
               </>

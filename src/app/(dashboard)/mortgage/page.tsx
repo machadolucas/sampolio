@@ -332,7 +332,7 @@ function MortgagePageInner() {
         <TabPanel header="Charts">
           <div className="space-y-4 lg:space-y-6">
             <ControlGroup aria-label="Mortgage chart horizon" className="justify-end">
-              <SelectButton value={horizon} options={HORIZON_OPTIONS} onChange={(e) => e.value && setHorizon(e.value)} className="text-sm" />
+              <SelectButton aria-label="How far ahead" value={horizon} options={HORIZON_OPTIONS} onChange={(e) => e.value && setHorizon(e.value)} className="text-sm" />
             </ControlGroup>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <ChartCard title="What you still owe, over time"><MortgageBalanceChart months={windowedMonths} mortgage={mortgage} currency={mortgage.currency} /></ChartCard>

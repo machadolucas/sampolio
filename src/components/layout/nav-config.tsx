@@ -213,7 +213,7 @@ export function useUserMenuItems(onNavigate?: () => void): MenuItem[] {
       template: actionItemTemplate(darkModeIcon),
     },
     {
-      label: isSimple ? 'Switch to Advanced' : 'Switch to Simple',
+      label: isSimple ? 'Show more detail' : 'Show less detail',
       icon: <MdTune />,
       command: () =>
         appContext?.setDisplayMode(isSimple ? 'advanced' : 'simple'),
