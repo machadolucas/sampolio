@@ -458,7 +458,7 @@ export default function CashflowPage() {
     }
 
     return (
-        <div>
+        <div className="[overflow-anchor:none]">
             <CashflowHeader
                 accounts={accounts}
                 selectedAccountId={selectedAccountId}

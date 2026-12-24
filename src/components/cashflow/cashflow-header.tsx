@@ -81,7 +81,8 @@ export function CashflowHeader({
 
   // Keep the space the full header took: a page that gets shorter while you
   // scroll moves under your finger, and near the top it jumped back to 0.
-  // (`overflow-anchor: none` below: the browser must not hold on to the header.)
+  // The page turns scroll anchoring off, or the browser would "correct" the
+  // position by the height the header lost.
   useLayoutEffect(() => {
     const el = rootRef.current;
     if (!el || !collapsed) return;
@@ -127,13 +128,13 @@ export function CashflowHeader({
       ref={rootRef}
       data-slot="cashflow-sticky"
       data-collapsed={collapsed}
-      className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] lg:top-[calc(0.5rem+env(safe-area-inset-top))] z-30 py-2 [overflow-anchor:none]"
+      className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] lg:top-[calc(0.5rem+env(safe-area-inset-top))] z-30 py-2"
     >
       <div
         data-slot="cashflow-toolbar"
         role="region"
         aria-label="Cashflow controls"
-        className={`glass-chrome max-w-360 mx-auto rounded-2xl border px-3 sm:px-4 ${collapsed ? "py-1.5 lg:py-3" : "py-3"}`}
+        className={`glass-chrome max-w-360 mx-auto rounded-2xl border px-3 transition-none sm:px-4 ${collapsed ? "py-1.5 lg:py-3" : "py-3"}`}
       >
         {/* Full header row — scrolls away on mobile when collapsed. */}
         <div

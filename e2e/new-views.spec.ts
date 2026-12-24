@@ -199,9 +199,9 @@ test('a short scroll on Cashflow stays where it was left', async ({ page }) => {
   await page.goto('/cashflow');
   await expect(page.locator('[data-slot="cashflow-month-strip"]').filter({ visible: true }).first()).toBeVisible();
   await expect(page.locator('main .animate-pulse')).toHaveCount(0);
-  for (const y of [150, 260]) {
+  for (const y of [150, 0, 200, 260, 60, 10, 180]) {
     await page.evaluate((top) => scrollTo({ top, behavior: 'instant' }), y);
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(250);
     expect(await page.evaluate(() => Math.round(scrollY))).toBe(y);
   }
 });
