@@ -55,6 +55,9 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // `next dev` prints every server action with its arguments: amounts, names and
+  // search text have no place in a log.
+  logging: { serverFunctions: false },
   // Deployed via `next start` from a git clone built in place (see scripts/).
   // We intentionally do NOT use `output: 'standalone'` — its dependency tracing
   // dropped @swc/helpers for this Next + pnpm combo, breaking the packaged server.

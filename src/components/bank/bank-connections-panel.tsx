@@ -14,6 +14,7 @@ import { Tag } from "@/components/ui/tag";
 import { Message } from "@/components/ui/message";
 import { AlertBanner } from "@/components/ui/alert-banner";
 import { Dialog } from "@/components/ui/dialog";
+import { ConnectBankForm } from "@/components/bank/connect-bank-form";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { ProgressSpinner } from "@/components/ui/progress-spinner";
 import { InputSwitch } from "@/components/ui/input-switch";
@@ -35,8 +36,6 @@ import { HelpHint } from "@/components/ui/help-hint";
 import {
   getBankFeatureStatus,
   getBankConnections,
-  listBankAspsps,
-  startBankConnection,
   refreshBankConnection,
   reconnectBankConnection,
   disconnectBankConnection,
@@ -104,11 +103,6 @@ export function BankConnectionsPanel() {
 
   // Connect dialog
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [aspsps, setAspsps] = useState<
-    { label: string; value: string; country: string }[]
-  >([]);
-  const [selectedBank, setSelectedBank] = useState<string | null>(null);
-  const [connecting, setConnecting] = useState(false);
 
   const toast = useCallback(
     (msg: string, severity: "success" | "error" | "info" = "success") =>
@@ -171,43 +165,6 @@ export function BankConnectionsPanel() {
       window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
     }
   }, [toast]);
-
-  const openConnectDialog = async () => {
-    setDialogOpen(true);
-    setSelectedBank(null);
-    try {
-      const res = await listBankAspsps("FI");
-      if (res.success && res.data) {
-        setAspsps(res.data.map((a) => ({ label: a.name, value: a.name, country: a.country })));
-      } else {
-        toast("Could not load banks. Please try again.", "error");
-      }
-    } catch {
-      toast("Could not load banks. Please try again.", "error");
-    }
-  };
-
-  const handleConnect = async () => {
-    if (!selectedBank) return;
-    setConnecting(true);
-    const country =
-      aspsps.find((a) => a.value === selectedBank)?.country ?? "FI";
-    try {
-      const res = await startBankConnection({
-        aspspName: selectedBank,
-        aspspCountry: country,
-      });
-      if (res.success && res.data?.authUrl) {
-        window.location.href = res.data.authUrl;
-      } else {
-        toast("Could not start the bank connection. Please try again.", "error");
-      }
-    } catch {
-      toast("Could not start the bank connection. Please try again.", "error");
-    } finally {
-      setConnecting(false);
-    }
-  };
 
   const handleRefresh = async (connectionId: string) => {
     setBusyId(connectionId);
@@ -344,7 +301,7 @@ export function BankConnectionsPanel() {
             icon={<MdAdd />}
             size="small"
             className="shrink-0 whitespace-nowrap"
-            onClick={openConnectDialog}
+            onClick={() => setDialogOpen(true)}
           />
         )}
       </div>
@@ -489,32 +446,7 @@ export function BankConnectionsPanel() {
         onHide={() => setDialogOpen(false)}
         style={{ width: "28rem" }}
       >
-        <div className="space-y-4">
-          <p className={subtle}>
-            Pick your bank. You&apos;ll be sent to the bank to approve read-only
-            access (strong authentication is required by law). Only whitelisted
-            IBANs return data. To access older transaction history, your bank
-            may ask you to authenticate again.
-          </p>
-          <Dropdown
-            value={selectedBank}
-            aria-label="Your bank"
-            options={aspsps}
-            onChange={(e) => setSelectedBank(e.value)}
-            placeholder={aspsps.length ? "Select your bank" : "Loading banks…"}
-            filter
-            className="w-full"
-          />
-          <div className="flex justify-end gap-2">
-            <Button label="Cancel" text onClick={() => setDialogOpen(false)} />
-            <Button
-              label="Continue to bank"
-              disabled={!selectedBank}
-              loading={connecting}
-              onClick={handleConnect}
-            />
-          </div>
-        </div>
+        <ConnectBankForm onCancel={() => setDialogOpen(false)} />
       </Dialog>
     </Card>
   );

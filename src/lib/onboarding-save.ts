@@ -24,13 +24,18 @@ export interface OnboardingPlan {
         benefits: SalaryBenefit[];
       };
   expenses: { name: string; amount: number }[];
+  /** Regular payments the user kept from their bank's transactions. */
+  suggested?: { type: 'income' | 'expense'; name: string; amount: number; category?: string; dueDay?: number }[];
+  /** The bank account the new account follows. */
+  bank?: { connectionId: string; linkId: string };
   startMonth: YearMonth;
 }
 
 export interface OnboardingProgress {
   accountId?: string;
   incomeSaved?: boolean;
-  /** How many of the plan's valid expenses are saved, in order. */
+  bankLinked?: boolean;
+  /** How many of the plan's items (suggested first, then valid expenses) are saved, in order. */
   expensesSaved: number;
 }
 
@@ -41,8 +46,9 @@ export interface OnboardingActions {
     name: string; currency: Currency; startingBalance: number; startingDate: YearMonth; planningHorizonMonths: number;
   }) => Promise<Result<{ id: string }>>;
   createItem: (accountId: string, data: {
-    type: 'income' | 'expense'; name: string; amount: number; frequency: 'monthly'; startDate: YearMonth;
+    type: 'income' | 'expense'; name: string; amount: number; category?: string; dueDay?: number; frequency: 'monthly'; startDate: YearMonth;
   }) => Promise<Result>;
+  linkBank: (connectionId: string, linkId: string, accountId: string) => Promise<Result>;
   createSalary: (accountId: string, data: {
     name: string; grossSalary: number; taxRate: number; contributionsRate: number; otherDeductions: number;
     benefits: SalaryBenefit[]; startDate: YearMonth; isActive: boolean; isLinkedToRecurring: boolean;
@@ -77,6 +83,13 @@ export async function saveOnboarding(
   }
   const accountId = progress.accountId;
 
+  const { bank } = plan;
+  if (bank && !progress.bankLinked) {
+    const { error } = await attempt('the link to your bank', () => actions.linkBank(bank.connectionId, bank.linkId, accountId));
+    if (error) return error;
+    progress.bankLinked = true;
+  }
+
   const income = plan.income;
   if (!progress.incomeSaved && income.kind !== 'none') {
     const { error } = await attempt('your income', () =>
@@ -100,13 +113,11 @@ export async function saveOnboarding(
   }
   progress.incomeSaved = true;
 
-  const expenses = validExpenses(plan.expenses);
-  for (let i = progress.expensesSaved; i < expenses.length; i++) {
-    const expense = expenses[i];
-    const { error } = await attempt(`"${expense.name}"`, () =>
-      actions.createItem(accountId, {
-        type: 'expense', name: expense.name, amount: expense.amount, frequency: 'monthly', startDate: plan.startMonth,
-      })
+  const items = [...(plan.suggested ?? []), ...validExpenses(plan.expenses).map((e) => ({ type: 'expense' as const, ...e }))];
+  for (let i = progress.expensesSaved; i < items.length; i++) {
+    const item = items[i];
+    const { error } = await attempt(`"${item.name}"`, () =>
+      actions.createItem(accountId, { ...item, frequency: 'monthly', startDate: plan.startMonth })
     );
     if (error) return error;
     progress.expensesSaved = i + 1;

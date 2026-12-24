@@ -22,6 +22,12 @@ export function hasTransactionFilters(f: TransactionFilters): boolean {
 
 const fold = (value: string) => value.toLocaleLowerCase('fi-FI').normalize('NFC').replace(/\s+/g, ' ').trim();
 
+/** Every word of `query` appears somewhere in `texts`, in any order and case. */
+export function matchesWords(query: string, texts: readonly (string | undefined)[]): boolean {
+  const haystack = fold(texts.filter(Boolean).join(' '));
+  return fold(query).split(' ').every((word) => haystack.includes(word));
+}
+
 /** "12,5", "1 234.50 €" → "12.5", "1234.50"; null for anything that isn't just an amount. */
 function amountText(query: string): string | null {
   const text = query.replace(/[€\s\u00a0−-]/g, '').replace(',', '.');
@@ -51,6 +57,5 @@ export function matchesTransaction(tx: Searchable, f: TransactionFilters): boole
   if (!query) return true;
   const amount = amountText(query);
   if (amount && (cents / 100).toFixed(2).startsWith(amount)) return true;
-  const haystack = fold([tx.counterpartyName, tx.remittanceInfo, tx.note, tx.referenceNumber?.replace(/\s/g, '')].filter(Boolean).join(' '));
-  return query.split(' ').every((word) => haystack.includes(word));
+  return matchesWords(query, [tx.counterpartyName, tx.remittanceInfo, tx.note, tx.referenceNumber?.replace(/\s/g, '')]);
 }

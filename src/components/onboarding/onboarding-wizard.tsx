@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useId } from 'react';
 import { useRouter } from 'next/navigation';
-import { MdAccountBalanceWallet, MdArrowDownward, MdArrowUpward, MdAdd, MdClose, MdArrowBack, MdArrowForward, MdHome } from 'react-icons/md';
+import { MdAccountBalance, MdAdd, MdClose, MdArrowBack, MdArrowForward, MdHome } from 'react-icons/md';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Steps } from '@/components/ui/steps';
@@ -19,6 +19,10 @@ import { createAccount } from '@/lib/actions/accounts';
 import { createRecurringItem } from '@/lib/actions/recurring';
 import { createSalaryConfig } from '@/lib/actions/salary';
 import { completeOnboarding, getUserPreferences } from '@/lib/actions/user-preferences';
+import { getOnboardingBank, type OnboardingBank } from '@/lib/actions/onboarding';
+import { updateBankAccountLink } from '@/lib/actions/bank';
+import { ConnectBankForm } from '@/components/bank/connect-bank-form';
+import { BankStep } from './bank-step';
 import { useAppContext } from '@/components/layout/app-layout';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import { calculateNetSalary } from '@/lib/salary-utils';
@@ -31,13 +35,12 @@ interface OnboardingWizardProps {
     onComplete: () => void;
 }
 
-const WIZARD_STEPS = [
-    { label: 'Welcome' },
-    { label: 'Cash Account' },
-    { label: 'Income' },
-    { label: 'Expenses' },
-    { label: 'Done' },
-];
+type Step = 'welcome' | 'account' | 'income' | 'expenses' | 'bank' | 'done';
+const STEP_LABELS: Record<Step, string> = {
+    welcome: 'Welcome', account: 'Account', income: 'Income', expenses: 'Expenses', bank: 'Your bank', done: 'Done',
+};
+const BY_HAND: Step[] = ['welcome', 'account', 'income', 'expenses', 'done'];
+const FROM_BANK: Step[] = ['welcome', 'bank', 'done'];
 
 const CURRENCY_OPTIONS = CURRENCIES.map((c) => ({ label: `${c.value} - ${c.label}`, value: c.value }));
 
@@ -63,6 +66,30 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
     const [activeStep, setActiveStep] = useState(0);
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState('');
+
+    // Coming back from the bank opens this wizard again: go on from what the
+    // bank shows instead of asking for the same things by hand.
+    const [bank, setBank] = useState<OnboardingBank | null>(null);
+    const [fromBank, setFromBank] = useState(false);
+    const [pickingBank, setPickingBank] = useState(false);
+    const [bankLinkId, setBankLinkId] = useState<string | null>(null);
+    const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
+    useEffect(() => {
+        if (!visible) return;
+        let active = true;
+        void getOnboardingBank().catch(() => null).then((res) => {
+            if (!active || !res?.success || !res.data) return;
+            setBank(res.data);
+            if (res.data.accounts.length === 0) return;
+            setFromBank(true);
+            setActiveStep((step) => (step === 0 ? 1 : step));
+        });
+        return () => { active = false; };
+    }, [visible]);
+    const bankAccount = bank?.accounts.find((a) => a.linkId === bankLinkId) ?? bank?.accounts[0];
+    const kept = bankAccount?.suggestions.filter((s) => !skipped.has(s.key)) ?? [];
+    const steps = fromBank ? FROM_BANK : BY_HAND;
+    const step = steps[activeStep];
 
     // Account form
     const [accountName, setAccountName] = useState('Main Account');
@@ -145,17 +172,31 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
 
     const handleNext = async () => {
         setError('');
-        if (activeStep === 3) {
+        if (step === 'expenses' || step === 'bank') {
             setIsSaving(true);
             const failure = await saveOnboarding(
-                {
-                    account: { name: accountName.trim(), currency, startingBalance: accountBalance },
-                    income: buildIncome(),
-                    expenses,
-                    startMonth: getCurrentYearMonth(),
-                },
+                step === 'bank' && bankAccount
+                    ? {
+                        account: { name: bankAccount.label, currency: bankAccount.currency, startingBalance: bankAccount.balance ?? 0 },
+                        income: { kind: 'none' },
+                        expenses: [],
+                        suggested: kept.map((s) => ({ type: s.type, name: s.name, amount: s.amount, category: s.category ?? undefined, dueDay: s.dayOfMonth })),
+                        bank: { connectionId: bankAccount.connectionId, linkId: bankAccount.linkId },
+                        startMonth: getCurrentYearMonth(),
+                    }
+                    : {
+                        account: { name: accountName.trim(), currency, startingBalance: accountBalance },
+                        income: buildIncome(),
+                        expenses,
+                        startMonth: getCurrentYearMonth(),
+                    },
                 progressRef.current,
-                { createAccount, createItem: createRecurringItem, createSalary: createSalaryConfig },
+                {
+                    createAccount,
+                    createItem: createRecurringItem,
+                    createSalary: createSalaryConfig,
+                    linkBank: (connectionId, linkId, linkedFinancialAccountId) => updateBankAccountLink(connectionId, linkId, { linkedFinancialAccountId }),
+                },
             );
             setIsSaving(false);
             if (progressRef.current.accountId) {
@@ -201,48 +242,52 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
         }
     };
 
-    const canProceed = () => {
-        switch (activeStep) {
-            case 0: return true;
-            case 1: return !!accountName.trim();
-            case 2: return true; // income is optional
-            case 3: return true; // expenses are optional
-            case 4: return true;
-            default: return false;
-        }
-    };
+    // Income and expenses are optional.
+    const canProceed = () => step !== 'account' || !!accountName.trim();
 
     const renderStep = () => {
-        switch (activeStep) {
-            case 0:
+        switch (step) {
+            case 'bank':
+                return bankAccount ? (
+                    <BankStep
+                        accounts={bank!.accounts}
+                        account={bankAccount}
+                        onSelectAccount={(linkId) => { setBankLinkId(linkId); setSkipped(new Set()); }}
+                        skipped={skipped}
+                        onToggle={(key) => setSkipped((all) => { const next = new Set(all); if (!next.delete(key)) next.add(key); return next; })}
+                    />
+                ) : null;
+
+            case 'welcome':
                 return (
                     <div className="text-center py-8 space-y-6">
                         <div className="text-6xl mb-4">👋</div>
                         <h2 className="text-2xl font-bold text-foreground">
                             Welcome to Sampolio
                         </h2>
-                        <p className="text-lg max-w-md mx-auto text-muted-foreground">
-                            Let&apos;s set up your financial overview in a few quick steps.
-                            You&apos;ll create a cash account and add your main income and expenses.
-                        </p>
-                        <div className="flex flex-col gap-3 max-w-sm mx-auto text-left text-sm text-muted-foreground">
-                            <div className="flex items-center gap-2">
-                                <MdAccountBalanceWallet className="text-green-500" />
-                                <span>Set up your main cash account</span>
+                        {pickingBank ? (
+                            <div className="mx-auto max-w-sm text-left">
+                                <ConnectBankForm onCancel={() => setPickingBank(false)} />
                             </div>
-                            <div className="flex items-center gap-2">
-                                <MdArrowDownward className="text-blue-500" />
-                                <span>Add your primary income</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <MdArrowUpward className="text-orange-500" />
-                                <span>Add your regular expenses</span>
-                            </div>
-                        </div>
+                        ) : (
+                            <>
+                                <p className="text-lg max-w-md mx-auto text-muted-foreground">
+                                    See where your money is, what is coming up, and what is safe to spend.
+                                </p>
+                                {bank?.configured && (
+                                    <div className="mx-auto flex max-w-sm flex-col gap-2">
+                                        <Button label="Connect my bank" icon={<MdAccountBalance />} onClick={() => setPickingBank(true)} />
+                                        <p className="text-sm text-muted-foreground">
+                                            Fills in your balance and regular bills. Read-only: Sampolio can never pay anything.
+                                        </p>
+                                    </div>
+                                )}
+                            </>
+                        )}
                     </div>
                 );
 
-            case 1:
+            case 'account':
                 return (
                     <div className="space-y-6 py-4">
                         <div className="text-center mb-6">
@@ -296,7 +341,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                     </div>
                 );
 
-            case 2:
+            case 'income':
                 return (
                     <div className="space-y-6 py-4">
                         <div className="text-center mb-6">
@@ -532,7 +577,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                     </div>
                 );
 
-            case 3:
+            case 'expenses':
                 return (
                     <div className="space-y-6 py-4">
                         <div className="text-center mb-6">
@@ -601,7 +646,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                     </div>
                 );
 
-            case 4:
+            case 'done':
                 return (
                     <div className="text-center py-8 space-y-6">
                         <div className="text-6xl mb-4">🎉</div>
@@ -639,9 +684,17 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                                 <div className="flex items-center justify-between">
                                     <span className={'text-muted-foreground'}>Account</span>
                                     <span className="font-semibold text-foreground">
-                                        {accountName}
+                                        {fromBank && bankAccount ? bankAccount.label : accountName}
                                     </span>
                                 </div>
+                                {fromBank && kept.map((s) => (
+                                    <div key={s.key} className="flex items-center justify-between gap-3">
+                                        <span className="min-w-0 truncate text-muted-foreground">{s.name}</span>
+                                        <span className={`shrink-0 font-semibold ${s.type === 'income' ? 'text-green-500' : 'text-red-500'}`}>
+                                            {s.type === 'income' ? '+' : '-'}{formatCurrency(s.amount, bankAccount!.currency)}/mo
+                                        </span>
+                                    </div>
+                                ))}
                                 {incomeType === 'salary' && grossSalary > 0 && (
                                     <>
                                         <div className="flex items-center justify-between">
@@ -687,7 +740,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
     const footer = (
         <div className="flex items-center justify-between w-full">
             <div>
-                {activeStep === 0 && (
+                {step === 'welcome' && (
                     <Button
                         label="Skip Setup"
                         text
@@ -696,7 +749,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                         disabled={isSaving}
                     />
                 )}
-                {activeStep > 0 && activeStep < 4 && !partlySaved && (
+                {step !== 'welcome' && step !== 'done' && !partlySaved && (
                     <Button
                         label="Back"
                         icon={<MdArrowBack />}
@@ -708,9 +761,9 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                 )}
             </div>
             <div>
-                {activeStep < 4 && (
+                {step !== 'done' && !pickingBank && (
                     <Button
-                        label={activeStep === 0 ? 'Get Started' : partlySaved ? 'Try again' : 'Next'}
+                        label={step === 'welcome' ? (bank?.configured && !fromBank ? 'Fill in by hand' : 'Get started') : partlySaved ? 'Try again' : 'Next'}
                         icon={<MdArrowForward />}
                         iconPos="right"
                         onClick={handleNext}
@@ -718,7 +771,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                         loading={isSaving}
                     />
                 )}
-                {activeStep === 4 && (
+                {step === 'done' && (
                     <Button
                         label="Go to Home"
                         icon={<MdHome />}
@@ -744,7 +797,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
             className="onboarding-wizard"
         >
             <Steps
-                model={WIZARD_STEPS}
+                model={steps.map((s) => ({ label: STEP_LABELS[s] }))}
                 activeIndex={activeStep}
                 readOnly
                 className="mb-6"

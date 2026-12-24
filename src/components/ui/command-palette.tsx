@@ -1,12 +1,13 @@
 'use client';
 
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { Fragment, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { InputText } from '@/components/ui/input-text';
 import { MdHome, MdSpaceDashboard, MdSettings, MdSync, MdAddCircle, MdRemoveCircle, MdSearch, MdHouse, MdLuggage, MdAccountBalance, MdGroups, MdInsights, MdFlag, MdFlightTakeoff, MdVisibilityOff, MdExplore, MdAutoAwesome } from 'react-icons/md';
 import { useTheme } from '@/components/providers/theme-provider';
 import { useAppContext } from '@/components/layout/app-layout';
-import { formatCurrency, formatYearMonth } from '@/lib/constants';
+import { searchEverything, type SearchResult } from '@/lib/actions/search';
+import { formatCurrency, formatDate, formatYearMonth } from '@/lib/constants';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import type { RecapRequest } from '@/lib/monthly-recap';
 import { parseQuickAdd, type QuickAddDraft } from '@/lib/quick-add-parse';
@@ -24,6 +25,9 @@ interface CommandPaletteProps {
     onAddSplitExpense?: () => void;
     onOpenEntity?: (entityType: string, entityId?: string) => void;
 }
+
+const SEARCH_DELAY_MS = 200;
+const NOTHING_FOUND = { query: '', results: [], failed: false };
 
 const NAVIGATION_COMMANDS: Command[] = [
     {
@@ -213,6 +217,19 @@ export function CommandPalette({
     const inputRef = useRef<HTMLInputElement>(null);
     const [query, setQuery] = useState('');
     const [selectedIndex, setSelectedIndex] = useState(0);
+    // The user's own things that match, with the text they were found for.
+    const [found, setFound] = useState<{ query: string; results: SearchResult[]; failed: boolean }>(NOTHING_FOUND);
+    const searchText = query.trim();
+    useEffect(() => {
+        if (!isOpen || searchText.length < 2) return;
+        let current = true;
+        const timer = setTimeout(async () => {
+            const res = await searchEverything(searchText).catch(() => null);
+            if (current) setFound({ query: searchText, results: res?.data ?? [], failed: !res?.success });
+        }, SEARCH_DELAY_MS);
+        return () => { current = false; clearTimeout(timer); };
+    }, [isOpen, searchText]);
+    const searching = searchText.length >= 2 && found.query !== searchText;
 
     // Build all commands
     const allCommands = useMemo(() => {
@@ -223,8 +240,8 @@ export function CommandPalette({
         return commands;
     }, []);
 
-    // Filter commands based on query
-    const filteredCommands = useMemo(() => {
+    // Commands that match the text
+    const matchingCommands = useMemo(() => {
         if (!query.trim()) return allCommands;
 
         const lowerQuery = query.toLowerCase();
@@ -249,6 +266,24 @@ export function CommandPalette({
             return searchText.includes(lowerQuery);
         });
     }, [query, allCommands, onQuickAdd]);
+
+    // Older results stay while the next ones load, unless they can't match.
+    const dataCommands: Command[] = searchText.length < 2 || !searchText.startsWith(found.query.slice(0, 2)) ? [] : found.results.map((r) => ({
+        id: r.key,
+        label: r.title,
+        description: [
+            r.kind,
+            r.amount !== undefined && r.currency && formatCurrency(r.amount, r.currency),
+            r.date && formatDate(r.date),
+        ].filter(Boolean).join(' · '),
+        type: 'search' as CommandType,
+        icon: <MdSearch />,
+        action: () => {
+            if (r.href) router.push(r.href);
+            else if (r.drawer) appContext?.openDrawer({ mode: 'edit', ...r.drawer });
+        },
+    }));
+    const filteredCommands = [...matchingCommands, ...dataCommands];
 
     const executeCommand = useCallback((command: Command) => {
         switch (command.type) {
@@ -344,6 +379,7 @@ export function CommandPalette({
         if (isOpen) {
             // eslint-disable-next-line react-hooks/set-state-in-effect
             setQuery('');
+            setFound(NOTHING_FOUND);
             setSelectedIndex(0);
             setTimeout(() => inputRef.current?.focus(), 50);
         }
@@ -391,7 +427,8 @@ export function CommandPalette({
                         ref={inputRef}
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
-                        placeholder="Type a command or search..."
+                        placeholder="Find anything, or type what to do"
+                        aria-label="Search"
                         role="combobox"
                         aria-expanded={filteredCommands.length > 0}
                         aria-controls="command-palette-listbox"
@@ -410,13 +447,16 @@ export function CommandPalette({
                 <div id="command-palette-listbox" role="listbox" aria-label="Commands" className="max-h-80 overflow-y-auto bg-card p-2">
                     {filteredCommands.length === 0 ? (
                         <div role="status" aria-live="polite" className="px-4 py-8 text-center text-muted-foreground">
-                            <MdSearch size={24} className="mb-2" />
-                            <p>No results found</p>
+                            <p>{searching ? 'Searching…' : found.failed ? "Couldn't search your data. Check your connection." : `Nothing called “${searchText}”`}</p>
                         </div>
                     ) : (
                         filteredCommands.map((command, index) => (
+                            <Fragment key={command.id}>
+                            {index === matchingCommands.length && (
+                                <p role="presentation" className="px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">In your data</p>
+                            )}
                             <button
-                                key={command.id}
+                                type="button"
                                 id={`command-option-${command.id}`}
                                 role="option"
                                 aria-selected={index === selectedIndex}
@@ -444,16 +484,14 @@ export function CommandPalette({
                                     </kbd>
                                 )}
                             </button>
+                            </Fragment>
                         ))
                     )}
                 </div>
 
                 {/* Footer Hint */}
                 <div className="bg-card px-4 py-3 border-t text-xs border-border text-muted-foreground">
-                    <span>Try: </span>
-                    <span className={'text-muted-foreground'}>&quot;add 12,50 lunch feb&quot;</span>
-                    <span> or </span>
-                    <span className={'text-muted-foreground'}>&quot;go to cashflow&quot;</span>
+                    Try “add 12,50 lunch feb”, or the name of a shop, goal or bill.
                 </div>
             </div>
             </div>

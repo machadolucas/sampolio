@@ -15,6 +15,7 @@ const actions = () => ({
   createAccount: vi.fn<OnboardingActions['createAccount']>(async () => ({ success: true, data: { id: 'account-1' } })),
   createItem: vi.fn<OnboardingActions['createItem']>(async () => ({ success: true })),
   createSalary: vi.fn<OnboardingActions['createSalary']>(async () => ({ success: true })),
+  linkBank: vi.fn<OnboardingActions['linkBank']>(async () => ({ success: true })),
 });
 const names = (a: ReturnType<typeof actions>) => a.createItem.mock.calls.map(([, item]) => item.name);
 
@@ -24,6 +25,22 @@ describe('saveOnboarding', () => {
     expect(await saveOnboarding(plan, { expensesSaved: 0 }, a)).toBeNull();
     expect(a.createAccount).toHaveBeenCalledTimes(1);
     expect(names(a)).toEqual(['Salary', 'Rent', 'Phone']);
+  });
+
+  it('starts from the bank: links the account and keeps the accepted payments', async () => {
+    const a = actions();
+    const fromBank: OnboardingPlan = {
+      ...plan, income: { kind: 'none' }, expenses: [], bank: { connectionId: 'conn', linkId: 'link' },
+      suggested: [{ type: 'income', name: 'Employer', amount: 2500, dueDay: 15 }, { type: 'expense', name: 'Rent', amount: 900, category: 'Housing', dueDay: 2 }],
+    };
+    const progress: OnboardingProgress = { expensesSaved: 0 };
+    a.linkBank.mockResolvedValueOnce({ success: false, error: 'offline' });
+    expect(await saveOnboarding(fromBank, progress, a)).toContain('link to your bank');
+    expect(a.createItem).not.toHaveBeenCalled();
+    expect(await saveOnboarding(fromBank, progress, a)).toBeNull();
+    expect(a.createAccount).toHaveBeenCalledTimes(1);
+    expect(a.linkBank).toHaveBeenLastCalledWith('conn', 'link', 'account-1');
+    expect(a.createItem).toHaveBeenLastCalledWith('account-1', { type: 'expense', name: 'Rent', amount: 900, category: 'Housing', dueDay: 2, frequency: 'monthly', startDate: '2026-12' });
   });
 
   it('stops and explains when the account cannot be saved', async () => {

@@ -41,7 +41,7 @@ import {
 } from '@/lib/hooks/use-data-refresh';
 import type { QuickAddDraft } from '@/lib/quick-add-parse';
 import type { RecapRequest } from '@/lib/monthly-recap';
-import type { FinancialAccount, DrawerState, DisplayMode } from '@/types';
+import type { FinancialAccount, DrawerState, DisplayMode, UserPreferences } from '@/types';
 
 // Both wizards are large and rarely open — lazy-load them out of the shared
 // first-load bundle (same pattern as EntityModalRouter's modals) and mount
@@ -70,7 +70,12 @@ const OnboardingWizard = dynamic(
 
 interface AppLayoutProps {
   children: React.ReactNode;
+  /** Read on the server; undefined when that failed, then fetched here. */
+  initialAccounts?: FinancialAccount[];
+  initialPreferences?: UserPreferences;
 }
+
+const isActive = (account: FinancialAccount) => !account.isArchived;
 
 // Context to communicate with pages for data refresh and drawer control
 interface AppContextValue {
@@ -119,12 +124,17 @@ export function useAppContext() {
   return useContext(AppContext);
 }
 
+/** New users start in Simple mode (onboarding lets them pick); accounts that
+ * predate the choice keep Advanced. */
+const startingDisplayMode = (preferences?: UserPreferences): DisplayMode =>
+  preferences?.displayMode ?? (preferences?.hasCompletedOnboarding === false ? 'simple' : 'advanced');
+
 const initialDrawerState: DrawerState = {
   isOpen: false,
   mode: 'view',
 };
 
-export function AppLayout({ children }: AppLayoutProps) {
+export function AppLayout({ children, initialAccounts, initialPreferences }: AppLayoutProps) {
   const router = useRouter();
 
   // Reconcile wizard state
@@ -140,10 +150,10 @@ export function AppLayout({ children }: AppLayoutProps) {
   // Mobile nav drawer (opened by the top-bar hamburger and the bottom-nav "More")
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
-  const [accountsLoaded, setAccountsLoaded] = useState(false);
+  const [accounts, setAccounts] = useState<FinancialAccount[]>(initialAccounts ?? []);
+  const [accountsLoaded, setAccountsLoaded] = useState(!!initialAccounts);
   const [accountsFailed, setAccountsFailed] = useState(false);
-  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [selectedAccountId, setSelectedAccountId] = useState<string>(initialAccounts?.find(isActive)?.id ?? '');
   const [drawerState, setDrawerState] =
     useState<DrawerState>(initialDrawerState);
   const preferencesReady = useDevicePreferencesReady();
@@ -218,7 +228,7 @@ export function AppLayout({ children }: AppLayoutProps) {
   }, [setSidebarCollapsed]);
 
   // Display mode
-  const [displayMode, setDisplayModeState] = useState<DisplayMode>('advanced');
+  const [displayMode, setDisplayModeState] = useState<DisplayMode>(startingDisplayMode(initialPreferences));
   const setDisplayMode = useCallback(async (mode: DisplayMode) => {
     setDisplayModeState(mode);
     const { updateDisplayMode } =
@@ -227,11 +237,11 @@ export function AppLayout({ children }: AppLayoutProps) {
   }, []);
 
   // Custom mobile bottom-nav tabs (null ⇒ per-display-mode defaults).
-  const [bottomNavIds, setBottomNavIds] = useState<string[] | null>(null);
+  const [bottomNavIds, setBottomNavIds] = useState<string[] | null>(initialPreferences?.bottomNavIds ?? null);
   const preferencesGeneration = useRef(0);
 
   // Onboarding wizard state
-  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(initialPreferences?.hasCompletedOnboarding === false);
 
   // Lazy wizards mount on first open and stay mounted afterwards (derived
   // during render — React's "adjust state on prop change" pattern).
@@ -247,21 +257,16 @@ export function AppLayout({ children }: AppLayoutProps) {
       if (generation !== preferencesGeneration.current || !result.success || !result.data) return;
       if (initial && !result.data.hasCompletedOnboarding) setShowOnboarding(true);
       setBottomNavIds(result.data.bottomNavIds ?? null);
-      if (result.data.displayMode) {
-        setDisplayModeState(result.data.displayMode);
-      } else if (initial && !result.data.hasCompletedOnboarding) {
-        // New users start in Simple mode (onboarding lets them pick and
-        // persists the choice); accounts that predate the mode keep Advanced.
-        setDisplayModeState('simple');
-      }
+      if (result.data.displayMode || initial) setDisplayModeState(startingDisplayMode(result.data));
     } catch (err) {
       console.error('Failed to fetch preferences:', err);
     }
   }, []);
 
+  const needsPreferences = !initialPreferences;
   useEffect(() => {
-    void fetchPreferences(true);
-  }, [fetchPreferences]);
+    if (needsPreferences) void fetchPreferences(true);
+  }, [needsPreferences, fetchPreferences]);
   // Preferences are shared with settings and other open tabs. Refresh their
   // server-backed values on announced changes and when returning to the app.
   useDataRefresh(() => fetchPreferences(false));
@@ -277,9 +282,7 @@ export function AppLayout({ children }: AppLayoutProps) {
       const result = await getAccounts();
       if (generation !== accountsGeneration.current) return;
       if (result.success && result.data) {
-        const activeAccounts = result.data.filter(
-          (a: FinancialAccount) => !a.isArchived,
-        );
+        const activeAccounts = result.data.filter(isActive);
         // `accountsLoaded` flips in the SAME transition as the list, so
         // no consumer ever sees "loaded" with a still-empty list.
         startTransition(() => {
@@ -306,9 +309,10 @@ export function AppLayout({ children }: AppLayoutProps) {
     }
   }, []);
 
+  const needsAccounts = !initialAccounts;
   useEffect(() => {
-    fetchAccounts();
-  }, [fetchAccounts]);
+    if (needsAccounts) void fetchAccounts();
+  }, [needsAccounts, fetchAccounts]);
   // The accounts list is shared state too: refetch it on every data change.
   useDataRefresh(fetchAccounts);
 
