@@ -13,6 +13,7 @@ import {
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useTheme } from '@/components/providers/theme-provider';
+import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { useAppContext } from '@/components/layout/app-layout';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { describeWaterfall, type WaterfallMonthLike } from '@/lib/chart-descriptions';
@@ -61,6 +62,7 @@ interface CashflowWaterfallChartProps {
 export function CashflowWaterfallChart({ data, currency, height = '420px', nowMonth, onSelectMonth }: CashflowWaterfallChartProps) {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
+    const reducedMotion = useReducedMotion();
     const { demoMasked } = useAppContext() ?? {};
 
     const option = useMemo(() => {
@@ -116,6 +118,7 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
         const zoomEndPct = hasZoom ? Math.min(100, ((winStart + WINDOW) / total) * 100) : 100;
 
         return {
+            animation: !reducedMotion,
             tooltip: {
                 trigger: 'axis',
                 axisPointer: { type: 'shadow' },
@@ -270,7 +273,7 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
             ],
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
-    }, [data, currency, isDark, demoMasked]);
+    }, [data, currency, isDark, reducedMotion, demoMasked]);
 
     // Explain / plain-words / guided tour
     const explain = useChartExplain();

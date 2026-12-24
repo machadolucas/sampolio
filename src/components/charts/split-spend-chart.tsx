@@ -7,6 +7,7 @@ import { BarChart } from 'echarts/charts';
 import { TooltipComponent, GridComponent, LegendComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useTheme } from '@/components/providers/theme-provider';
+import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { useAppContext } from '@/components/layout/app-layout';
 import { formatCents, formatYearMonthShort, getCategoryColor } from '@/lib/constants';
 import { bucketSpendByCategory, type SplitInsights } from '@/lib/split-insights';
@@ -47,6 +48,7 @@ interface SplitSpendChartProps {
 export function SplitSpendChart({ insights, mode, currency }: SplitSpendChartProps) {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
+  const reducedMotion = useReducedMotion();
   const { demoMasked } = useAppContext() ?? {};
 
   const option = useMemo(() => {
@@ -113,6 +115,7 @@ export function SplitSpendChart({ insights, mode, currency }: SplitSpendChartPro
           }));
 
     return {
+      animation: !reducedMotion,
       backgroundColor: 'transparent', // the dark theme would paint its own navy box
       grid: { left: 8, right: 12, top: 32, bottom: 8, containLabel: true },
       legend: { top: 0, type: 'scroll' as const, textStyle: { color: isDark ? '#e5e7eb' : '#374151' } },
@@ -149,7 +152,7 @@ export function SplitSpendChart({ insights, mode, currency }: SplitSpendChartPro
       series,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCents output depends on demo mode
-  }, [insights, mode, currency, isDark, demoMasked]);
+  }, [insights, mode, currency, isDark, reducedMotion, demoMasked]);
 
   return (
     <ReactEChartsCore

@@ -12,6 +12,7 @@ import {
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useTheme } from '@/components/providers/theme-provider';
+import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { useAppContext } from '@/components/layout/app-layout';
 import { formatCurrency, formatYearMonth, formatYearMonthShort } from '@/lib/constants';
 import { ChartExplain, type ReadCue } from '@/components/ui/chart-explain';
@@ -48,6 +49,7 @@ const BLUE = '#3b82f6';
 export function ScenarioComparisonChart({ current, modified, currency }: ScenarioComparisonChartProps) {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
+    const reducedMotion = useReducedMotion();
     const { demoMasked } = useAppContext() ?? {};
 
     const option = useMemo(() => {
@@ -57,6 +59,7 @@ export function ScenarioComparisonChart({ current, modified, currency }: Scenari
         const splitColor = isDark ? 'rgba(148,163,184,0.15)' : 'rgba(148,163,184,0.25)';
 
         return {
+            animation: !reducedMotion,
             backgroundColor: 'transparent', // the dark theme would paint its own navy box
             // ECharts 6 dropped `containLabel` — its default outerBounds already
             // keeps axis labels inside the grid.
@@ -154,7 +157,7 @@ export function ScenarioComparisonChart({ current, modified, currency }: Scenari
             ],
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
-    }, [current, modified, currency, isDark, demoMasked]);
+    }, [current, modified, currency, isDark, reducedMotion, demoMasked]);
 
     const description = useMemo(
         () => describeScenario(current, modified, (n) => formatCurrency(n, currency)),

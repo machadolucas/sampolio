@@ -8,6 +8,7 @@ import { TreemapChart } from 'echarts/charts';
 import { TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useTheme } from '@/components/providers/theme-provider';
+import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { useAppContext } from '@/components/layout/app-layout';
 import { MdBarChart } from 'react-icons/md';
 import { formatCurrency, getCategoryColor } from '@/lib/constants';
@@ -50,6 +51,7 @@ const CARD_TX_SHADES = ['#fbbf24', '#f59e0b', '#fcd34d', '#d97706', '#fde68a', '
 export function ExpenseTreemapChart({ expenses, currency, height = '350px', onClickItem, cardBreakdowns }: ExpenseTreemapChartProps) {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
+    const reducedMotion = useReducedMotion();
     const { demoMasked } = useAppContext() ?? {};
 
     const built = useMemo(() => {
@@ -139,6 +141,7 @@ export function ExpenseTreemapChart({ expenses, currency, height = '350px', onCl
         const textColor = isDark ? '#e5e7eb' : '#374151';
 
         const option = {
+            animation: !reducedMotion,
             tooltip: {
                 backgroundColor: isDark ? '#1f2937' : '#ffffff',
                 borderColor: isDark ? '#374151' : '#e5e7eb',
@@ -261,7 +264,7 @@ export function ExpenseTreemapChart({ expenses, currency, height = '350px', onCl
 
         return { option, topNames, largestName, parentNames, cardNames };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
-    }, [expenses, currency, isDark, cardBreakdowns, demoMasked]);
+    }, [expenses, currency, isDark, reducedMotion, cardBreakdowns, demoMasked]);
 
     const option = built?.option ?? null;
 

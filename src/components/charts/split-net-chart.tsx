@@ -7,6 +7,7 @@ import { BarChart, LineChart } from 'echarts/charts';
 import { TooltipComponent, GridComponent, MarkLineComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useTheme } from '@/components/providers/theme-provider';
+import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { useAppContext } from '@/components/layout/app-layout';
 import { formatCents, formatYearMonth, formatYearMonthShort } from '@/lib/constants';
 import type { SplitInsights } from '@/lib/split-insights';
@@ -46,6 +47,7 @@ function niceCeil(x: number): number {
 export function SplitNetChart({ insights, currency }: SplitNetChartProps) {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
+  const reducedMotion = useReducedMotion();
   const { demoMasked } = useAppContext() ?? {};
 
   const option = useMemo(() => {
@@ -85,6 +87,7 @@ export function SplitNetChart({ insights, currency }: SplitNetChartProps) {
     }
 
     return {
+      animation: !reducedMotion,
       backgroundColor: 'transparent', // the dark theme would paint its own navy box
       grid: { left: 8, right: 16, top: 16, bottom: 8, containLabel: true },
       tooltip: {
@@ -166,7 +169,7 @@ export function SplitNetChart({ insights, currency }: SplitNetChartProps) {
       ],
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCents output depends on demo mode
-  }, [insights, currency, isDark, demoMasked]);
+  }, [insights, currency, isDark, reducedMotion, demoMasked]);
 
   return (
     <ReactEChartsCore

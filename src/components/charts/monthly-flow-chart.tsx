@@ -8,6 +8,7 @@ import { SankeyChart } from 'echarts/charts';
 import { TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useTheme } from '@/components/providers/theme-provider';
+import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { useAppContext } from '@/components/layout/app-layout';
 import { formatCurrency, getCategoryColor } from '@/lib/constants';
 import { describeMonthlyFlow } from '@/lib/chart-descriptions';
@@ -65,6 +66,7 @@ export function MonthlyFlowChart({
 }: MonthlyFlowChartProps) {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
+    const reducedMotion = useReducedMotion();
     const { demoMasked } = useAppContext() ?? {};
     const chartRef = useRef<ReactEChartsCore>(null);
     const [nodeMetaMap] = useState<Map<string, NodeMeta>>(() => new Map());
@@ -430,6 +432,7 @@ export function MonthlyFlowChart({
         const cleanNodeName = (name: string) => name.replace(/^(Income|Expense|Category|Deduction|Card|CardTx): /, '').replace(/ \([a-f0-9]{4}(-(\d+|more))?\)$/, '');
 
         return {
+            animation: !reducedMotion,
             backgroundColor: 'transparent', // the dark theme would paint its own navy box
             tooltip: {
                 trigger: 'item' as const,
@@ -504,7 +507,7 @@ export function MonthlyFlowChart({
             ],
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
-    }, [nodes, links, isDark, metaMap, currency, labeledNodes, demoMasked]);
+    }, [nodes, links, isDark, reducedMotion, metaMap, currency, labeledNodes, demoMasked]);
 
     // Grow the chart when a column is crowded (e.g. many card purchases) so the
     // nodes and their labels have vertical room instead of being squashed.
