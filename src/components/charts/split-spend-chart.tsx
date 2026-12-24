@@ -113,6 +113,7 @@ export function SplitSpendChart({ insights, mode, currency }: SplitSpendChartPro
           }));
 
     return {
+      backgroundColor: 'transparent', // the dark theme would paint its own navy box
       grid: { left: 8, right: 12, top: 32, bottom: 8, containLabel: true },
       legend: { top: 0, type: 'scroll' as const, textStyle: { color: isDark ? '#e5e7eb' : '#374151' } },
       tooltip: {

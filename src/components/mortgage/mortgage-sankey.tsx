@@ -131,6 +131,7 @@ export function MortgageOwnershipSankey({
     }
 
     return {
+      backgroundColor: 'transparent', // the dark theme would paint its own navy box
       animation: false,
       tooltip: {
         trigger: 'item' as const,

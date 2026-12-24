@@ -430,6 +430,7 @@ export function MonthlyFlowChart({
         const cleanNodeName = (name: string) => name.replace(/^(Income|Expense|Category|Deduction|Card|CardTx): /, '').replace(/ \([a-f0-9]{4}(-(\d+|more))?\)$/, '');
 
         return {
+            backgroundColor: 'transparent', // the dark theme would paint its own navy box
             tooltip: {
                 trigger: 'item' as const,
                 formatter: (params: Record<string, unknown>) => {

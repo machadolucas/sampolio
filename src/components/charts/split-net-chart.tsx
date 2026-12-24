@@ -85,6 +85,7 @@ export function SplitNetChart({ insights, currency }: SplitNetChartProps) {
     }
 
     return {
+      backgroundColor: 'transparent', // the dark theme would paint its own navy box
       grid: { left: 8, right: 16, top: 16, bottom: 8, containLabel: true },
       tooltip: {
         trigger: 'axis' as const,

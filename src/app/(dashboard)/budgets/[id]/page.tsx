@@ -234,7 +234,7 @@ export default function BudgetDetailPage() {
       <PageHeader title={<span className="flex flex-wrap items-center gap-2">{budget.name}<Tag value={budget.isArchived ? 'Archived' : tag.value} severity={budget.isArchived ? 'secondary' : tag.severity} /></span>} description={<span className="flex flex-wrap items-center gap-1">
             {budget.destination && (
               <>
-                <MdPlace size={14} /> {budget.destination} ·
+                <MdPlace size={14} aria-hidden /> {`${budget.destination} · `}
               </>
             )}
             {formatYearMonth(budget.startMonth)} – {formatYearMonth(budget.endMonth)} · {getCurrencySymbol(budget.currency)} ({budget.currency})

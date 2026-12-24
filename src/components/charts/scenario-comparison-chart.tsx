@@ -57,6 +57,7 @@ export function ScenarioComparisonChart({ current, modified, currency }: Scenari
         const splitColor = isDark ? 'rgba(148,163,184,0.15)' : 'rgba(148,163,184,0.25)';
 
         return {
+            backgroundColor: 'transparent', // the dark theme would paint its own navy box
             // ECharts 6 dropped `containLabel` — its default outerBounds already
             // keeps axis labels inside the grid.
             grid: { left: 8, right: 16, top: 40, bottom: 8 },

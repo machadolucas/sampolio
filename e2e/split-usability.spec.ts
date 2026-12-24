@@ -55,6 +55,7 @@ test('quick-add keeps dismissal outside the scrolling form and below safe areas'
     await reachable(page, dialog, 59, 34);
   }
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Discard', exact: true }).click();
   await expect(dialog).toBeHidden();
   await open.click();
   await expect(dialog.getByPlaceholder('What was it for?')).toHaveValue('');
