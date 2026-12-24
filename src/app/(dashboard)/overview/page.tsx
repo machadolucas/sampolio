@@ -222,6 +222,12 @@ export default function OverviewPage() {
         return projection.filter(p => p.yearMonth <= endYearMonth);
     }, [projection, horizon]);
 
+    // As much past as future, so the line keeps today near the middle.
+    const visibleHistory = useMemo(
+        () => history.slice(-({ '6m': 6, '1y': 12, '3y': 24, '5y': 24 }[horizon as string] ?? 12)),
+        [history, horizon]
+    );
+
     // Calculate KPI values
     const kpiValues = useMemo(() => {
         const endMonth = filteredProjection[filteredProjection.length - 1];
@@ -509,7 +515,7 @@ export default function OverviewPage() {
                         <div className="flex flex-col gap-3 mb-4">
                             <div className="flex items-center justify-between gap-2">
                                 <h2 className="text-lg font-semibold text-foreground">
-                                    Net Worth Projection
+                                    {history.length > 0 ? 'Net Worth' : 'Net Worth Projection'}
                                 </h2>
                                 <Button
                                     icon={showBreakdown ? <MdShowChart /> : <MdBarChart />}
@@ -540,7 +546,13 @@ export default function OverviewPage() {
                         {showBreakdown ? (
                             <WealthChart data={filteredProjection} currency={displayCurrency} scope={wealthScope} />
                         ) : (
-                            <NetWorthChart data={filteredProjection} currency={displayCurrency} scope={wealthScope} />
+                            <NetWorthChart
+                                data={filteredProjection}
+                                currency={displayCurrency}
+                                scope={wealthScope}
+                                history={visibleHistory}
+                                historyOmitsCards={cardLiabilitiesTotal > 0}
+                            />
                         )}
                     </Card>
                 </div>

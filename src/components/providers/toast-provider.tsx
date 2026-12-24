@@ -17,6 +17,8 @@ export interface ToastMessage {
   detail?: ReactNode;
   life?: number;
   sticky?: boolean;
+  /** One follow-up, e.g. Undo. Running it closes the toast. */
+  action?: { label: string; onClick: () => void };
 }
 interface ToastContextValue {
   show: (message: ToastMessage | ToastMessage[]) => void;
@@ -26,7 +28,7 @@ interface ToastContextValue {
 }
 const ToastContext = createContext<ToastContextValue | null>(null);
 function ToastSurface({ children }: { children: ReactNode }) {
-  const manager = Toast.useToastManager();
+  const manager = Toast.useToastManager<{ action?: ToastMessage['action'] }>();
   const add = manager.add;
   const show = useCallback(
     (input: ToastMessage | ToastMessage[]) => {
@@ -37,6 +39,7 @@ function ToastSurface({ children }: { children: ReactNode }) {
           type: message.severity,
           priority: message.severity === 'error' ? 'high' : 'low',
           timeout: message.sticky ? 0 : (message.life ?? 3000),
+          data: { action: message.action },
         });
       }
     },
@@ -80,6 +83,19 @@ function ToastSurface({ children }: { children: ReactNode }) {
                   <Toast.Title className="font-semibold" />
                   <Toast.Description className="mt-0.5 text-sm opacity-80" />
                 </div>
+                {toast.data?.action && (
+                  <Button
+                    label={toast.data.action.label}
+                    outlined
+                    size="small"
+                    className="shrink-0"
+                    onClick={() => {
+                      const run = toast.data?.action?.onClick;
+                      manager.close(toast.id);
+                      run?.();
+                    }}
+                  />
+                )}
                 <Toast.Close
                   render={
                     <Button

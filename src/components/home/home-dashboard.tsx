@@ -20,6 +20,7 @@ import { SplitActivityFeed } from "@/components/split/split-activity-feed";
 import { BannerStack } from "@/components/overview/banner-stack";
 import { ComingUpCard } from "@/components/home/coming-up-card";
 import { OutlookCard } from "@/components/home/outlook-card";
+import { RecapOffer } from "@/components/home/recap-offer";
 import { splitExpenseHref } from "@/lib/line-links";
 import { getCurrentYearMonth } from "@/lib/projection";
 import { catchUpGroupRecurrences } from "@/lib/actions/split-groups";
@@ -360,6 +361,8 @@ export function HomeDashboard() {
               </div>
             )}
 
+            {/* Only offered when there is something to look back on. */}
+            {(bankRows.length > 0 || reminders?.lastReconciledMonth) && <RecapOffer />}
             <ComingUpCard items={upcoming} />
 
             {/* Split: per-group balances + recent activity in one card */}

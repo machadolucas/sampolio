@@ -3,11 +3,12 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { InputText } from '@/components/ui/input-text';
-import { MdHome, MdSpaceDashboard, MdSettings, MdSync, MdAddCircle, MdRemoveCircle, MdSearch, MdHouse, MdLuggage, MdAccountBalance, MdGroups, MdInsights, MdFlag, MdFlightTakeoff, MdVisibilityOff, MdExplore } from 'react-icons/md';
+import { MdHome, MdSpaceDashboard, MdSettings, MdSync, MdAddCircle, MdRemoveCircle, MdSearch, MdHouse, MdLuggage, MdAccountBalance, MdGroups, MdInsights, MdFlag, MdFlightTakeoff, MdVisibilityOff, MdExplore, MdAutoAwesome } from 'react-icons/md';
 import { useTheme } from '@/components/providers/theme-provider';
 import { useAppContext } from '@/components/layout/app-layout';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
-import { getCurrentYearMonth } from '@/lib/projection';
+import { addMonths, getCurrentYearMonth } from '@/lib/projection';
+import type { RecapRequest } from '@/lib/monthly-recap';
 import { parseQuickAdd, type QuickAddDraft } from '@/lib/quick-add-parse';
 import type { Command, CommandType } from '@/types';
 
@@ -18,6 +19,7 @@ interface CommandPaletteProps {
     onAddItem?: (type: 'income' | 'expense') => void;
     /** "add 120 groceries feb" — opens the form with these values filled in. */
     onQuickAdd?: (draft: QuickAddDraft) => void;
+    onOpenRecap?: (request: RecapRequest) => void;
     onReconcile?: () => void;
     onAddSplitExpense?: () => void;
     onOpenEntity?: (entityType: string, entityId?: string) => void;
@@ -164,6 +166,24 @@ const ACTION_COMMANDS: Command[] = [
         action: () => { },
     },
     {
+        id: 'action-recap-month',
+        label: 'Monthly recap',
+        description: 'Last month in a few cards',
+        type: 'action',
+        icon: <MdAutoAwesome />,
+        keywords: ['recap', 'summary', 'month', 'story', 'review'],
+        action: () => { },
+    },
+    {
+        id: 'action-recap-year',
+        label: 'Year in review',
+        description: 'Your money this year in a few cards',
+        type: 'action',
+        icon: <MdAutoAwesome />,
+        keywords: ['recap', 'year', 'review', 'wrapped', 'summary'],
+        action: () => { },
+    },
+    {
         id: 'action-demo-mode',
         label: 'Toggle demo mode (hide amounts)',
         description: 'Mask all monetary values for showing the app to friends',
@@ -180,6 +200,7 @@ export function CommandPalette({
     onNavigate,
     onAddItem,
     onQuickAdd,
+    onOpenRecap,
     onReconcile,
     onAddSplitExpense,
 }: CommandPaletteProps) {
@@ -272,6 +293,11 @@ export function CommandPalette({
             case 'action':
                 if (command.id === 'action-demo-mode') {
                     appContext?.setDemoMode(!appContext.demoMode);
+                } else if (command.id === 'action-recap-month') {
+                    onOpenRecap?.({ kind: 'month', month: addMonths(getCurrentYearMonth(), -1) });
+                } else if (command.id === 'action-recap-year') {
+                    // January looks back at the year that just ended.
+                    onOpenRecap?.({ kind: 'year', year: Number(addMonths(getCurrentYearMonth(), -1).slice(0, 4)) });
                 } else {
                     command.action();
                 }
@@ -280,7 +306,7 @@ export function CommandPalette({
                 command.action();
         }
         onClose();
-    }, [onNavigate, onReconcile, onAddItem, onAddSplitExpense, onClose, router, appContext]);
+    }, [onNavigate, onReconcile, onAddItem, onAddSplitExpense, onOpenRecap, onClose, router, appContext]);
 
     // Handle keyboard navigation
     useEffect(() => {

@@ -5,6 +5,7 @@ import {
     describeExpenseBreakdown,
     describeWaterfall,
     describeWealth,
+    describeWealthHistory,
     describeScenario,
     describeSplitSpend,
     describeSplitNet,
@@ -720,5 +721,22 @@ describe('mortgage descriptions', () => {
         const text = describeTransferComparison(280000, 300000, null, fmt).join(' ');
         expect(text).toContain('cost you €20000 more');
         expect(text).toContain('never quite pays back');
+    });
+});
+
+describe('describeWealthHistory', () => {
+    const past = (...values: number[]) => values.map((netWorth, i) => ({ month: `2026-0${i + 1}`, netWorth }));
+
+    it('tells the trend and the best month', () => {
+        expect(describeWealthHistory(past(1000, 1100, 1500, 1400), 'net worth', fmt)).toEqual([
+            'Since January 2026 your net worth grew by about €400.',
+            'Your best month was March 2026, up €400.',
+        ]);
+    });
+
+    it('handles a fall, no change, and too little history', () => {
+        expect(describeWealthHistory(past(1000, 700), 'net worth', fmt)).toEqual(['Since January 2026 your net worth fell by about €300.']);
+        expect(describeWealthHistory(past(1000, 1000), 'net worth', fmt)[0]).toContain('stayed about the same');
+        expect(describeWealthHistory(past(1000), 'net worth', fmt)).toEqual([]);
     });
 });

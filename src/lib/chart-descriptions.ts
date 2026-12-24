@@ -291,6 +291,29 @@ export function describeWealth(
     return sentences;
 }
 
+/**
+ * The recorded past before `now`: where it started, how it changed and its best
+ * month. Empty with fewer than two months, when there is no trend to tell.
+ */
+export function describeWealthHistory(past: WealthNetPoint[], scopeLabel: string, fmt: MoneyFn): string[] {
+    if (past.length < 2) return [];
+    const first = past[0];
+    const last = past[past.length - 1];
+    const diff = last.netWorth - first.netWorth;
+    const sentences = [
+        Math.abs(diff) < 0.5
+            ? `Since ${formatYearMonth(first.month)} your ${scopeLabel} stayed about the same.`
+            : `Since ${formatYearMonth(first.month)} your ${scopeLabel} ${diff > 0 ? 'grew' : 'fell'} by about ${fmt(Math.abs(diff))}.`,
+    ];
+    let best: { month: string; change: number } | null = null;
+    for (let i = 1; i < past.length; i++) {
+        const change = past[i].netWorth - past[i - 1].netWorth;
+        if (change > 0.5 && (!best || change > best.change)) best = { month: past[i].month, change };
+    }
+    if (best && past.length >= 4) sentences.push(`Your best month was ${formatYearMonth(best.month)}, up ${fmt(best.change)}.`);
+    return sentences;
+}
+
 // ---------------------------------------------------------------------------
 // Scenario comparison ("What If?" Playground)
 // ---------------------------------------------------------------------------

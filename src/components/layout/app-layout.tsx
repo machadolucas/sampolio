@@ -40,6 +40,7 @@ import {
   useDataRefresh,
 } from '@/lib/hooks/use-data-refresh';
 import type { QuickAddDraft } from '@/lib/quick-add-parse';
+import type { RecapRequest } from '@/lib/monthly-recap';
 import type { FinancialAccount, DrawerState, DisplayMode } from '@/types';
 
 // Both wizards are large and rarely open — lazy-load them out of the shared
@@ -53,6 +54,10 @@ const ReconcileWizard = dynamic(
     import('@/components/reconcile/reconcile-wizard').then(
       (m) => m.ReconcileWizard,
     ),
+  { ssr: false, loading: wizardLoading },
+);
+const RecapDialog = dynamic(
+  () => import('@/components/recap/recap-dialog').then((m) => m.RecapDialog),
   { ssr: false, loading: wizardLoading },
 );
 const OnboardingWizard = dynamic(
@@ -86,6 +91,8 @@ interface AppContextValue {
   closeDrawer: () => void;
   // Reconcile wizard
   openReconcile: () => void;
+  /** Show the recap of a finished month, or a year in review. */
+  openRecap: (request: RecapRequest) => void;
   // Selected month for cashflow
   // Sidebar collapsed state
   sidebarCollapsed: boolean;
@@ -125,6 +132,10 @@ export function AppLayout({ children }: AppLayoutProps) {
   const handleOpenReconcile = useCallback(() => {
     setReconcileVisible(true);
   }, []);
+
+  const [recapRequest, setRecapRequest] = useState<RecapRequest | null>(null);
+  const [recapMounted, setRecapMounted] = useState(false);
+  if (recapRequest && !recapMounted) setRecapMounted(true);
 
   // Mobile nav drawer (opened by the top-bar hamburger and the bottom-nav "More")
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -169,6 +180,7 @@ export function AppLayout({ children }: AppLayoutProps) {
     setDrawerState(initialDrawerState);
     setMobileNavOpen(false);
     setReconcileVisible(false);
+    setRecapRequest(null);
   }, [pathname]);
 
   // Render-phase sync of the process-wide demo mask (see src/lib/demo-mode.ts).
@@ -337,6 +349,7 @@ export function AppLayout({ children }: AppLayoutProps) {
       openDrawer,
       closeDrawer,
       openReconcile: handleOpenReconcile,
+      openRecap: setRecapRequest,
       sidebarCollapsed,
       setSidebarCollapsed,
       displayMode,
@@ -462,6 +475,7 @@ export function AppLayout({ children }: AppLayoutProps) {
               onNavigate={(path) => router.push(path)}
               onAddItem={handleAddItem}
               onQuickAdd={handleQuickAdd}
+              onOpenRecap={setRecapRequest}
               onReconcile={() => setReconcileVisible(true)}
               onAddSplitExpense={openSplitQuickAdd}
             />
@@ -484,6 +498,10 @@ export function AppLayout({ children }: AppLayoutProps) {
                 onHide={() => setReconcileVisible(false)}
                 onComplete={handleDataChange}
               />
+            )}
+
+            {recapMounted && (
+              <RecapDialog request={recapRequest} onHide={() => setRecapRequest(null)} />
             )}
 
             {/* Onboarding Wizard — lazy; only ever mounted for users who

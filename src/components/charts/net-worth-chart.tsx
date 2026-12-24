@@ -5,7 +5,8 @@ import { Chart } from '@/components/ui/chart';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { useAppContext } from '@/components/layout/app-layout';
 import { ChartExplain, type ReadCue } from '@/components/ui/chart-explain';
-import { describeWealth } from '@/lib/chart-descriptions';
+import { describeWealth, describeWealthHistory } from '@/lib/chart-descriptions';
+import type { WealthHistoryMonth } from '@/lib/wealth-history';
 import { rgb, rgba, computeScopedNetWorth, wealthCategoriesForScope, type WealthScope } from '@/lib/wealth-chart-style';
 import type { WealthProjectionMonth, Currency } from '@/types';
 
@@ -14,11 +15,17 @@ interface NetWorthChartProps {
     currency: Currency;
     scope: WealthScope;
     maxMonths?: number;
+    /** Recorded month ends before `data`, oldest first; drawn solid, the forecast dashed. */
+    history?: WealthHistoryMonth[];
+    /** Credit-card debt exists today but was never recorded, so the past omits it. */
+    historyOmitsCards?: boolean;
 }
 
 const ZERO_LINE_LABEL = 'Zero Line';
 
-export function NetWorthChart({ data, currency, scope, maxMonths = 60 }: NetWorthChartProps) {
+const NO_HISTORY: WealthHistoryMonth[] = [];
+
+export function NetWorthChart({ data, currency, scope, maxMonths = 60, history = NO_HISTORY, historyOmitsCards = false }: NetWorthChartProps) {
     const { demoMasked } = useAppContext() ?? {};
     const displayData = data.slice(0, Math.min(maxMonths, data.length));
     const scopeLabel = scope === 'total' ? 'net worth' : 'spendable money';
@@ -34,11 +41,16 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60 }: NetWort
                   kind: c.stack === 'assets' ? ('asset' as const) : ('liability' as const),
               }))
             : [];
-        return describeWealth(points, components, scopeLabel, (n) => formatCurrency(n, currency));
+        const fmt = (n: number) => formatCurrency(n, currency);
+        const past = history.map((m) => ({ month: m.yearMonth, netWorth: computeScopedNetWorth(m, scope) }));
+        return [...describeWealthHistory(past, scopeLabel, fmt), ...describeWealth(points, components, scopeLabel, fmt)];
         // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
-    }, [displayData, scope, scopeLabel, currency, demoMasked]);
+    }, [displayData, history, scope, scopeLabel, currency, demoMasked]);
 
     const howToRead: ReadCue[] = [
+        ...(history.length > 0
+            ? [{ shape: 'line' as const, color: rgb('netWorth'), text: 'Solid is what really happened, month by month. Dashed is the forecast.' }]
+            : []),
         { shape: 'line', color: rgb('netWorth'), text: 'The line is your net worth: everything you own minus what you owe.' },
         { shape: 'line', color: 'rgba(239, 68, 68, 0.8)', dashed: true, text: "The dashed red line is zero — above it you're ahead, below it behind." },
         { shape: 'band', color: rgba('netWorth', 0.3), text: 'The line rising means you\'re growing your wealth; falling means it\'s shrinking.' },
@@ -52,11 +64,13 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60 }: NetWort
         );
     }
 
-    const labels = displayData.map(m => formatYearMonth(m.yearMonth));
+    // Recorded past first, then the forecast from this month on.
+    const allMonths = [...history, ...displayData];
+    const labels = allMonths.map(m => formatYearMonth(m.yearMonth));
     const netWorthLabel = scope === 'total' ? 'Net Worth' : 'Liquid Net Worth';
 
     // Find min/max for scaling
-    const netWorths = displayData.map(m => computeScopedNetWorth(m, scope));
+    const netWorths = allMonths.map(m => computeScopedNetWorth(m, scope));
     const minNetWorth = Math.min(...netWorths);
     const maxNetWorth = Math.max(...netWorths);
 
@@ -78,7 +92,11 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60 }: NetWort
                     return gradient;
                 },
                 fill: true,
-                tension: 0.4,
+                tension: history.length > 0 ? 0.2 : 0.4,
+                segment: {
+                    borderDash: (ctx: { p1DataIndex: number }) =>
+                        history.length > 0 && ctx.p1DataIndex >= history.length ? [6, 5] : undefined,
+                },
                 pointRadius: 2,
                 pointHoverRadius: 6,
                 borderWidth: 3,
@@ -86,7 +104,7 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60 }: NetWort
             // Zero line reference
             {
                 label: ZERO_LINE_LABEL,
-                data: displayData.map(() => 0),
+                data: allMonths.map(() => 0),
                 borderColor: 'rgba(239, 68, 68, 0.5)',
                 borderDash: [5, 5],
                 borderWidth: 2,
@@ -124,8 +142,10 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60 }: NetWort
                     },
                     label: function (context: { datasetIndex: number, raw: number, dataIndex: number }) {
                         if (context.datasetIndex === 1) return null; // Skip zero line
-                        const month = displayData[context.dataIndex];
+                        const month = allMonths[context.dataIndex];
+                        const isPast = context.dataIndex < history.length;
                         const lines = [
+                            ...(isPast ? [history[context.dataIndex].estimated ? 'Estimated: no balance was saved' : 'What really happened'] : ['Forecast']),
                             `${netWorthLabel}: ${formatCurrency(context.raw, currency)}`,
                             `---`,
                         ];
@@ -178,6 +198,11 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60 }: NetWort
             <div className="h-72 lg:h-96">
                 <Chart type="line" data={chartData} options={chartOptions} className="!h-full" />
             </div>
+            {history.length > 0 && historyOmitsCards && scope === 'total' && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                    Past months don&apos;t include credit-card debt, which wasn&apos;t saved at the time.
+                </p>
+            )}
         </ChartExplain>
     );
 }

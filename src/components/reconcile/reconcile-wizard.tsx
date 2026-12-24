@@ -17,7 +17,7 @@ import { LoadError } from '@/components/ui/load-error';
 import { useTheme } from '@/components/providers/theme-provider';
 import { useToast } from '@/components/providers/toast-provider';
 import { formatCurrency, formatYearMonth, MONTHS } from '@/lib/constants';
-import { getCurrentYearMonth } from '@/lib/projection';
+import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { getAccounts } from '@/lib/actions/accounts';
 import { getInvestmentAccounts, getContributions } from '@/lib/actions/investments';
 import { getReceivables, getRepayments } from '@/lib/actions/receivables';
@@ -421,7 +421,13 @@ export function ReconcileWizard({
                 detail: changedCount > 0
                     ? `${formatYearMonth(selectedYearMonth)}: ${changedCount} ${changedCount === 1 ? 'balance' : 'balances'} updated — your forecasts are now anchored here.`
                     : `${formatYearMonth(selectedYearMonth)}: balances confirmed — your forecasts are now anchored here.`,
-                life: 4000,
+                life: 6000,
+                action: appContext
+                    ? {
+                        label: 'See your recap',
+                        onClick: () => appContext.openRecap({ kind: 'month', month: addMonths(getCurrentYearMonth(), -1) }),
+                    }
+                    : undefined,
             });
 
             onComplete?.();

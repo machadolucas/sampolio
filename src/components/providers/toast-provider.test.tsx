@@ -58,3 +58,15 @@ describe('global toast facade', () => {
     expect(screen.queryByText('Keep this notice')).not.toBeInTheDocument();
   });
 });
+
+it('offers one follow-up action, which runs once and closes the toast', async () => {
+  const undo = vi.fn();
+  function Deleter() {
+    const toast = useToast();
+    return <button type="button" onClick={() => toast.show({ summary: 'Goal deleted', action: { label: 'Undo', onClick: undo } })}>Delete</button>;
+  }
+  render(<ToastProvider><Deleter /></ToastProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  expect(undo).toHaveBeenCalledTimes(1);
+});
