@@ -269,11 +269,14 @@ export default function SplitPage() {
   const insightsCurrency: Currency = insights?.currencies[0] ?? cards[0]?.group.currency ?? 'EUR';
   const insightsMixed = (insights?.currencies.length ?? 0) > 1;
 
+  // Only a two-person group has one obvious counterparty; in a larger one the
+  // net is against the whole group (the group page lists who pays whom).
   const balanceLine = (c: GroupCard) => {
+    const pair = c.group.members.length === 2;
     if (c.myNetCents > 0)
-      return <span className="text-green-600 dark:text-green-400">{c.otherName} owes you {formatCents(c.myNetCents, c.group.currency)}</span>;
+      return <span className="text-green-600 dark:text-green-400">{pair ? `${c.otherName} owes you` : "You're owed"} {formatCents(c.myNetCents, c.group.currency)}</span>;
     if (c.myNetCents < 0)
-      return <span className="text-orange-600 dark:text-orange-400">You owe {c.otherName} {formatCents(-c.myNetCents, c.group.currency)}</span>;
+      return <span className="text-orange-600 dark:text-orange-400">{pair ? `You owe ${c.otherName}` : 'You owe'} {formatCents(-c.myNetCents, c.group.currency)}</span>;
     return <span className="text-muted-foreground">Settled up</span>;
   };
 

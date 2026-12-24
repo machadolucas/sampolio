@@ -44,7 +44,7 @@ import {
   markSplitGroupSeen,
 } from "@/lib/actions/split-groups";
 import { getUserPreferences } from "@/lib/actions/user-preferences";
-import { computeSeenWatermark } from "@/lib/split-utils";
+import { computeSeenWatermark, paymentsInvolving } from "@/lib/split-utils";
 import { SplitActivityFeed } from "@/components/split/split-activity-feed";
 import { SplitHistoryToolbar } from "@/components/split/split-history-toolbar";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -590,6 +590,9 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
   };
 
   const myNet = balances.find((b) => b.userId === myId)?.netCents ?? 0;
+  const isPair = group?.members.length === 2;
+  // Larger groups: who the viewer actually settles with, never a guessed member.
+  const myPayments = isPair ? [] : paymentsInvolving(balances, myId);
   const otherName =
     group?.members.find((m) => m.userId !== myId)?.name ?? "Members";
   const otherMembers = group?.members.filter((m) => m.userId !== myId) ?? [];
@@ -813,14 +816,26 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
           <div className="text-lg font-semibold">
             {myNet > 0 ? (
               <span className="text-green-600 dark:text-green-400">
-                {otherName} owes you {formatCents(myNet, group.currency)}
+                {isPair ? `${otherName} owes you` : "You're owed"} {formatCents(myNet, group.currency)}
               </span>
             ) : myNet < 0 ? (
               <span className="text-orange-600 dark:text-orange-400">
-                You owe {otherName} {formatCents(-myNet, group.currency)}
+                {isPair ? `You owe ${otherName}` : "You owe"} {formatCents(-myNet, group.currency)}
               </span>
             ) : (
               <span className="text-muted-foreground">You are all settled up</span>
+            )}
+            {myPayments.length > 0 && (
+              <ul className="mt-1 space-y-0.5 text-sm font-normal text-muted-foreground">
+                {myPayments.map((p) => (
+                  <li key={`${p.fromUserId}-${p.toUserId}`}>
+                    {p.toUserId === myId
+                      ? `${nameOf(p.fromUserId)} pays you `
+                      : `You pay ${nameOf(p.toUserId)} `}
+                    {formatCents(p.amountCents, group.currency)}
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
         </div>

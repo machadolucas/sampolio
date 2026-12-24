@@ -7,6 +7,7 @@
 //
 // No I/O here — everything is deterministic and unit-tested in split-utils.test.ts.
 
+import { matchKeywordRules, type KeywordRule } from './category-utils';
 import { addDays, addMonths, addWeeks, addYears, format, parseISO } from 'date-fns';
 import type {
   SplitExpense,
@@ -229,6 +230,15 @@ export function suggestSettleUp(balances: SplitMemberBalance[]): SettleUpSuggest
   return out;
 }
 
+/**
+ * The suggested payments that involve one member. In a group of three or more a
+ * member's net is not owed by (or to) any single person, so the UI must name the
+ * people from here instead of guessing one from the member list.
+ */
+export function paymentsInvolving(balances: SplitMemberBalance[], userId: string): SettleUpSuggestion[] {
+  return suggestSettleUp(balances).filter((s) => s.fromUserId === userId || s.toUserId === userId);
+}
+
 // ---------- recurrence (date-grained) ----------
 
 /**
@@ -393,29 +403,25 @@ export function parseAmountInput(text: string | null | undefined): number | null
 
 // ---------- category auto-guess (quick-add convenience) ----------
 
-const CATEGORY_KEYWORDS: { category: string; words: string[] }[] = [
-  { category: 'Groceries', words: ['market', 'grocer', 'aldi', 'lidl', 'prisma', 'alepa', 's-market', 'k-market', 'kauppa', 'food'] },
-  { category: 'Dining out', words: ['lunch', 'dinner', 'restaurant', 'cafe', 'café', 'coffee', 'ravintola', 'pizza', 'burger', 'sushi'] },
+const CATEGORY_RULES: readonly KeywordRule[] = [
+  { category: 'Dining out', phrases: ['bolt food', 'uber eats', 'espresso house'], words: ['lunch', 'lounas', 'dinner', 'restaurant', 'cafe', 'café', 'coffee', 'sushi', 'wolt', 'foodora', 'subway'], stems: ['ravintol', 'pizz', 'burger', 'kebab', 'mcdonald', 'kahvil'] },
+  { category: 'Groceries', words: ['market', 'aldi', 'lidl', 'prisma', 'alepa', 'sale', 'kauppa', 'ruokakauppa', 'food', 'ruoka'], stems: ['grocer'], endings: ['market'] },
   { category: 'Liquor', words: ['alko', 'wine', 'beer', 'liquor', 'olut', 'viini'] },
   { category: 'TV/Phone/Internet', words: ['internet', 'netflix', 'spotify', 'phone', 'mobile', 'icloud', 'subscription', 'broadband', 'dna', 'elisa', 'telia'] },
-  { category: 'Electricity', words: ['electric', 'sähkö', 'helen', 'fortum'] },
+  { category: 'Electricity', words: ['electric', 'electricity', 'helen', 'fortum'], stems: ['sähkö'] },
   { category: 'Rent', words: ['rent', 'vuokra'] },
   { category: 'Transport', words: ['bus', 'train', 'hsl', 'vr', 'metro', 'tram'] },
-  { category: 'Taxi', words: ['taxi', 'uber', 'bolt'] },
-  { category: 'Fuel', words: ['fuel', 'gas', 'petrol', 'neste', 'abc'] },
-  { category: 'Hotel', words: ['hotel', 'airbnb', 'hostel'] },
-  { category: 'Furniture', words: ['ikea', 'furniture', 'sofa', 'table', 'chair', 'lamp'] },
-  { category: 'Clothing', words: ['clothes', 'clothing', 'zara', 'h&m', 'shoes'] },
-  { category: 'Medical', words: ['pharmacy', 'apteekki', 'doctor', 'dentist', 'medical', 'clinic'] },
-  { category: 'Gifts', words: ['gift', 'present', 'lahja'] },
-  { category: 'Movies', words: ['cinema', 'movie', 'kino', 'finnkino'] },
+  { category: 'Taxi', words: ['taxi', 'taksi', 'uber', 'bolt'] },
+  { category: 'Fuel', words: ['fuel', 'gas', 'petrol', 'neste', 'abc', 'st1', 'teboil', 'shell'] },
+  { category: 'Hotel', words: ['airbnb', 'hostel', 'booking'], stems: ['hotel'] },
+  { category: 'Furniture', words: ['ikea', 'furniture', 'sofa', 'table', 'chair', 'lamp', 'jysk'] },
+  { category: 'Clothing', phrases: ['h m'], words: ['clothes', 'clothing', 'zara', 'shoes'], stems: ['vaate'] },
+  { category: 'Medical', words: ['pharmacy', 'doctor', 'dentist', 'medical', 'clinic'], stems: ['apteek', 'lääkär'] },
+  { category: 'Gifts', words: ['gift', 'gifts', 'present', 'lahja'] },
+  { category: 'Movies', words: ['cinema', 'movie', 'movies', 'kino', 'finnkino'], stems: ['elokuva'] },
 ];
 
 /** Best-effort category from an expense title; falls back to "General". */
 export function guessCategory(title: string): string {
-  const t = title.toLowerCase();
-  for (const { category, words } of CATEGORY_KEYWORDS) {
-    if (words.some((w) => t.includes(w))) return category;
-  }
-  return 'General';
+  return matchKeywordRules(title, CATEGORY_RULES) ?? 'General';
 }

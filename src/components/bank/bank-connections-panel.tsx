@@ -8,7 +8,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Dropdown } from "@/components/ui/dropdown";
-import { InputNumber } from "@/components/ui/input-number";
+import { SavedNumber } from "@/components/ui/saved-number";
 import { InputText } from "@/components/ui/input-text";
 import { Tag } from "@/components/ui/tag";
 import { Message } from "@/components/ui/message";
@@ -801,10 +801,10 @@ function AccountLinkRow({
                 isDark={isDark}
                 htmlFor={`${fieldId}-statement`}
               />
-              <InputNumber
+              <SavedNumber
                 inputId={`${fieldId}-statement`}
                 value={link.statementDay ?? null}
-                onValueChange={(e) => patch({ statementDay: e.value ?? null })}
+                onSave={(value) => patch({ statementDay: value })}
                 min={1}
                 max={31}
                 useGrouping={false}
@@ -820,11 +820,10 @@ function AccountLinkRow({
                 isDark={isDark}
                 htmlFor={`${fieldId}-due`}
               />
-              <InputNumber
+              <SavedNumber
                 inputId={`${fieldId}-due`}
                 value={link.paymentDueDay ?? null}
-                onValueChange={(e) => {
-                  const due = e.value ?? null;
+                onSave={(due) => {
                   // Convenience: when the close day isn't set yet, infer it from
                   // the due day (typical grace period). The user can adjust it.
                   if (due != null && link.statementDay == null) {
@@ -854,12 +853,10 @@ function AccountLinkRow({
                 isDark={isDark}
                 htmlFor={`${fieldId}-limit`}
               />
-              <InputNumber
+              <SavedNumber
                 inputId={`${fieldId}-limit`}
                 value={link.manualCreditLimit ?? null}
-                onValueChange={(e) =>
-                  patch({ manualCreditLimit: e.value ?? null })
-                }
+                onSave={(value) => patch({ manualCreditLimit: value })}
                 mode="currency"
                 currency={link.currency}
                 locale="fi-FI"
@@ -876,12 +873,10 @@ function AccountLinkRow({
                 isDark={isDark}
                 htmlFor={`${fieldId}-spend`}
               />
-              <InputNumber
+              <SavedNumber
                 inputId={`${fieldId}-spend`}
                 value={link.expectedMonthlySpend ?? null}
-                onValueChange={(e) =>
-                  patch({ expectedMonthlySpend: e.value ?? null })
-                }
+                onSave={(value) => patch({ expectedMonthlySpend: value })}
                 mode="currency"
                 currency={link.currency}
                 locale="fi-FI"

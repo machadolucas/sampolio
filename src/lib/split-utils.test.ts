@@ -5,6 +5,7 @@ import {
   resolveSplit,
   paymentNet,
   computeMemberBalances,
+  paymentsInvolving,
   suggestSettleUp,
   generateOccurrenceDates,
   isAnyRecurrenceDue,
@@ -110,6 +111,31 @@ describe('suggestSettleUp', () => {
   });
 });
 
+describe('paymentsInvolving', () => {
+  const C = 'c';
+  // C paid for everything: A and B each owe C, and nobody owes anything to A or B.
+  const balances = [
+    { userId: A, name: 'A', netCents: -3000 },
+    { userId: B, name: 'B', netCents: -1000 },
+    { userId: C, name: 'C', netCents: 4000 },
+  ];
+
+  it('names the member who is really owed, not the first other member', () => {
+    expect(paymentsInvolving(balances, A)).toEqual([{ fromUserId: A, toUserId: C, amountCents: 3000 }]);
+  });
+
+  it('splits what the viewer is owed between the people who owe it', () => {
+    expect(paymentsInvolving(balances, C)).toEqual([
+      { fromUserId: A, toUserId: C, amountCents: 3000 },
+      { fromUserId: B, toUserId: C, amountCents: 1000 },
+    ]);
+  });
+
+  it('is empty for a settled member', () => {
+    expect(paymentsInvolving([...balances, { userId: 'd', name: 'D', netCents: 0 }], 'd')).toEqual([]);
+  });
+});
+
 describe('generateOccurrenceDates', () => {
   it('walks monthly occurrences from the anchor to today', () => {
     expect(generateOccurrenceDates({ interval: 'monthly', anchorDate: '2020-04-01' }, '2020-07-15')).toEqual([
@@ -182,6 +208,14 @@ describe('guessCategory', () => {
     expect(guessCategory('Lunch Puisto')).toBe('Dining out');
     expect(guessCategory('Ikea sofa')).toBe('Furniture');
     expect(guessCategory('Something obscure')).toBe('General');
+    expect(guessCategory('K-Citymarket')).toBe('Groceries');
+  });
+
+  it('does not match keywords inside other words', () => {
+    expect(guessCategory('Vegetables')).toBe('General'); // "table"
+    expect(guessCategory('Las Vegas')).toBe('General'); // "gas"
+    expect(guessCategory('Business cards')).toBe('General'); // "bus"
+    expect(guessCategory('Current account fee')).toBe('General'); // "rent"
   });
 });
 

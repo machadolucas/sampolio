@@ -3,9 +3,8 @@
 import { ControlGroup } from '@/components/ui/page-header';
 
 import { TriangleAlert } from 'lucide-react';
-/* eslint-disable react-hooks/set-state-in-effect -- the form intentionally resets its fields when the dialog opens */
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useSession } from '@/lib/auth-client';
 import { Dialog } from '@/components/ui/dialog';
 import { InputText } from '@/components/ui/input-text';
@@ -26,6 +25,7 @@ import { useToast } from '@/components/providers/toast-provider';
 import { CURRENCIES } from '@/lib/constants';
 import type { Currency, SplitGroup, SplitGroupMemberRole } from '@/types';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
+import { useOnOpen } from '@/lib/hooks/use-on-open';
 
 const EMOJI_CHOICES = ['🏠', '💞', '✈️', '🍽️', '🎉', '🛒', '🚗', '🏖️', '👨‍👩‍👧', '💡'];
 const ROLE_OPTIONS: { label: string; value: SplitGroupMemberRole }[] = [
@@ -61,15 +61,14 @@ export function GroupFormDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (!visible) return;
+  useOnOpen(visible, () => {
     setName(group?.name ?? '');
     setEmoji(group?.emoji ?? '🏠');
     setCurrency(group?.currency ?? 'EUR');
     setMemberEmail('');
     setPendingEmails([]);
     setError('');
-  }, [visible, group]);
+  }, group?.id);
 
   const addPartner = async () => {
     const email = memberEmail.trim();

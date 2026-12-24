@@ -26,7 +26,7 @@ import { auth } from '@/lib/auth';
 import { updateTag } from 'next/cache';
 import { getTrips, getTripById, createTrip, updateTrip, deleteTrip } from './trips';
 import { createAccount } from '@/lib/db/accounts';
-import { buildDefaultRateSnapshot } from '@/lib/per-diem-rates';
+import { buildRateSnapshot } from '@/lib/per-diem-rates';
 import type { TripDay } from '@/types';
 
 const mockAuth = vi.mocked(auth);
@@ -40,7 +40,7 @@ function baseTripInput(overrides?: Partial<Parameters<typeof createTrip>[0]>) {
     startDateTime: '2026-08-01T08:00',
     endDateTime: '2026-08-02T08:00',
     days,
-    rates: buildDefaultRateSnapshot(),
+    rates: buildRateSnapshot(2026),
     linkedAccountId: '',
     expectedReimbursementMonth: '2026-08',
     status: 'planned' as const,

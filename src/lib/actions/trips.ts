@@ -13,6 +13,7 @@ import {
 } from '@/lib/db/cached';
 import { tripSchema, updateTripSchema } from '@/lib/schemas/trip.schema';
 import { updateTag } from '@/lib/cache-tags';
+import { clearNullsInPatch } from '@/lib/patch-utils';
 import type { ApiResponse, Trip } from '@/types';
 
 // ============================================================
@@ -86,8 +87,8 @@ export async function updateTrip(
       return { success: false, error: 'Unauthorized' };
     }
 
-    const validated = updateTripSchema.parse(data);
-    const trip = await dbUpdateTrip(session.user.id, tripId, validated);
+    const patch = clearNullsInPatch(updateTripSchema.parse(data), ['ratesNextYear']);
+    const trip = await dbUpdateTrip(session.user.id, tripId, patch);
 
     if (!trip) {
       return { success: false, error: 'Trip not found' };

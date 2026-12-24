@@ -44,6 +44,7 @@ export async function createTrip(userId: string, data: CreateTripRequest): Promi
     endDateTime: data.endDateTime,
     days: data.days,
     rates: data.rates,
+    ratesNextYear: data.ratesNextYear,
     linkedAccountId: data.linkedAccountId,
     expectedReimbursementMonth: data.expectedReimbursementMonth,
     status: data.status ?? 'planned',

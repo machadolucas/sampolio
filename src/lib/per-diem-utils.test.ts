@@ -6,7 +6,7 @@ import {
   resolveDayRate,
   calculatePerDiem,
 } from './per-diem-utils';
-import { buildDefaultRateSnapshot } from './per-diem-rates';
+import { buildRateSnapshot } from './per-diem-rates';
 import type { TripDay } from '@/types';
 
 const START = '2026-06-01T08:00';
@@ -54,7 +54,7 @@ describe('computeSliceCount', () => {
 });
 
 describe('resolveDayRate', () => {
-  const rates = buildDefaultRateSnapshot();
+  const rates = buildRateSnapshot(2026);
 
   it('resolves FI to the domestic full rate', () => {
     expect(resolveDayRate('FI', rates)).toBe(rates.domesticFull);
@@ -70,7 +70,7 @@ describe('resolveDayRate', () => {
 });
 
 describe('calculatePerDiem — domestic remainder-only trips (no full day)', () => {
-  const rates = buildDefaultRateSnapshot();
+  const rates = buildRateSnapshot(2026);
 
   it('5h earns nothing', () => {
     const days = [day('2026-06-01', 'FI')];
@@ -99,7 +99,7 @@ describe('calculatePerDiem — domestic remainder-only trips (no full day)', () 
 });
 
 describe('calculatePerDiem — domestic multi-day trips', () => {
-  const rates = buildDefaultRateSnapshot();
+  const rates = buildRateSnapshot(2026);
 
   it('73h = 3 full days + a 1h remainder that earns nothing', () => {
     const days = [
@@ -128,7 +128,7 @@ describe('calculatePerDiem — domestic multi-day trips', () => {
 });
 
 describe('calculatePerDiem — free meal reductions', () => {
-  const rates = buildDefaultRateSnapshot();
+  const rates = buildRateSnapshot(2026);
 
   it('halves a full day with 2+ free meals', () => {
     const days = [day('2026-06-01', 'FI', { freeMeals: 2 })];
@@ -161,7 +161,7 @@ describe('calculatePerDiem — free meal reductions', () => {
 });
 
 describe('calculatePerDiem — foreign trips', () => {
-  const rates = buildDefaultRateSnapshot();
+  const rates = buildRateSnapshot(2026);
 
   it('2 full Germany days + a 5h Germany remainder = 2 full + half-foreign', () => {
     const days = [day('2026-06-01', 'germany'), day('2026-06-02', 'germany'), day('2026-06-03', 'germany')];
@@ -211,7 +211,7 @@ describe('calculatePerDiem — foreign trips', () => {
 });
 
 describe('calculatePerDiem — manual override', () => {
-  const rates = buildDefaultRateSnapshot();
+  const rates = buildRateSnapshot(2026);
 
   it('a per-day override wins over the computed amount, including meal reduction', () => {
     const days = [day('2026-06-01', 'FI', { freeMeals: 2, overrideAmount: 999 })];

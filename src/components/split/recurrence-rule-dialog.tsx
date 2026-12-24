@@ -1,7 +1,6 @@
 'use client';
-/* eslint-disable react-hooks/set-state-in-effect -- the form intentionally resets its fields when the dialog opens */
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { parseISO } from 'date-fns';
 import { Dialog } from '@/components/ui/dialog';
 import { InputText } from '@/components/ui/input-text';
@@ -17,6 +16,7 @@ import { SPLIT_CATEGORIES, SPLIT_INTERVALS } from '@/lib/constants';
 import { SplitEditor, emptyDraft, draftFromSpec, resolveDraftSpec, type SplitDraft } from './split-editor';
 import type { Currency, SplitGroupMember, SplitRecurrenceRule } from '@/types';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
+import { useOnOpen } from '@/lib/hooks/use-on-open';
 
 function isoFromDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -53,8 +53,7 @@ export function RecurrenceRuleDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (!visible) return;
+  useOnOpen(visible, () => {
     if (rule) {
       setTitle(rule.title);
       setAmount(rule.amountCents / 100);
@@ -74,7 +73,7 @@ export function RecurrenceRuleDialog({
       setEndDate(null);
     }
     setError('');
-  }, [visible, rule, myId, members]);
+  }, rule?.id);
 
   const save = async () => {
     if (!title.trim()) return setError('Add a description');

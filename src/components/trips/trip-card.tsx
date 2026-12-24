@@ -10,10 +10,7 @@ import {
   MdPaid,
 } from "react-icons/md";
 import { formatCurrency, formatYearMonth } from "@/lib/constants";
-import {
-  PER_DIEM_COUNTRIES_2026,
-  DOMESTIC_COUNTRY_CODE,
-} from "@/lib/per-diem-rates";
+import { perDiemCountryName, rateNotice } from "@/lib/per-diem-rates";
 import { calculatePerDiem } from "@/lib/per-diem-utils";
 import type { Trip, TripStatus } from "@/types";
 
@@ -25,11 +22,6 @@ const STATUS_TAG: Record<
   completed: { value: "Completed", severity: "warning" },
   reimbursed: { value: "Reimbursed", severity: "success" },
 };
-
-function countryName(code: string): string {
-  if (code === DOMESTIC_COUNTRY_CODE) return "Finland (domestic)";
-  return PER_DIEM_COUNTRIES_2026.find((c) => c.code === code)?.name ?? code;
-}
 
 function formatDateTime(value: string): string {
   const [datePart, timePart] = value.split("T");
@@ -70,6 +62,11 @@ export function TripCard({
 }) {
   const tag = STATUS_TAG[trip.status];
   const total = calculatePerDiem(trip).total;
+  // A reimbursed trip was paid with the rates it was claimed with.
+  const notice =
+    trip.status === "reimbursed"
+      ? null
+      : rateNotice(trip.startDateTime, trip.endDateTime, trip.rates, trip.ratesNextYear);
 
   return (
     <div
@@ -98,7 +95,7 @@ export function TripCard({
       </div>
 
       <p className="text-sm text-muted-foreground mt-1.5">
-        {countryName(trip.destinationCountry)}
+        {perDiemCountryName(trip.destinationCountry)}
       </p>
       <p className="text-sm text-muted-foreground mt-1">
         {formatDateTime(trip.startDateTime)} &rarr;{" "}
@@ -114,6 +111,13 @@ export function TripCard({
           {formatCurrency(total, "EUR")}
         </span>
       </div>
+      {notice && (
+        <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+          {notice.kind === "other-year"
+            ? `Uses ${notice.usedYear} rates. Edit the trip to use the ${notice.year} ones.`
+            : `Estimated with ${notice.usedYear} rates; the ${notice.year} ones aren't in the app yet.`}
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 mt-2 text-xs text-muted-foreground">
         {linkedAccountName && <span>To: {linkedAccountName}</span>}

@@ -36,4 +36,36 @@ describe('guessItemCategory', () => {
     expect(guessItemCategory('ab')).toBeNull();
     expect(guessItemCategory('xyzzy plugh')).toBeNull();
   });
+
+  it('matches whole words, so a shop name that contains a keyword is not misfiled', () => {
+    // Each of these was wrong while keywords matched inside words.
+    expect(guessItemCategory('Gigantti Kamppi')).toBe('Shopping');
+    expect(guessItemCategory('Booking.com')).toBe('Travel');
+    expect(guessItemCategory('Facebook Ireland')).toBeNull();
+    expect(guessItemCategory('Current Payments')).toBeNull();
+    expect(guessItemCategory('Torrent')).toBeNull();
+    expect(guessItemCategory('Digital Marketing Ltd')).toBeNull();
+    expect(guessItemCategory('Taxfree refund desk', 'expense')).toBeNull();
+  });
+
+  it('still recognizes compound and inflected Finnish words', () => {
+    expect(guessItemCategory('Yliopiston Apteekki')).toBe('Healthcare');
+    expect(guessItemCategory('K-Supermarket Hertta')).toBe('Food & Groceries');
+    expect(guessItemCategory('Ravintolat Oy')).toBe('Food & Groceries');
+    expect(guessItemCategory('Hoitovastike 12/2026')).toBe('Housing');
+    expect(guessItemCategory('Verkkokauppa.com Oyj')).toBe('Shopping');
+  });
+
+  it('prefers the most specific match', () => {
+    expect(guessItemCategory('Bolt Food')).toBe('Food & Groceries');
+    expect(guessItemCategory('Bolt')).toBe('Transportation');
+    expect(guessItemCategory('Car insurance')).toBe('Insurance');
+  });
+
+  it('never files spending under income, or income under spending', () => {
+    expect(guessItemCategory('Consulting invoice', 'income')).toBe('Freelance');
+    expect(guessItemCategory('Consulting invoice', 'expense')).toBeNull();
+    expect(guessItemCategory('Loan interest', 'expense')).toBe('Debt Payment');
+    expect(guessItemCategory('Prisma', 'income')).toBeNull();
+  });
 });

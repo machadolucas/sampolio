@@ -218,3 +218,25 @@ it('announces a rejected save response and preserves the draft', async () => {
   expect(screen.getByLabelText('Description')).toHaveValue('Draft');
   expect(onHide).not.toHaveBeenCalled();
 });
+
+it('prefills a payment to the person who is really owed in a group of three', () => {
+  const three = [...members, { userId: 'kim', name: 'Kim', email: 'kim@example.com', role: 'member' as const }];
+  render(<SettleUpDialog
+    visible onHide={vi.fn()} groupId="group-1" currency="EUR" myId="alex" onSaved={vi.fn()} members={three}
+    balances={[
+      { userId: 'alex', name: 'Alex', netCents: -3_000 },
+      { userId: 'sam', name: 'Sam', netCents: -1_000 },
+      { userId: 'kim', name: 'Kim', netCents: 4_000 },
+    ]}
+  />);
+  const [from, to] = screen.getAllByRole('combobox') as HTMLSelectElement[];
+  expect([from.value, to.value]).toEqual(['alex', 'kim']);
+  expect((screen.getByLabelText('Amount') as HTMLInputElement).value).toBe('30');
+
+  // The other open payment is offered too, and picking it fills the form.
+  const other = screen.getByRole('button', { name: /Sam pays Kim/ });
+  expect(other.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(other);
+  expect([from.value, to.value]).toEqual(['sam', 'kim']);
+  expect(other.getAttribute('aria-pressed')).toBe('true');
+});

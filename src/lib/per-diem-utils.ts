@@ -2,10 +2,10 @@ import type { Trip, TripDay, TripRateSnapshot } from '@/types';
 import { DOMESTIC_COUNTRY_CODE } from './per-diem-rates';
 
 /**
- * Pure engine implementing the Vero.fi (Finnish Tax Administration) 2026
- * per-diem rules (decision VH/6575/00.01.00/2025) for a trip's day list. No
- * I/O — `src/lib/per-diem-rates.ts` holds the euro amounts, this module holds
- * the logic that applies them.
+ * Pure engine implementing the Vero.fi (Finnish Tax Administration) per-diem
+ * rules (§§12–13; the same wording in the 2026 and 2027 decisions) for a
+ * trip's day list. No I/O — `src/lib/per-diem-rates.ts` holds the euro amounts
+ * per year, this module holds the logic that applies them.
  */
 
 // ============================================================
@@ -177,8 +177,10 @@ export interface PerDiemResult {
 }
 
 /**
- * Applies the Vero 2026 per-diem rules to a trip's day list:
+ * Applies the Vero per-diem rules to a trip's day list:
  *
+ * - A slice starting after New Year uses `ratesNextYear` when the trip has it
+ *   (each decision covers "business travel or part thereof" in its own year).
  * - Each full 24h slice from departure earns a FULL per diem at that slice's
  *   country rate.
  * - The trailing remainder slice (R hours left over):
@@ -201,9 +203,10 @@ export interface PerDiemResult {
  *   rather than mis-indexing days against slices.
  */
 export function calculatePerDiem(
-  trip: Pick<Trip, 'startDateTime' | 'endDateTime' | 'days'> & { rates: TripRateSnapshot }
+  trip: Pick<Trip, 'startDateTime' | 'endDateTime' | 'days' | 'rates' | 'ratesNextYear'>
 ): PerDiemResult {
-  const { startDateTime, endDateTime, rates } = trip;
+  const { startDateTime, endDateTime } = trip;
+  const departureYear = startDateTime.slice(0, 4);
   const { fullDays, remainderHours } = computeTripHours(startDateTime, endDateTime);
   const sliceCount = computeSliceCount(startDateTime, endDateTime);
 
@@ -215,6 +218,7 @@ export function calculatePerDiem(
 
   const breakdown: TravelDayBreakdown[] = days.map((day, index) => {
     const isFullDaySlice = index < fullDays;
+    const rates = trip.ratesNextYear && day.date.slice(0, 4) > departureYear ? trip.ratesNextYear : trip.rates;
     let hours: number;
     let kind: TravelDayBreakdown['kind'];
     let baseRate: number;

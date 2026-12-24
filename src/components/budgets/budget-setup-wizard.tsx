@@ -21,7 +21,8 @@ import { computeFeasibility, calcPerDiemTotal, getBudgetPeriodDays } from '@/lib
 import { getVerdict } from './budget-verdict-card';
 import { BUDGET_TEMPLATES } from './budget-templates';
 import { createBudget, addBudgetLine, addBudgetFundingSource } from '@/lib/actions/budgets';
-import type { Budget, BudgetFundingType, Currency } from '@/types';
+import { useToast } from '@/components/providers/toast-provider';
+import type { ApiResponse, Budget, BudgetFundingType, Currency } from '@/types';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 
 const STEPS = [
@@ -62,6 +63,7 @@ export function BudgetSetupWizard({
   onCreated: (b: Budget) => void;
 }) {
   const uid = useId();
+  const toast = useToast();
   const defaultStart = addMonths(getCurrentYearMonth(), 1);
   const [step, setStep] = useState(0);
   const [name, setName] = useState('');
@@ -80,6 +82,11 @@ export function BudgetSetupWizard({
   // The drafts that actually count (empty rows are fine to leave behind).
   const realLines = lines.filter(l => l.name && l.amount > 0);
   const realFunding = funding.filter(f => (f.type === 'per-diem' ? f.rate > 0 && f.days > 0 : f.name && f.amount > 0));
+  // Started but unusable rows — named on the review step, so nothing vanishes silently.
+  const incomplete = [
+    ...lines.filter(l => !realLines.includes(l) && (l.name || l.amount > 0)).map(l => l.name || `Cost of ${formatCurrency(l.amount, currency)}`),
+    ...funding.filter(f => !realFunding.includes(f)).map(f => f.name || (f.type === 'per-diem' ? 'Daily allowance' : 'Funding')),
+  ];
 
   // Run the real engine on a synthetic budget for the live preview.
   const preview = useMemo(() => {
@@ -153,25 +160,40 @@ export function BudgetSetupWizard({
       notifyDataChanged();
       const budgetId = created.data.id;
       let latest: Budget = created.data;
+      const notSaved: string[] = [];
+      // The budget is stored, so one failing row must not abort the rest (or
+      // make "Create budget" run again and store a second budget).
+      const addRow = async (label: string, run: () => Promise<ApiResponse<Budget>>) => {
+        const res = await run().catch(() => null);
+        if (res?.success && res.data) latest = res.data;
+        else notSaved.push(label);
+      };
       for (const l of realLines) {
-        const res = await addBudgetLine(budgetId, { name: l.name, category: l.category, amount: l.amount, kind: l.kind, month: l.kind === 'one-off' ? startMonth : undefined });
-        if (res.success && res.data) latest = res.data;
+        await addRow(l.name, () => addBudgetLine(budgetId, { name: l.name, category: l.category, amount: l.amount, kind: l.kind, month: l.kind === 'one-off' ? startMonth : undefined }));
       }
       for (const f of realFunding) {
-        const res = await addBudgetFundingSource(budgetId, {
-          name: f.name || (f.type === 'per-diem' ? 'Daily allowance' : 'Funding'),
+        const label = f.name || (f.type === 'per-diem' ? 'Daily allowance' : 'Funding');
+        await addRow(label, () => addBudgetFundingSource(budgetId, {
+          name: label,
           type: f.type,
           amount: f.type === 'per-diem' ? undefined : f.amount,
           restrictedToCategories: f.type === 'grant' && f.restricted.length > 0 ? f.restricted : undefined,
           timing: f.type === 'per-diem' ? 'monthly' : 'upfront',
           perDiemRate: f.type === 'per-diem' ? f.rate : undefined,
           perDiemDays: f.type === 'per-diem' ? f.days : undefined,
-        });
-        if (res.success && res.data) latest = res.data;
+        }));
       }
       setSaving(false);
       reset();
       notifyDataChanged();
+      if (notSaved.length > 0) {
+        toast.show({
+          severity: 'warn',
+          summary: 'Budget created, but not everything was saved',
+          detail: `Add again on the budget page: ${notSaved.join(', ')}.`,
+          sticky: true,
+        });
+      }
       onCreated(latest);
     } catch {
       notifyDataChanged();
@@ -355,6 +377,9 @@ export function BudgetSetupWizard({
               ))}
             </div>
           </div>
+          {incomplete.length > 0 && (
+            <Message severity="warn" text={`Left out because a name or amount is missing: ${incomplete.join(', ')}. Go back to complete them, or add them later.`} />
+          )}
           <p className="text-xs text-muted-foreground">Nothing goes into your cashflow yet — you&apos;ll get a button for that when you&apos;re ready.</p>
         </div>
       )}

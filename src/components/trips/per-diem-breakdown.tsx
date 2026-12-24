@@ -2,7 +2,7 @@
 
 import { Tag } from '@/components/ui/tag';
 import { formatCurrency } from '@/lib/constants';
-import { PER_DIEM_COUNTRIES_2026, DOMESTIC_COUNTRY_CODE } from '@/lib/per-diem-rates';
+import { perDiemCountryName } from '@/lib/per-diem-rates';
 import type { PerDiemResult, TravelDayBreakdown } from '@/lib/per-diem-utils';
 
 const KIND_LABELS: Record<TravelDayBreakdown['kind'], string> = {
@@ -19,11 +19,6 @@ const KIND_SEVERITY: Record<TravelDayBreakdown['kind'], 'success' | 'info' | 'wa
   none: 'secondary',
 };
 
-function countryName(code: string): string {
-  if (code === DOMESTIC_COUNTRY_CODE) return 'Finland (domestic)';
-  return PER_DIEM_COUNTRIES_2026.find((c) => c.code === code)?.name ?? code;
-}
-
 /** Read-only per-day breakdown of a trip's per-diem calculation, plus a total. */
 export function PerDiemBreakdown({ result }: { result: PerDiemResult }) {
   if (result.days.length === 0) {
@@ -39,7 +34,7 @@ export function PerDiemBreakdown({ result }: { result: PerDiemResult }) {
         >
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <span className="font-medium whitespace-nowrap">{d.date}</span>
-            <span className="text-muted-foreground truncate">{countryName(d.countryCode)}</span>
+            <span className="text-muted-foreground truncate">{perDiemCountryName(d.countryCode)}</span>
             <span className="text-muted-foreground text-xs whitespace-nowrap">{Math.round(d.hours * 10) / 10}h</span>
             <Tag value={KIND_LABELS[d.kind]} severity={KIND_SEVERITY[d.kind]} className="text-xs !py-0 !px-1.5" />
             {d.mealReduced && <Tag value="meals −50%" severity="warning" className="text-xs !py-0 !px-1.5" />}

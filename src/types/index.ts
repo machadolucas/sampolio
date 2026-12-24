@@ -1139,7 +1139,7 @@ export type TripStatus = 'planned' | 'completed' | 'reimbursed';
 
 /** One 24h slice (or the trailing remainder slice) of a trip. `date` is the
  * calendar date the slice STARTS. `countryCode` is 'FI' for domestic, else a
- * `PER_DIEM_COUNTRIES_2026` slug — editable per day for multi-country trips. */
+ * `PER_DIEM_COUNTRIES` code — editable per day for multi-country trips. */
 export interface TripDay {
   date: string; // YYYY-MM-DD
   countryCode: string;
@@ -1150,6 +1150,7 @@ export interface TripDay {
 /** Rates in effect for a trip, snapshotted at creation so later-year rate
  * changes never retroactively alter an already-planned/reimbursed trip. */
 export interface TripRateSnapshot {
+  year?: number; // calendar year of the amounts; absent = saved before 2027 rates existed (2026)
   domesticFull: number;
   domesticPartial: number;
   defaultForeign: number;
@@ -1160,11 +1161,12 @@ export interface Trip {
   id: string;
   userId: string;
   name: string;
-  destinationCountry: string; // 'FI' or a PER_DIEM_COUNTRIES_2026 code
+  destinationCountry: string; // 'FI' or a PER_DIEM_COUNTRIES code
   startDateTime: string; // 'YYYY-MM-DDTHH:mm' local
   endDateTime: string; // 'YYYY-MM-DDTHH:mm' local
   days: TripDay[];
   rates: TripRateSnapshot;
+  ratesNextYear?: TripRateSnapshot; // days after New Year, when the trip crosses it
   linkedAccountId: string;
   expectedReimbursementMonth: YearMonth;
   status: TripStatus;
@@ -1180,6 +1182,7 @@ export interface CreateTripRequest {
   endDateTime: string;
   days: TripDay[];
   rates: TripRateSnapshot;
+  ratesNextYear?: TripRateSnapshot; // days after New Year, when the trip crosses it
   linkedAccountId: string;
   expectedReimbursementMonth: YearMonth;
   status: TripStatus;

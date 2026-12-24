@@ -13,24 +13,28 @@ import { InputTextarea } from "@/components/ui/input-textarea";
 import { Dropdown } from "@/components/ui/dropdown";
 import { Calendar } from "@/components/ui/calendar";
 import { Panel } from "@/components/ui/panel";
+import { AlertBanner } from "@/components/ui/alert-banner";
 import { MdSave, MdClose } from "react-icons/md";
 import { useToast } from "@/components/providers/toast-provider";
 import { createTrip, updateTrip } from "@/lib/actions/trips";
 import { tripSchema, type TripFormData } from "@/lib/schemas/trip.schema";
 import { generateTripDays, calculatePerDiem } from "@/lib/per-diem-utils";
 import {
-  buildDefaultRateSnapshot,
-  PER_DIEM_COUNTRIES_2026,
+  buildTripRates,
+  perDiemCountryName,
+  rateNotice,
+  PER_DIEM_COUNTRIES,
   DOMESTIC_COUNTRY_CODE,
 } from "@/lib/per-diem-rates";
 import { PerDiemBreakdown } from "./per-diem-breakdown";
 import { formatCurrency } from "@/lib/constants";
-import type { FinancialAccount, Trip } from "@/types";
+import type { FinancialAccount, Trip, TripRateSnapshot } from "@/types";
 import { notifyDataChanged } from "@/lib/hooks/use-data-refresh";
+import { useOnOpen } from "@/lib/hooks/use-on-open";
 
 const DESTINATION_OPTIONS = [
   { label: "Finland (domestic)", value: DOMESTIC_COUNTRY_CODE },
-  ...PER_DIEM_COUNTRIES_2026.map((c) => ({ label: c.name, value: c.code })),
+  ...PER_DIEM_COUNTRIES.map((c) => ({ label: c.name, value: c.code })),
 ];
 
 const STATUS_OPTIONS = [
@@ -39,9 +43,53 @@ const STATUS_OPTIONS = [
   { label: "Reimbursed", value: "reimbursed" },
 ];
 
-function countryName(code: string): string {
-  if (code === DOMESTIC_COUNTRY_CODE) return "Finland (domestic)";
-  return PER_DIEM_COUNTRIES_2026.find((c) => c.code === code)?.name ?? code;
+/** The editable amounts of one calendar year's rate snapshot. */
+function RateFields({
+  idPrefix,
+  title,
+  rates,
+  countries,
+  onChange,
+}: {
+  idPrefix: string;
+  title?: string;
+  rates: TripRateSnapshot;
+  /** Foreign countries the trip visits — only these get an editor. */
+  countries: string[];
+  onChange: (rates: TripRateSnapshot) => void;
+}) {
+  const field = (key: string, label: string, value: number, apply: (value: number) => TripRateSnapshot) => (
+    <div key={key}>
+      <label htmlFor={`${idPrefix}-${key}`} className="block text-xs font-medium mb-1">
+        {label}
+      </label>
+      <InputNumber
+        inputId={`${idPrefix}-${key}`}
+        value={value}
+        onValueChange={(e) => onChange(apply(e.value ?? 0))}
+        mode="currency"
+        currency="EUR"
+        locale="fi-FI"
+        className="w-full"
+      />
+    </div>
+  );
+  return (
+    <div>
+      {title && <h4 className="mb-2 text-sm font-semibold">{title}</h4>}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {field("domestic-full", "Domestic full", rates.domesticFull, (v) => ({ ...rates, domesticFull: v }))}
+        {field("domestic-partial", "Domestic partial", rates.domesticPartial, (v) => ({ ...rates, domesticPartial: v }))}
+        {field("default-foreign", "Default foreign", rates.defaultForeign, (v) => ({ ...rates, defaultForeign: v }))}
+        {countries.map((code) =>
+          field(code, perDiemCountryName(code), rates.countryRates[code] ?? rates.defaultForeign, (v) => ({
+            ...rates,
+            countryRates: { ...rates.countryRates, [code]: v },
+          })),
+        )}
+      </div>
+    </div>
+  );
 }
 
 // 'YYYY-MM-DDTHH:mm' (local, no timezone) <-> Date, for the shared date picker.
@@ -82,7 +130,7 @@ export function TripDialog({
   trip: Trip | null;
   accounts: FinancialAccount[];
   // Optional prefill applied on CREATE only (ignored when editing an existing
-  // trip). Memoize it in the parent — it feeds the reset effect's deps.
+  // trip). Read once, when the dialog opens.
   initial?: Partial<TripFormData>;
   onHide: () => void;
   // Receives the created/updated trip so callers can act on it (e.g. the budget
@@ -94,6 +142,9 @@ export function TripDialog({
   const toast = useToast();
   const [isSaving, setIsSaving] = useState(false);
   const [ratesCollapsed, setRatesCollapsed] = useState(true);
+  // A saved trip keeps its rates, and so do amounts typed by hand; only an
+  // untouched new trip follows its dates automatically.
+  const [ratesLocked, setRatesLocked] = useState(false);
   const [reimbursementMonthTouched, setReimbursementMonthTouched] =
     useState(false);
 
@@ -113,7 +164,7 @@ export function TripDialog({
       startDateTime: "",
       endDateTime: "",
       days: [],
-      rates: buildDefaultRateSnapshot(),
+      ...buildTripRates("", ""),
       expectedReimbursementMonth: "",
       linkedAccountId: "",
       status: "planned",
@@ -121,8 +172,7 @@ export function TripDialog({
     },
   });
 
-  useEffect(() => {
-    if (!visible) return;
+  useOnOpen(visible, () => {
     reset({
       name: trip?.name ?? initial?.name ?? "",
       destinationCountry:
@@ -132,7 +182,11 @@ export function TripDialog({
       startDateTime: trip?.startDateTime ?? initial?.startDateTime ?? "",
       endDateTime: trip?.endDateTime ?? initial?.endDateTime ?? "",
       days: trip?.days ?? initial?.days ?? [],
-      rates: trip?.rates ?? initial?.rates ?? buildDefaultRateSnapshot(),
+      ...(trip
+        ? { rates: trip.rates, ratesNextYear: trip.ratesNextYear }
+        : initial?.rates
+          ? { rates: initial.rates, ratesNextYear: initial.ratesNextYear }
+          : buildTripRates(initial?.startDateTime ?? "", initial?.endDateTime ?? "")),
       expectedReimbursementMonth:
         trip?.expectedReimbursementMonth ??
         initial?.expectedReimbursementMonth ??
@@ -146,19 +200,24 @@ export function TripDialog({
       notes: trip?.notes ?? initial?.notes ?? "",
     });
     setRatesCollapsed(true);
+    setRatesLocked(!!trip || !!initial?.rates);
     // An existing trip's reimbursement month is an explicit user choice — never
     // auto-overwrite it. A prefilled month (e.g. from a budget) is likewise
     // intentional. Only a bare new trip defaults it from the end date.
     setReimbursementMonthTouched(
       !!trip || !!initial?.expectedReimbursementMonth,
     );
-  }, [visible, trip, accounts, reset, initial]);
+  }, trip?.id);
 
   const startDateTime = watch("startDateTime");
   const endDateTime = watch("endDateTime");
   const destinationCountry = watch("destinationCountry");
   const days = watch("days");
   const rates = watch("rates");
+  const ratesNextYear = watch("ratesNextYear");
+  const status = watch("status");
+  const startYear = (startDateTime || "").slice(0, 4);
+  const endYear = (endDateTime || "").slice(0, 4);
   const linkedAccountId = watch("linkedAccountId");
 
   // Any start/end/destination change regenerates the day list, preserving
@@ -176,6 +235,27 @@ export function TripDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, startDateTime, endDateTime, destinationCountry]);
 
+  const applyOfficialRates = () => {
+    const next = buildTripRates(startDateTime, endDateTime);
+    setValue("rates", next.rates);
+    setValue("ratesNextYear", next.ratesNextYear);
+  };
+  const editRates = (key: "rates" | "ratesNextYear", next: TripRateSnapshot) => {
+    setRatesLocked(true);
+    setValue(key, next);
+  };
+
+  // An untouched new trip uses the official amounts of the year(s) it covers.
+  useEffect(() => {
+    if (!visible || ratesLocked || !startYear) return;
+    const next = buildTripRates(startDateTime, endDateTime);
+    setValue("rates", next.rates);
+    setValue("ratesNextYear", next.ratesNextYear);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, ratesLocked, startYear, endYear]);
+
+  const notice = status === "reimbursed" ? null : rateNotice(startDateTime, endDateTime, rates, ratesNextYear);
+
   // Default the reimbursement month to the trip's end month until the user
   // picks one explicitly.
   useEffect(() => {
@@ -187,8 +267,8 @@ export function TripDialog({
   const perDiemResult = useMemo(() => {
     if (!startDateTime || !endDateTime || !days || days.length === 0)
       return { days: [], total: 0 };
-    return calculatePerDiem({ startDateTime, endDateTime, days, rates });
-  }, [startDateTime, endDateTime, days, rates]);
+    return calculatePerDiem({ startDateTime, endDateTime, days, rates, ratesNextYear });
+  }, [startDateTime, endDateTime, days, rates, ratesNextYear]);
 
   // Foreign countries actually used by the current day list — the rate
   // override section only exposes editors for rates the trip could apply.
@@ -242,13 +322,15 @@ export function TripDialog({
         endDateTime: data.endDateTime,
         days: data.days,
         rates: data.rates,
+        // Only a trip that crosses New Year keeps a second set of amounts.
+        ratesNextYear: data.endDateTime.slice(0, 4) > data.startDateTime.slice(0, 4) ? data.ratesNextYear : undefined,
         linkedAccountId: data.linkedAccountId,
         expectedReimbursementMonth: data.expectedReimbursementMonth,
         status: data.status,
         notes: data.notes || undefined,
       };
       const result = trip
-        ? await updateTrip(trip.id, payload)
+        ? await updateTrip(trip.id, { ...payload, ratesNextYear: payload.ratesNextYear ?? null })
         : await createTrip(payload);
       if (result.success && result.data) {
         toast.success(trip ? "Trip updated" : "Trip created", data.name);
@@ -542,6 +624,21 @@ export function TripDialog({
           />
         </div>
 
+        {notice && (
+          <AlertBanner
+            severity="warn"
+            action={
+              notice.kind === "other-year"
+                ? { label: `Use ${notice.year} rates`, onClick: applyOfficialRates }
+                : undefined
+            }
+          >
+            {notice.kind === "other-year"
+              ? `This trip has days in ${notice.year} but uses ${notice.usedYear} amounts.`
+              : `Vero's ${notice.year} amounts aren't in the app yet, so this uses ${notice.usedYear}. Check them before you claim.`}
+          </AlertBanner>
+        )}
+
         <Panel
           header="Per-diem rates"
           toggleable
@@ -549,97 +646,25 @@ export function TripDialog({
           onToggle={(e) => setRatesCollapsed(e.value)}
         >
           <p className="text-xs text-muted-foreground mb-3">
-            Prefilled from the official 2026 Vero.fi rates. Edit only if this
-            trip should use a different amount.
+            Prefilled from Vero&apos;s official amounts for the year of the
+            trip. Edit only if this trip should use a different amount.
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label
-                htmlFor="rate-domestic-full"
-                className="block text-xs font-medium mb-1"
-              >
-                Domestic full
-              </label>
-              <InputNumber
-                inputId="rate-domestic-full"
-                value={rates.domesticFull}
-                onValueChange={(e) =>
-                  setValue("rates", { ...rates, domesticFull: e.value ?? 0 })
-                }
-                mode="currency"
-                currency="EUR"
-                locale="fi-FI"
-                className="w-full"
+          <RateFields
+            idPrefix={`${uid}-rates`}
+            title={ratesNextYear ? `Days in ${startYear}` : undefined}
+            rates={rates}
+            countries={usedForeignCountries}
+            onChange={(next) => editRates("rates", next)}
+          />
+          {ratesNextYear && (
+            <div className="mt-4">
+              <RateFields
+                idPrefix={`${uid}-rates-next`}
+                title={`Days in ${Number(startYear) + 1}`}
+                rates={ratesNextYear}
+                countries={usedForeignCountries}
+                onChange={(next) => editRates("ratesNextYear", next)}
               />
-            </div>
-            <div>
-              <label
-                htmlFor="rate-domestic-partial"
-                className="block text-xs font-medium mb-1"
-              >
-                Domestic partial
-              </label>
-              <InputNumber
-                inputId="rate-domestic-partial"
-                value={rates.domesticPartial}
-                onValueChange={(e) =>
-                  setValue("rates", { ...rates, domesticPartial: e.value ?? 0 })
-                }
-                mode="currency"
-                currency="EUR"
-                locale="fi-FI"
-                className="w-full"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="rate-default-foreign"
-                className="block text-xs font-medium mb-1"
-              >
-                Default foreign
-              </label>
-              <InputNumber
-                inputId="rate-default-foreign"
-                value={rates.defaultForeign}
-                onValueChange={(e) =>
-                  setValue("rates", { ...rates, defaultForeign: e.value ?? 0 })
-                }
-                mode="currency"
-                currency="EUR"
-                locale="fi-FI"
-                className="w-full"
-              />
-            </div>
-          </div>
-          {usedForeignCountries.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
-              {usedForeignCountries.map((code) => (
-                <div key={code}>
-                  <label
-                    htmlFor={`${uid}-rate-${code}`}
-                    className="block text-xs font-medium mb-1"
-                  >
-                    {countryName(code)}
-                  </label>
-                  <InputNumber
-                    inputId={`${uid}-rate-${code}`}
-                    value={rates.countryRates[code] ?? rates.defaultForeign}
-                    onValueChange={(e) =>
-                      setValue("rates", {
-                        ...rates,
-                        countryRates: {
-                          ...rates.countryRates,
-                          [code]: e.value ?? 0,
-                        },
-                      })
-                    }
-                    mode="currency"
-                    currency="EUR"
-                    locale="fi-FI"
-                    className="w-full"
-                  />
-                </div>
-              ))}
             </div>
           )}
         </Panel>

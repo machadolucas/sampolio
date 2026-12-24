@@ -17,6 +17,7 @@ import { useToast } from '@/components/providers/toast-provider';
 import { CURRENCIES } from '@/lib/constants';
 import { createGoal, updateGoal } from '@/lib/actions/goals';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
+import { useOnOpen } from '@/lib/hooks/use-on-open';
 import { goalSchema, type GoalFormData } from '@/lib/schemas/goal.schema';
 import type { FinancialAccount, Goal } from '@/types';
 
@@ -85,8 +86,9 @@ export function GoalDialog({
   const goalType = watch('goalType');
   const targetDate = watch('targetDate');
 
-  useEffect(() => {
-    if (visible) {
+  useOnOpen(
+    visible,
+    () =>
       reset({
         name: goal?.name ?? '',
         description: goal?.description ?? '',
@@ -102,9 +104,9 @@ export function GoalDialog({
         goalType: goal?.goalType ?? 'reserve',
         priority: goal?.priority ?? null,
         injectIntoCashflow: goal?.injectIntoCashflow ?? false,
-      });
-    }
-  }, [visible, goal, accounts, reset]);
+      }),
+    goal?.id,
+  );
 
   // The inject checkbox only applies to a spend goal, tracked against an
   // account balance, with a target date set — hide it otherwise so the form

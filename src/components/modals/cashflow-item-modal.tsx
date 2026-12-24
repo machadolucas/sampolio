@@ -1721,7 +1721,7 @@ export function CashflowItemModal({
                       showAmountAndCategory &&
                       (!cat || categoryAutoSet);
                     if (canGuess) {
-                      const suggested = guessItemCategory(name);
+                      const suggested = guessItemCategory(name, getValues('type'));
                       if (suggested && suggested !== cat) {
                         setCategoryAutoSet(true);
                         setValue('category', suggested);

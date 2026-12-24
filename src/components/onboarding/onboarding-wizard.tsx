@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useEffect, useRef, useId } from 'react';
+import { useState, useEffect, useRef, useId } from 'react';
 import { useRouter } from 'next/navigation';
 import { MdAccountBalanceWallet, MdArrowDownward, MdArrowUpward, MdAdd, MdClose, MdArrowBack, MdArrowForward, MdHome } from 'react-icons/md';
 import { Dialog } from '@/components/ui/dialog';
@@ -12,6 +12,7 @@ import { InputSwitch } from '@/components/ui/input-switch';
 import { Dropdown } from '@/components/ui/dropdown';
 import { SelectButton } from '@/components/ui/select-button';
 import { Card } from '@/components/ui/card';
+import { Message } from '@/components/ui/message';
 import { useTheme } from '@/components/providers/theme-provider';
 import { getCurrentYearMonth } from '@/lib/projection';
 import { createAccount } from '@/lib/actions/accounts';
@@ -21,7 +22,8 @@ import { completeOnboarding, getUserPreferences } from '@/lib/actions/user-prefe
 import { useAppContext } from '@/components/layout/app-layout';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import { calculateNetSalary } from '@/lib/salary-utils';
-import { formatCurrency } from '@/lib/constants';
+import { CURRENCIES, formatCurrency } from '@/lib/constants';
+import { saveOnboarding, type OnboardingPlan, type OnboardingProgress } from '@/lib/onboarding-save';
 import type { Currency, DisplayMode, SalaryBenefit } from '@/types';
 
 interface OnboardingWizardProps {
@@ -37,16 +39,7 @@ const WIZARD_STEPS = [
     { label: 'Done' },
 ];
 
-const CURRENCY_OPTIONS = [
-    { label: 'EUR - Euro', value: 'EUR' },
-    { label: 'USD - US Dollar', value: 'USD' },
-    { label: 'BRL - Brazilian Real', value: 'BRL' },
-    { label: 'GBP - British Pound', value: 'GBP' },
-    { label: 'JPY - Japanese Yen', value: 'JPY' },
-    { label: 'CHF - Swiss Franc', value: 'CHF' },
-    { label: 'CAD - Canadian Dollar', value: 'CAD' },
-    { label: 'AUD - Australian Dollar', value: 'AUD' },
-];
+const CURRENCY_OPTIONS = CURRENCIES.map((c) => ({ label: `${c.value} - ${c.label}`, value: c.value }));
 
 interface ExpenseEntry {
     name: string;
@@ -69,7 +62,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
 
     const [activeStep, setActiveStep] = useState(0);
     const [isSaving, setIsSaving] = useState(false);
-    const [createdAccountId, setCreatedAccountId] = useState<string | null>(null);
+    const [error, setError] = useState('');
 
     // Account form
     const [accountName, setAccountName] = useState('Main Account');
@@ -127,98 +120,55 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
         setExpenses(prev => prev.map((e, i) => i === index ? { ...e, [field]: value } : e));
     };
 
-    const handleNext = useCallback(async () => {
-        if (activeStep === 1) {
-            // Create account
-            if (!accountName || accountBalance === null) return;
-            setIsSaving(true);
-            try {
-                const result = await createAccount({
-                    name: accountName,
-                    currency,
-                    startingBalance: accountBalance,
-                    startingDate: getCurrentYearMonth(),
-                    planningHorizonMonths: 60,
-                });
-                if (result.success && result.data) {
-                    setCreatedAccountId(result.data.id);
-                    notifyDataChanged();
-                }
-            } catch (err) {
-                console.error('Failed to create account:', err);
-            } finally {
-                setIsSaving(false);
-            }
-        }
+    // Nothing is stored until the last form step, so going Back never leaves
+    // duplicates behind; `progress` lets a retry continue where it stopped.
+    const progressRef = useRef<OnboardingProgress>({ expensesSaved: 0 });
+    const [partlySaved, setPartlySaved] = useState(false);
 
-        if (activeStep === 2) {
-            // Create income
-            if (!createdAccountId) {
-                setActiveStep(prev => prev + 1);
-                return;
-            }
-            setIsSaving(true);
-            try {
-                if (incomeType === 'salary' && grossSalary > 0) {
-                    // Create salary config (which auto-creates linked recurring income)
-                    await createSalaryConfig(createdAccountId, {
-                        name: incomeName || 'Salary',
-                        grossSalary,
-                        taxRate,
-                        contributionsRate,
-                        otherDeductions,
-                        benefits: salaryBenefits.filter(b => b.name && b.amount > 0),
-                        startDate: getCurrentYearMonth(),
-                        isActive: true,
-                        isLinkedToRecurring: true,
-                    });
-                    notifyDataChanged();
-                } else if (incomeType === 'simple' && incomeAmount > 0) {
-                    // Create simple recurring income
-                    await createRecurringItem(createdAccountId, {
-                        type: 'income',
-                        name: incomeName,
-                        amount: incomeAmount,
-                        frequency: 'monthly',
-                        startDate: getCurrentYearMonth(),
-                    });
-                    notifyDataChanged();
-                }
-            } catch (err) {
-                console.error('Failed to create income:', err);
-            } finally {
-                setIsSaving(false);
-            }
+    const buildIncome = (): OnboardingPlan['income'] => {
+        if (incomeType === 'salary' && grossSalary > 0) {
+            return {
+                kind: 'salary',
+                name: incomeName.trim() || 'Salary',
+                grossSalary,
+                taxRate,
+                contributionsRate,
+                otherDeductions,
+                benefits: salaryBenefits.filter(b => b.name && b.amount > 0),
+            };
         }
+        if (incomeType === 'simple' && incomeAmount > 0) {
+            return { kind: 'simple', name: incomeName.trim() || 'Income', amount: incomeAmount };
+        }
+        return { kind: 'none' };
+    };
 
+    const handleNext = async () => {
+        setError('');
         if (activeStep === 3) {
-            // Create expenses
-            if (!createdAccountId) {
-                setActiveStep(prev => prev + 1);
+            setIsSaving(true);
+            const failure = await saveOnboarding(
+                {
+                    account: { name: accountName.trim(), currency, startingBalance: accountBalance },
+                    income: buildIncome(),
+                    expenses,
+                    startMonth: getCurrentYearMonth(),
+                },
+                progressRef.current,
+                { createAccount, createItem: createRecurringItem, createSalary: createSalaryConfig },
+            );
+            setIsSaving(false);
+            if (progressRef.current.accountId) {
+                setPartlySaved(!!failure);
+                notifyDataChanged();
+            }
+            if (failure) {
+                setError(failure);
                 return;
             }
-            setIsSaving(true);
-            try {
-                const validExpenses = expenses.filter(e => e.name && e.amount > 0);
-                for (const expense of validExpenses) {
-                    await createRecurringItem(createdAccountId, {
-                        type: 'expense',
-                        name: expense.name,
-                        amount: expense.amount,
-                        frequency: 'monthly',
-                        startDate: getCurrentYearMonth(),
-                    });
-                }
-                if (validExpenses.length > 0) notifyDataChanged();
-            } catch (err) {
-                console.error('Failed to create expenses:', err);
-            } finally {
-                setIsSaving(false);
-            }
         }
-
         setActiveStep(prev => prev + 1);
-    }, [activeStep, accountName, accountBalance, currency, createdAccountId, incomeName, incomeAmount, incomeType, grossSalary, taxRate, contributionsRate, otherDeductions, salaryBenefits, expenses]);
+    };
 
     const handleBack = () => {
         setActiveStep(prev => Math.max(0, prev - 1));
@@ -254,7 +204,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
     const canProceed = () => {
         switch (activeStep) {
             case 0: return true;
-            case 1: return !!accountName && accountBalance !== null;
+            case 1: return !!accountName.trim();
             case 2: return true; // income is optional
             case 3: return true; // expenses are optional
             case 4: return true;
@@ -746,7 +696,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                         disabled={isSaving}
                     />
                 )}
-                {activeStep > 0 && activeStep < 4 && (
+                {activeStep > 0 && activeStep < 4 && !partlySaved && (
                     <Button
                         label="Back"
                         icon={<MdArrowBack />}
@@ -760,7 +710,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
             <div>
                 {activeStep < 4 && (
                     <Button
-                        label={activeStep === 0 ? 'Get Started' : 'Next'}
+                        label={activeStep === 0 ? 'Get Started' : partlySaved ? 'Try again' : 'Next'}
                         icon={<MdArrowForward />}
                         iconPos="right"
                         onClick={handleNext}
@@ -800,6 +750,7 @@ export function OnboardingWizard({ visible, onComplete }: OnboardingWizardProps)
                 className="mb-6"
             />
             {renderStep()}
+            {error && <Message severity="error" text={error} className="w-full" />}
         </Dialog>
     );
 }

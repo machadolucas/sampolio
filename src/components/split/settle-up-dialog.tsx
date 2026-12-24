@@ -1,9 +1,8 @@
 'use client';
 
 import { ControlGroup } from '@/components/ui/page-header';
-/* eslint-disable react-hooks/set-state-in-effect -- the form intentionally prefills its fields when the dialog opens */
 
-import { useEffect, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Dialog } from '@/components/ui/dialog';
 import { InputNumber } from '@/components/ui/input-number';
 import { Dropdown } from '@/components/ui/dropdown';
@@ -11,11 +10,13 @@ import { Calendar } from '@/components/ui/calendar';
 import { Button } from '@/components/ui/button';
 import { Message } from '@/components/ui/message';
 import { recordSettleUp } from '@/lib/actions/split-groups';
-import { toCents } from '@/lib/split-utils';
+import { formatCents } from '@/lib/constants';
+import { paymentsInvolving, suggestSettleUp, toCents, type SettleUpSuggestion } from '@/lib/split-utils';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useUserProfiles } from '@/lib/hooks/use-user-profiles';
 import type { Currency, SplitExpense, SplitGroupMember, SplitMemberBalance } from '@/types';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
+import { useOnOpen } from '@/lib/hooks/use-on-open';
 
 export function SettleUpDialog({
   visible,
@@ -42,34 +43,31 @@ export function SettleUpDialog({
   const [date, setDate] = useState<Date>(new Date());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const wasVisibleRef = useRef(false);
 
-  // Prefill the obvious settlement: the debtor pays the creditor the full balance.
-  useEffect(() => {
-    if (!visible) {
-      wasVisibleRef.current = false;
-      return;
-    }
-    if (wasVisibleRef.current) return;
-    wasVisibleRef.current = true;
-    const myNet = balances.find((b) => b.userId === myId)?.netCents ?? 0;
-    const other = members.find((m) => m.userId !== myId);
-    if (myNet < 0 && other) {
-      setFromUserId(myId);
-      setToUserId(other.userId);
-      setAmount(-myNet / 100);
-    } else if (myNet > 0 && other) {
-      setFromUserId(other.userId);
-      setToUserId(myId);
-      setAmount(myNet / 100);
+  const applyPayment = (payment: SettleUpSuggestion) => {
+    setFromUserId(payment.fromUserId);
+    setToUserId(payment.toUserId);
+    setAmount(payment.amountCents / 100);
+  };
+
+  // Prefill a payment that really settles something: the viewer's own first,
+  // else any other open one in the group.
+  useOnOpen(visible, () => {
+    const suggested = paymentsInvolving(balances, myId)[0] ?? suggestSettleUp(balances)[0];
+    if (suggested) {
+      applyPayment(suggested);
     } else {
       setFromUserId(myId);
-      setToUserId(other?.userId ?? '');
+      setToUserId(members.find((m) => m.userId !== myId)?.userId ?? '');
       setAmount(null);
     }
     setDate(new Date());
     setError('');
-  }, [visible, balances, members, myId]);
+  });
+
+  // With several people there can be several payments left; offer them all.
+  const suggestions = useMemo(() => (members.length > 2 ? suggestSettleUp(balances) : []), [members.length, balances]);
+  const nameOf = (id: string) => (id === myId ? 'You' : (members.find((m) => m.userId === id)?.name ?? 'Someone'));
 
   const profiles = useUserProfiles(members.map((m) => m.userId));
   const opts = members.map((m) => ({ label: m.userId === myId ? 'You' : m.name, value: m.userId }));
@@ -104,6 +102,28 @@ export function SettleUpDialog({
   return (
     <Dialog header="Record a payment" visible={visible} onHide={onHide} modal dismissableMask style={{ width: '26rem' }}>
       <div className="flex flex-col gap-3 pt-1">
+        {suggestions.length > 1 && (
+          <div role="group" aria-label="Suggested payments" className="flex flex-col gap-1.5">
+            <span className="text-sm text-muted-foreground">To settle everyone:</span>
+            {suggestions.map((s) => {
+              const active = s.fromUserId === fromUserId && s.toUserId === toUserId && amount !== null && toCents(amount) === s.amountCents;
+              return (
+                <button
+                  key={`${s.fromUserId}-${s.toUserId}`}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => applyPayment(s)}
+                  className={`flex min-h-11 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-sm transition-colors ${active ? 'border-primary bg-accent' : 'border-border hover:bg-muted'}`}
+                >
+                  <span className="min-w-0 break-words">
+                    {nameOf(s.fromUserId)} {s.fromUserId === myId ? 'pay' : 'pays'} {s.toUserId === myId ? 'you' : nameOf(s.toUserId)}
+                  </span>
+                  <span className="shrink-0 font-semibold tabular-nums">{formatCents(s.amountCents, currency)}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <Dropdown
             value={fromUserId}
