@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { MONTHS, MONTHS_SHORT } from "@/lib/constants";
+import { getCurrentYearMonth } from "@/lib/projection";
 import { MdCheckCircle, MdHistory } from "react-icons/md";
 
 interface MonthStripProps {
@@ -88,16 +89,14 @@ export function MonthStrip({
     return () => observer.disconnect();
   }, [centerSelected]);
 
-  const currentMonth = useMemo(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  }, []);
+  const currentMonth = getCurrentYearMonth();
 
   return (
+    <div className="flex items-center gap-2">
     <div
       ref={scrollRef}
       data-slot="cashflow-month-strip"
-      className={`flex gap-2 overflow-x-auto ${compact ? "py-1.5" : "py-2"} px-1 scrollbar-thin`}
+      className={`flex min-w-0 flex-1 gap-2 overflow-x-auto ${compact ? "py-1.5" : "py-2"} px-1 scrollbar-thin`}
     >
       {months.map((month) => {
         const [year, m] = month.split("-");
@@ -109,6 +108,7 @@ export function MonthStrip({
         return (
           <button
             key={month}
+            type="button"
             data-month={month}
             onClick={() => onSelectMonth(month)}
             aria-current={isSelected ? "true" : undefined}
@@ -146,6 +146,16 @@ export function MonthStrip({
           </button>
         );
       })}
+    </div>
+    {selectedMonth !== currentMonth && months.includes(currentMonth) && (
+      <button
+        type="button"
+        onClick={() => onSelectMonth(currentMonth)}
+        className="min-h-11 shrink-0 rounded-lg border border-primary/30 bg-accent px-3 text-sm font-medium text-accent-foreground transition active:scale-95"
+      >
+        Today
+      </button>
+    )}
     </div>
   );
 }

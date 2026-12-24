@@ -35,16 +35,17 @@ import { SplitDetailSkeleton } from "@/components/ui/skeletons";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
 import {
-  getSplitGroupView,
   getSplitExpenses,
   getSplitActivity,
   deleteSplitExpense,
-  catchUpGroupRecurrences,
   deleteSplitRecurrenceRule,
   updateSplitRecurrenceRule,
   markSplitGroupSeen,
+  updateSplitGroup,
 } from "@/lib/actions/split-groups";
-import { getUserPreferences } from "@/lib/actions/user-preferences";
+import { getSplitGroupPage } from "@/lib/actions/split-page";
+import { oneOf, useUrlParam } from "@/lib/hooks/use-url-param";
+import { AlertBanner } from "@/components/ui/alert-banner";
 import { computeSeenWatermark, paymentsInvolving } from "@/lib/split-utils";
 import { SplitActivityFeed } from "@/components/split/split-activity-feed";
 import { SplitHistoryToolbar } from "@/components/split/split-history-toolbar";
@@ -82,6 +83,7 @@ import {
 } from "@/lib/hooks/use-data-refresh";
 
 const HISTORY_PAGE_SIZE = 30;
+const parseView = oneOf<"expenses" | "activity">("expenses", "activity");
 
 export default function SplitGroupDetailPage() {
   const groupId = String(useParams().id);
@@ -169,6 +171,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     SplitExpenseItem | undefined
   >();
   const [showSettle, setShowSettle] = useState(false);
+  const [editPayment, setEditPayment] = useState<SplitPayment | undefined>();
   const [showSettings, setShowSettings] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showRecurring, setShowRecurring] = useState(false);
@@ -210,7 +213,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
 
   // Ledger vs recent-activity framing ("added by X yesterday", the Splitwise
   // mental model). Activity loads lazily on first switch.
-  const [view, setView] = useState<"expenses" | "activity">("expenses");
+  const [view, setView] = useUrlParam<"expenses" | "activity">("view", parseView, "expenses");
   const [activity, setActivity] = useState<SplitActivityEvent[] | null>(null);
   const [activityFailed, setActivityFailed] = useState(false);
   const readActivity = useCallback(async () => {
@@ -237,6 +240,12 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     [summary],
   );
 
+  const applyExpenses = useCallback((rows: SplitExpense[], months: string[]) => {
+    const reconciled = reconcileSavedSplitRows(rows, [...savedRowsRef.current.values()], months);
+    savedRowsRef.current = new Map(reconciled.remainingPins.map((row) => [row.id, row]));
+    setExpenses(reconciled.rows);
+  }, []);
+
   const loadExpenses = useCallback(
     async (months: string[]) => {
       const revision = savedRevisionRef.current;
@@ -252,15 +261,9 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
         requestSeq !== expenseReadSeqRef.current ||
         !isCurrentSplitRead(revision, savedRevisionRef.current)
       ) return;
-      const reconciled = reconcileSavedSplitRows(
-        res.data,
-        [...savedRowsRef.current.values()],
-        months,
-      );
-      savedRowsRef.current = new Map(reconciled.remainingPins.map((row) => [row.id, row]));
-      setExpenses(reconciled.rows);
+      applyExpenses(res.data, months);
     },
-    [groupId],
+    [groupId, applyExpenses],
   );
 
   // Infinite scroll appends only the newly revealed (older) months instead of
@@ -283,23 +286,27 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
   // A refetch (mutation bus, focus) must never turn a loaded page into "not
   // found": only the first load — or an error that really means the group is
   // gone / no longer accessible — does that; any other failure keeps the data.
-  const hasGroupRef = useRef(false);
   const showRecentActivity = view === "activity" && !searching;
   const recentActivityRef = useRef(showRecentActivity);
   useEffect(() => {
     recentActivityRef.current = showRecentActivity;
   }, [showRecentActivity]);
-  const load = useCallback(async () => {
+  // `catchUp` first adds repeating expenses that have become due.
+  const load = useCallback(async (catchUp = false) => {
     const revision = savedRevisionRef.current;
     const requestSeq = ++groupReadSeqRef.current;
-    let res: Awaited<ReturnType<typeof getSplitGroupView>> | null = null;
-    try {
-      res = await getSplitGroupView(groupId);
-    } catch (err) {
-      console.error("Failed to load split group:", err);
-    }
-    if (!res || !res.success || !res.data) {
-      if (requestSeq !== groupReadSeqRef.current || !isCurrentSplitRead(revision, savedRevisionRef.current)) return;
+    const expenseSeq = ++expenseReadSeqRef.current;
+    const isCurrent = () => requestSeq === groupReadSeqRef.current && isCurrentSplitRead(revision, savedRevisionRef.current);
+    const res = await getSplitGroupPage({
+      groupId,
+      monthCount: visibleCount,
+      alsoMonths: [...new Set([...savedRowsRef.current.values()].map((row) => row.date.slice(0, 7)))],
+      catchUp,
+    }).catch(() => null);
+    // Repeating expenses added just now are news to the other views too.
+    if (res?.data?.caughtUp) notifyDataChanged();
+    if (!isCurrent()) return;
+    if (!res?.success || !res.data) {
       const gone =
         res?.error === "Group not found" ||
         res?.error === "You do not have access to this group";
@@ -308,13 +315,14 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
       setLoading(false);
       return;
     }
-    if (requestSeq !== groupReadSeqRef.current || !isCurrentSplitRead(revision, savedRevisionRef.current)) return;
-    hasGroupRef.current = true;
+    const data = res.data;
     setNotFound(false);
     setLoadFailed(false);
-    setGroup(res.data.group);
-    setSummary(res.data.summary);
-    setBalances(res.data.balances);
+    setGroup(data.group);
+    setSummary(data.summary);
+    setBalances(data.balances);
+    setLastSeenSnapshot((frozen) => (frozen === undefined ? data.lastSeenAt : frozen));
+    if (expenseSeq === expenseReadSeqRef.current) applyExpenses(data.expenses, data.months);
     if (recentActivityRef.current) {
       await readActivity();
     } else {
@@ -322,15 +330,8 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
       activityReadSeqRef.current += 1;
       setActivity(null); // refetch on next Activity view
     }
-    if (requestSeq !== groupReadSeqRef.current || !isCurrentSplitRead(revision, savedRevisionRef.current)) return;
-    const desc = [...res.data.summary.monthsWithData].reverse();
-    const pinnedMonthCount = [...savedRowsRef.current.values()].reduce((count, row) => {
-      const index = desc.indexOf(row.date.slice(0, 7));
-      return Math.max(count, index + 1);
-    }, visibleCount);
-    await loadExpenses(desc.slice(0, pinnedMonthCount));
-    if (requestSeq === groupReadSeqRef.current && isCurrentSplitRead(revision, savedRevisionRef.current)) setLoading(false);
-  }, [groupId, loadExpenses, readActivity, visibleCount]);
+    if (isCurrent()) setLoading(false);
+  }, [groupId, applyExpenses, readActivity, visibleCount]);
 
   // Global mutations (e.g. the floating quick-add modal saving an expense into
   // this group), other tabs and returning to the app refresh the page.
@@ -338,19 +339,9 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     await Promise.all([load(), historyRequested.current ? readHistory() : undefined]);
   });
 
-  // First load: materialize any due recurrences, then fetch.
   useEffect(() => {
-    let active = true;
-    (async () => {
-      const caught = await catchUpGroupRecurrences(groupId);
-      // Recurrences materialized here are new expenses other views can show.
-      if (caught.success && caught.data?.changed) notifyDataChanged();
-      if (active) await load();
-    })();
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void load(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per group; later loads come from the data bus
   }, [groupId]);
 
   // Infinite scroll: a sentinel below the list auto-loads the next window of
@@ -471,27 +462,14 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     setTimeout(tryFlash, 100);
   }, []);
 
-  // "New since last visit" — fetch the frozen watermark once. On a first-ever
-  // visit (no baseline) stamp one now so nothing shows as new this time and a
-  // future visit has something to compare against (ref-guarded, fire-and-forget).
+  // On a first-ever visit (no baseline) stamp one now, so nothing shows as new
+  // this time and the next visit has something to compare against.
   const seededBaselineRef = useRef(false);
   useEffect(() => {
-    let active = true;
-    getUserPreferences().then((res) => {
-      if (!active) return;
-      const snap = res.success
-        ? (res.data?.splitLastSeenAt?.[groupId] ?? null)
-        : null;
-      setLastSeenSnapshot(snap);
-      if (snap === null && !seededBaselineRef.current) {
-        seededBaselineRef.current = true;
-        void markSplitGroupSeen(groupId, new Date().toISOString());
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [groupId]);
+    if (lastSeenSnapshot !== null || seededBaselineRef.current) return;
+    seededBaselineRef.current = true;
+    void markSplitGroupSeen(groupId, new Date().toISOString());
+  }, [groupId, lastSeenSnapshot]);
 
   const matches = useMemo(() => {
     if (!searching || !history || !group) return [];
@@ -634,6 +612,17 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     rowMenu.current?.toggle(e);
   };
 
+  const iAmOwner = group?.members.find((m) => m.userId === myId)?.role === "owner";
+  const bringBack = async () => {
+    const res = await updateSplitGroup(groupId, { isArchived: false }).catch(() => null);
+    if (!res?.success) {
+      toast.error("Couldn't bring the group back", res?.error ?? "Check your connection and try again.");
+      return;
+    }
+    notifyDataChanged();
+    toast.success(`${group?.name ?? "The group"} is back`);
+  };
+
   const doDelete = async (row: SplitExpense): Promise<boolean> => {
     if (deletingRef.current) return false;
     deletingRef.current = true;
@@ -711,7 +700,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
   const commitSavedRow = useCallback((saved: SplitExpense | undefined) => {
     if (!saved || !group) return;
     const previous = expenses.find((row) => row.id === saved.id) ??
-      (editExpense?.id === saved.id ? editExpense : undefined);
+      [editExpense, editPayment].find((row) => row?.id === saved.id);
     savedRevisionRef.current += 1;
     savedRowsRef.current.set(saved.id, saved);
     setHistory((current) => current && mergeSavedSplitExpense(current, saved));
@@ -727,7 +716,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
       savedMonth,
       current,
     ));
-  }, [editExpense, expenses, group, myId, summary?.monthsWithData]);
+  }, [editExpense, editPayment, expenses, group, myId, summary?.monthsWithData]);
 
   if (loading) {
     return <div className="space-y-4 max-w-3xl mx-auto py-4 lg:py-6"><PageHeader title="Split" /><SplitDetailSkeleton /></div>;
@@ -761,11 +750,13 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
         model={[
           {
             label: "Edit",
-            visible: menuTarget?.kind === "expense",
             command: () => {
               if (menuTarget?.kind === "expense") {
-                setEditExpense(menuTarget as SplitExpenseItem);
+                setEditExpense(menuTarget);
                 setShowExpense(true);
+              } else if (menuTarget) {
+                setEditPayment(menuTarget);
+                setShowSettle(true);
               }
             },
           },
@@ -803,6 +794,16 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
             </>} />
 
       {loadFailed && <LoadError className="mb-4" what="the latest changes" stale onRetry={load} />}
+
+      {group.isArchived && (
+        <AlertBanner
+          severity="info"
+          className="mb-4"
+          action={iAmOwner ? { label: "Bring back", onClick: () => void bringBack() } : undefined}
+        >
+          This group is archived. {iAmOwner ? "Bring it back to add expenses again." : "An owner can bring it back."}
+        </AlertBanner>
+      )}
 
       {/* Balance banner */}
       <div className="rounded-xl border border-border bg-card p-4 mb-4">
@@ -855,7 +856,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
             )}
           </div>
         </div>
-        <ControlGroup aria-label="Shared expense actions" className="mt-3">
+        {!group.isArchived && <ControlGroup aria-label="Shared expense actions" className="mt-3">
           <Button
             label="Add expense"
             icon={<MdAdd />}
@@ -870,7 +871,10 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
             label="Settle up"
             outlined
             size="small"
-            onClick={() => setShowSettle(true)}
+            onClick={() => {
+              setEditPayment(undefined);
+              setShowSettle(true);
+            }}
           />
           <Button
             label="Recurring"
@@ -889,7 +893,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
             size="small"
             onClick={() => setShowImport(true)}
           />
-        </ControlGroup>
+        </ControlGroup>}
       </div>
 
       {/* Last-30-days snapshot (hidden until the group has any expense) */}
@@ -1259,9 +1263,14 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
         currency={group.currency}
         myId={myId}
         balances={balances}
+        payment={editPayment}
         onSaved={(saved) => {
           commitSavedRow(saved);
-          toast.success("Settled up");
+          if (editPayment) {
+            toast.success("Payment updated");
+            return;
+          }
+          toast.success("Payment recorded");
           if (!celebrate("confetti") && saved) flashRow(saved.id);
         }}
       />

@@ -128,7 +128,7 @@ export function BudgetLineDialog({
   const onFormSubmit = useFormSubmit(submit, { disabled: saving });
 
   return (
-    <Dialog header={line ? 'Edit cost' : 'Add a cost'} visible={visible} onHide={onHide} style={{ width: '26rem' }}>
+    <Dialog header={line ? 'Edit cost' : 'Add a cost'} draft={{ name, category, amount, kind, month }} visible={visible} onHide={onHide} style={{ width: '26rem' }}>
       <form className="space-y-3" onSubmit={onFormSubmit} noValidate>
         <div>
           <label htmlFor={`${uid}-what-is-it`} className="text-sm font-medium">What is it?</label>
@@ -342,7 +342,7 @@ export function BudgetFundingDialog({
 
   return (
     <>
-    <Dialog header={source ? 'Edit funding' : 'Add funding'} visible={visible} onHide={onHide} style={{ width: '28rem' }}>
+    <Dialog header={source ? 'Edit funding' : 'Add funding'} draft={{ type, name, amount, restricted, timing, receivedMonth, rate, days, perDiemMode, tripId }} visible={visible} onHide={onHide} style={{ width: '28rem' }}>
       <form className="space-y-3" onSubmit={onFormSubmit} noValidate>
         <div>
           <label htmlFor={`${uid}-what-kind-of`} className="text-sm font-medium">What kind of money is it?</label>
@@ -569,7 +569,7 @@ export function BudgetDetailsDialog({
   const onFormSubmit = useFormSubmit(submit, { disabled: saving });
 
   return (
-    <Dialog header="Edit details" visible={visible} onHide={onHide} style={{ width: '26rem' }}>
+    <Dialog header="Edit details" draft={{ name, destination, currency, startMonth, endMonth, splitGroupId }} visible={visible} onHide={onHide} style={{ width: '26rem' }}>
       <form className="space-y-3" onSubmit={onFormSubmit} noValidate>
         <div>
           <label htmlFor={`${uid}-name`} className="text-sm font-medium">Name</label>

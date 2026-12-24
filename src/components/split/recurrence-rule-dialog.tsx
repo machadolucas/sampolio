@@ -111,11 +111,13 @@ export function RecurrenceRuleDialog({
       maximized={isMobile}
       modal
       dismissableMask
+      draft={{ title, amount, category, draft, interval, anchorDate, endDate }}
       style={{ width: '28rem' }}
     >
       <div className="flex flex-col gap-3 pt-1">
-        <InputText value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Rent, Internet" className="w-full" />
+        <InputText value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Rent, Internet" aria-label="Description" className="w-full" />
         <InputNumber
+          aria-label="Amount"
           value={amount}
           onValueChange={(e) => setAmount(e.value ?? null)}
           mode="currency"
@@ -137,16 +139,17 @@ export function RecurrenceRuleDialog({
 
         <div className="flex items-center gap-2 border-t pt-3 border-border">
           <span className="text-sm text-muted-foreground w-20 shrink-0">Repeats</span>
-          <Dropdown value={interval} onChange={(e) => { if (e.value !== null) setInterval(e.value); }} options={SPLIT_INTERVALS} className="flex-1 min-w-0" />
+          <Dropdown aria-label="Repeats" value={interval} onChange={(e) => { if (e.value !== null) setInterval(e.value); }} options={SPLIT_INTERVALS} className="flex-1 min-w-0" />
         </div>
         <div className="flex items-center gap-2">
           <span className="text-sm text-muted-foreground w-20 shrink-0">Starting</span>
-          <Calendar value={anchorDate} onChange={(e) => e.value && setAnchorDate(e.value as Date)} dateFormat="dd.mm.yy" className="flex-1 min-w-0" />
+          <Calendar aria-label="Starting" value={anchorDate} onChange={(e) => e.value && setAnchorDate(e.value as Date)} dateFormat="dd.mm.yy" className="flex-1 min-w-0" />
         </div>
         <div className="flex items-center gap-2">
           <span className="text-sm text-muted-foreground w-20 shrink-0">Ends</span>
           {/* No `e.value &&` guard — the Clear button sends null to stop the recurrence's end. */}
           <Calendar
+            aria-label="Ends"
             value={endDate}
             onChange={(e) => setEndDate((e.value as Date) ?? null)}
             dateFormat="dd.mm.yy"
@@ -159,7 +162,7 @@ export function RecurrenceRuleDialog({
         <p className="text-xs text-muted-foreground -mt-1 pl-[calc(5rem+0.5rem)]">Shortening the end date removes generated expenses after it.</p>
         <div className="flex items-center gap-2">
           <span className="text-sm text-muted-foreground w-20 shrink-0">Category</span>
-          <Dropdown value={category} onChange={(e) => { if (e.value !== null) setCategory(e.value); }} options={SPLIT_CATEGORIES.filter((c) => c !== 'Payment')} filter className="flex-1 min-w-0" />
+          <Dropdown aria-label="Category" value={category} onChange={(e) => { if (e.value !== null) setCategory(e.value); }} options={SPLIT_CATEGORIES.filter((c) => c !== 'Payment')} filter className="flex-1 min-w-0" />
         </div>
         {error && <Message severity="error" text={error} />}
         <div className="flex justify-end gap-2 pt-1">

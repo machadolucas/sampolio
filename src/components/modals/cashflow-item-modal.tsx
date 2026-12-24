@@ -26,6 +26,7 @@ import { InputSwitch } from '@/components/ui/input-switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SelectButton } from '@/components/ui/select-button';
 import { Calendar } from '@/components/ui/calendar';
+import { OccurrenceForm } from './occurrence-form';
 import { DataTable } from '@/components/ui/datatable';
 import { Column } from '@/components/ui/column';
 import { ProgressSpinner } from '@/components/ui/progress-spinner';
@@ -40,37 +41,32 @@ import {
   formatYearMonth,
 } from '@/lib/constants';
 import { guessItemCategory, resolveItemCategories, type CategoryPreferences } from '@/lib/category-utils';
-import { getCurrentYearMonth, getIntervalMonths } from '@/lib/projection';
+import { getCurrentYearMonth, getIntervalMonths, isRecurringItemActiveInMonth } from '@/lib/projection';
 import {
   calculateTaxedIncomeNet,
   getUpcomingTaxedIncomeOccurrences,
 } from '@/lib/taxed-income-utils';
 import {
-  getRecurringItems,
   createRecurringItem,
   updateRecurringItem,
   deleteRecurringItem,
 } from '@/lib/actions/recurring';
 import {
-  getPlannedItems,
   createPlannedItem,
   updatePlannedItem,
   deletePlannedItem,
 } from '@/lib/actions/planned';
 import {
-  getSalaryConfigs,
   createSalaryConfig,
   updateSalaryConfig,
   deleteSalaryConfig,
 } from '@/lib/actions/salary';
 import {
-  getTaxedIncomes,
   createTaxedIncome,
   updateTaxedIncome,
   deleteTaxedIncome,
 } from '@/lib/actions/taxed-income';
-import { getUserPreferences } from '@/lib/actions/user-preferences';
-import { getCreditCardOptions } from '@/lib/actions/bank';
+import { getCashflowItems } from '@/lib/actions/cashflow-page';
 import { calculateNetSalary } from '@/lib/salary-utils';
 import {
   cashflowItemSchema,
@@ -179,15 +175,15 @@ const TYPE_OPTIONS = [
 ];
 
 const RECURRENCE_OPTIONS = [
-  { label: 'Recurring', value: 'recurring' },
-  { label: 'One-Off', value: 'one-off' },
+  { label: 'Repeats', value: 'recurring' },
+  { label: 'Once', value: 'one-off' },
   { label: 'Salary', value: 'salary' },
   { label: 'Gross income', value: 'taxed-income' },
 ];
 
 const RECURRENCE_OPTIONS_EXPENSE = [
-  { label: 'Recurring', value: 'recurring' },
-  { label: 'One-Off', value: 'one-off' },
+  { label: 'Repeats', value: 'recurring' },
+  { label: 'Once', value: 'one-off' },
 ];
 
 const TI_KIND_OPTIONS = [
@@ -199,6 +195,9 @@ const REIMBURSEMENT_STATUS_OPTIONS = [
   { label: 'Pending', value: 'pending' },
   { label: 'Received', value: 'received' },
 ];
+
+const findOverride = (planned: PlannedItem[], seriesId: string, month: YearMonth) =>
+  planned.find((p) => p.isRecurringOverride && p.linkedRecurringItemId === seriesId && p.scheduledDate === month);
 
 /** Convert YYYY-MM string to Date (1st of that month) */
 function yearMonthToDate(ym: string): Date | null {
@@ -288,6 +287,10 @@ export function CashflowItemModal({
   const [oneTimeMobileSort, setOneTimeMobileSort] =
     useState<MobileSortKey>('month');
   const [isDeleting, setIsDeleting] = useState(false);
+  const amountRef = useRef<HTMLInputElement>(null);
+  const addAnotherRef = useRef(false);
+  // For a repeating item opened from a month: change all of it, or that month.
+  const [editScope, setEditScope] = useState<'series' | 'month'>('series');
   const [recurringItems, setRecurringItems] = useState<RecurringItem[]>([]);
   const [plannedItems, setPlannedItems] = useState<PlannedItem[]>([]);
   const [salaryConfigs, setSalaryConfigs] = useState<SalaryConfig[]>([]);
@@ -377,7 +380,7 @@ export function CashflowItemModal({
     watch,
     setValue,
     getValues,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<CashflowItemFormData>({
     resolver: zodResolver(cashflowItemSchema),
     defaultValues: buildDefaults(),
@@ -405,26 +408,6 @@ export function CashflowItemModal({
   // below doesn't recompute every render; default with `?? []` at use sites.
   const skippedOccurrences = watch('skippedOccurrences');
 
-  // Load tax defaults and the user's own category list
-  useEffect(() => {
-    getUserPreferences().then((result) => {
-      if (!result.success || !result.data) return;
-      if (result.data.taxDefaults) setTaxDefaults(result.data.taxDefaults);
-      setCategoryPrefs(result.data);
-    });
-  }, []);
-
-  // Load credit-card options (for the "paid by card" tag on expenses)
-  useEffect(() => {
-    getCreditCardOptions().then((result) => {
-      if (result.success && result.data) {
-        setCardOptions(
-          result.data.map((c) => ({ label: c.label, value: c.linkId })),
-        );
-      }
-    });
-  }, []);
-
   // Fetch all items. `silent` skips the list spinner (refetch after a
   // mutation or an external change, when the list is already on screen).
   const fetchAll = useCallback(
@@ -433,38 +416,28 @@ export function CashflowItemModal({
       const seq = ++fetchSeqRef.current;
       if (!opts?.silent) setIsLoading(true);
       try {
-        const [recResult, planResult, salResult, taxResult] = await Promise.all(
-          [
-            getRecurringItems(selectedAccountId),
-            getPlannedItems(selectedAccountId),
-            getSalaryConfigs(selectedAccountId),
-            getTaxedIncomes(selectedAccountId),
-          ],
-        );
+        const res = await getCashflowItems(selectedAccountId);
         if (seq !== fetchSeqRef.current) return;
-        if (recResult.success && recResult.data)
-          setRecurringItems(recResult.data);
-        if (planResult.success && planResult.data)
-          setPlannedItems(planResult.data);
-        if (salResult.success && salResult.data)
-          setSalaryConfigs(salResult.data);
-        if (taxResult.success && taxResult.data)
-          setTaxedIncomes(taxResult.data);
-        if (
-          recResult.success &&
-          planResult.success &&
-          salResult.success &&
-          taxResult.success
-        ) {
-          setLoadedAccountId(selectedAccountId);
+        if (!res.success || !res.data) {
+          toast.error("Couldn't load the items", res.error);
+          return;
         }
+        const { recurring, planned, salaries, taxedIncomes: taxed, preferences, cards } = res.data;
+        setRecurringItems(recurring);
+        setPlannedItems(planned);
+        setSalaryConfigs(salaries);
+        setTaxedIncomes(taxed);
+        if (preferences?.taxDefaults) setTaxDefaults(preferences.taxDefaults);
+        setCategoryPrefs(preferences ?? undefined);
+        setCardOptions(cards.map((c) => ({ label: c.label, value: c.linkId })));
+        setLoadedAccountId(selectedAccountId);
       } catch (err) {
         console.error('Failed to fetch items:', err);
       } finally {
         if (seq === fetchSeqRef.current) setIsLoading(false);
       }
     },
-    [selectedAccountId],
+    [selectedAccountId, toast],
   );
 
   // (Re)load whenever the modal opens or what it was opened for changes — the
@@ -619,6 +592,9 @@ export function CashflowItemModal({
   const openEditForm = useCallback(
     (item: UnifiedItem) => {
       setEditingItem(item);
+      // A month that already differs is what the user is looking at.
+      const seriesId = item.sourceType === 'salary' ? (item.originalItem as SalaryConfig).linkedRecurringItemId : item.id;
+      setEditScope(seriesId && initialYearMonth && findOverride(plannedItems, seriesId, initialYearMonth) ? 'month' : 'series');
       setShowMore(true); // editing: show every field, nothing hidden
       setCategoryAutoSet(false);
       const orig = item.originalItem;
@@ -705,7 +681,7 @@ export function CashflowItemModal({
       }
       setIsFormOpen(true);
     },
-    [reset, buildDefaults, taxDefaults],
+    [reset, buildDefaults, taxDefaults, initialYearMonth, plannedItems],
   );
 
   // Standalone form mode: open the edit form for `editItemId` (once its list has
@@ -958,20 +934,28 @@ export function CashflowItemModal({
       }
 
       await fetchAll({ silent: true });
+      onDataChange?.();
+      toast.success(editingItem ? `${data.name} is updated` : `${data.name} is in your plan`);
+      if (addAnotherRef.current) {
+        // Same kind of item; only what it is and what it costs start over.
+        reset({ ...data, name: '', amount: undefined, category: '' });
+        setCategoryAutoSet(false);
+        requestAnimationFrame(() => amountRef.current?.focus());
+        return;
+      }
       setIsFormOpen(false);
       resetForm();
-      onDataChange?.();
-      toast.success(editingItem ? 'Item updated' : 'Item created');
       if (isStandaloneFormMode) onHide();
     } catch (err) {
       console.error('Failed to save:', err);
       toast.error('Failed to save item');
     } finally {
+      addAnotherRef.current = false;
       setIsSaving(false);
     }
   };
 
-  const submitForm = useFormSubmit(() => handleSubmit(onValid)(), {
+  const submitForm = useFormSubmit(() => handleSubmit(onValid, () => { addAnotherRef.current = false; })(), {
     disabled: isSaving || isDeleting,
   });
 
@@ -1195,6 +1179,22 @@ export function CashflowItemModal({
       recurrence === 'salary' ||
       (recurrence === 'taxed-income' && tiKind === 'recurring'));
   const showActiveToggle = showMore && recurrence !== 'one-off';
+
+  // The series behind a repeating item (a salary's is its monthly net income)
+  // and the month it was opened from, when that month can be changed on its own.
+  const monthTarget = useMemo(() => {
+    if (!editingItem || !initialYearMonth || initialYearMonth < currentYearMonth) return null;
+    const seriesId =
+      editingItem.sourceType === 'recurring'
+        ? editingItem.id
+        : editingItem.sourceType === 'salary'
+          ? (editingItem.originalItem as SalaryConfig).linkedRecurringItemId
+          : undefined;
+    const item = recurringItems.find((r) => r.id === seriesId);
+    if (!item || !isRecurringItemActiveInMonth(item, initialYearMonth)) return null;
+    return { item, yearMonth: initialYearMonth, override: findOverride(plannedItems, item.id, initialYearMonth) };
+  }, [editingItem, initialYearMonth, currentYearMonth, recurringItems, plannedItems]);
+  const editingMonth = !!monthTarget && editScope === 'month';
 
   const formTitle = editingItem
     ? `Edit ${editingItem.recurrence === 'salary' ? 'Salary' : editingItem.recurrence === 'taxed-income' ? 'Gross Income' : 'Item'}`
@@ -1631,10 +1631,39 @@ export function CashflowItemModal({
         header={formTitle}
         visible={isFormOpen}
         onHide={handleFormClose}
+        // The one-month form reports its own changes.
+        draft={editingMonth ? undefined : isDirty}
         style={{ width: '550px' }}
         modal
       >
-        <form onSubmit={submitForm} noValidate className="space-y-4">
+        {monthTarget && (
+          <SelectButton
+            aria-label="What to change"
+            className="mb-4 w-full"
+            value={editScope}
+            allowEmpty={false}
+            options={[
+              { label: 'Every time', value: 'series' },
+              { label: `Only ${formatYearMonth(monthTarget.yearMonth)}`, value: 'month' },
+            ]}
+            onChange={(e) => { if (e.value) setEditScope(e.value as 'series' | 'month'); }}
+          />
+        )}
+        {editingMonth && monthTarget && (
+          <OccurrenceForm
+            key={`${monthTarget.item.id}-${monthTarget.yearMonth}`}
+            {...monthTarget}
+            categoryPrefs={categoryPrefs}
+            currency={currency}
+            onCancel={handleFormClose}
+            onDone={() => {
+              void fetchAll({ silent: true });
+              onDataChange?.();
+              handleFormClose();
+            }}
+          />
+        )}
+        <form onSubmit={submitForm} noValidate hidden={editingMonth} className="space-y-4">
           {/* Type: Income / Expense */}
           <div>
             <label
@@ -1673,43 +1702,47 @@ export function CashflowItemModal({
                 />
               )}
             />
-            <HelpTip text="Income = money coming in. Expense = money going out." />
           </div>
 
-          {/* Recurrence */}
-          <div>
-            <label
-              id={`${uid}-recurrence`}
-              className="text-sm font-medium mb-1 block"
-            >
-              Recurrence
-            </label>
-            <Controller
-              name="recurrence"
-              control={control}
-              render={({ field }) => (
-                <SelectButton
-                  aria-labelledby={`${uid}-recurrence`}
-                  value={field.value}
-                  onChange={(e) => {
-                    const val = e.value as FormRecurrence;
-                    if (!val) return;
-                    field.onChange(val);
-                    if (val === 'salary' || val === 'taxed-income')
-                      setValue('type', 'income');
-                    if (val === 'taxed-income' && !editingItem)
-                      setValue('frequency', 'yearly');
-                  }}
-                  options={recurrenceOptions}
-                  optionLabel="label"
-                  optionValue="value"
-                  className="w-full"
-                  disabled={!!editingItem}
-                />
+          {/* Amount (recurring / one-off) */}
+          {showAmountAndCategory && (
+            <div>
+              <label htmlFor={`${uid}-amount`} className="text-sm font-medium">
+                Amount ({currency})
+              </label>
+              <Controller
+                name="amount"
+                control={control}
+                render={({ field }) => (
+                  <InputNumber
+                    aria-invalid={!!errors.amount}
+                    aria-describedby={
+                      errors.amount ? `${uid}-amount-error` : undefined
+                    }
+                    inputId={`${uid}-amount`}
+                    inputRef={amountRef}
+                    autoFocus={!editingItem}
+                    value={field.value ?? null}
+                    onValueChange={(e) => field.onChange(e.value ?? undefined)}
+                    mode="currency"
+                    currency={currency}
+                    locale="fi-FI"
+                    placeholder="0,00"
+                    className="w-full"
+                  />
+                )}
+              />
+              {errors.amount && (
+                <small
+                  id={`${uid}-amount-error`}
+                  role="alert"
+                  className="text-red-500"
+                >
+                  {errors.amount.message}
+                </small>
               )}
-            />
-            <HelpTip text="Recurring = repeats on a schedule. One-off = happens once. Salary = income with tax/deduction calculations. Gross income = a taxed lump sum like a bonus or holiday pay." />
-          </div>
+            </div>
+          )}
 
           {/* Name */}
           <div>
@@ -1771,53 +1804,7 @@ export function CashflowItemModal({
                 {errors.name.message}
               </small>
             )}
-            <HelpTip text="A descriptive name to identify this item." />
           </div>
-
-          {/* Amount (recurring / one-off) */}
-          {showAmountAndCategory && (
-            <div>
-              <label htmlFor={`${uid}-amount`} className="text-sm font-medium">
-                Amount ({currency})
-              </label>
-              <Controller
-                name="amount"
-                control={control}
-                render={({ field }) => (
-                  <InputNumber
-                    aria-invalid={!!errors.amount}
-                    aria-describedby={
-                      errors.amount ? `${uid}-amount-error` : undefined
-                    }
-                    inputId={`${uid}-amount`}
-                    value={field.value ?? null}
-                    onValueChange={(e) => field.onChange(e.value ?? undefined)}
-                    mode="currency"
-                    currency={currency}
-                    locale="fi-FI"
-                    placeholder="0,00"
-                    className="w-full"
-                  />
-                )}
-              />
-              {errors.amount && (
-                <small
-                  id={`${uid}-amount-error`}
-                  role="alert"
-                  className="text-red-500"
-                >
-                  {errors.amount.message}
-                </small>
-              )}
-              <HelpTip
-                text={
-                  recurrence === 'recurring'
-                    ? 'The amount per occurrence (e.g., monthly rent amount).'
-                    : 'The one-time amount for this item.'
-                }
-              />
-            </div>
-          )}
 
           {/* Category (recurring / one-off) */}
           {showAmountAndCategory && (
@@ -1857,9 +1844,43 @@ export function CashflowItemModal({
                   </>
                 )}
               />
-              <HelpTip text="Optional grouping for reporting and charts." />
             </div>
           )}
+
+          {/* Recurrence */}
+          <div>
+            <label
+              id={`${uid}-recurrence`}
+              className="text-sm font-medium mb-1 block"
+            >
+              How often
+            </label>
+            <Controller
+              name="recurrence"
+              control={control}
+              render={({ field }) => (
+                <SelectButton
+                  aria-labelledby={`${uid}-recurrence`}
+                  value={field.value}
+                  onChange={(e) => {
+                    const val = e.value as FormRecurrence;
+                    if (!val) return;
+                    field.onChange(val);
+                    if (val === 'salary' || val === 'taxed-income')
+                      setValue('type', 'income');
+                    if (val === 'taxed-income' && !editingItem)
+                      setValue('frequency', 'yearly');
+                  }}
+                  options={recurrenceOptions}
+                  optionLabel="label"
+                  optionValue="value"
+                  className="w-full"
+                  disabled={!!editingItem}
+                />
+              )}
+            />
+            {type === 'income' && <HelpTip text="Salary and gross income work out what is left after tax. Use gross income for a bonus or holiday pay." />}
+          </div>
 
           {/* Paid by card (expenses only) */}
           {showMore &&
@@ -2885,6 +2906,15 @@ export function CashflowItemModal({
                 onClick={handleFormClose}
                 disabled={isSaving || isDeleting}
               />
+              {!editingItem && showAmountAndCategory && (
+                <Button
+                  type="submit"
+                  label="Save & add another"
+                  outlined
+                  disabled={isSaving}
+                  onClick={() => { addAnotherRef.current = true; }}
+                />
+              )}
               <Button
                 type="submit"
                 label="Save"

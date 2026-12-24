@@ -4,7 +4,7 @@ import { ControlGroup } from '@/components/ui/page-header';
 
 import { Check, Undo2 } from "lucide-react";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DataTable } from "@/components/ui/datatable";
 import { Column } from "@/components/ui/column";
 import { InputSwitch } from "@/components/ui/input-switch";
@@ -43,6 +43,10 @@ interface LedgerRow {
   >;
   deposits: Record<string, number>;
 }
+
+/** What the schedule shows until "Show all": a year back and two years ahead. */
+const MONTHS_BACK = 12;
+const MONTHS_AHEAD = 24;
 
 type Tone = "debt" | "cost" | "in" | undefined;
 const toneClass: Record<string, string> = {
@@ -157,6 +161,14 @@ export function MortgageLedgerTable({
     mortgage.loans.some((l) => l.kind === "asp" && l.aspSubsidy?.enabled) ||
     months.some((m) => m.totalSubsidy > 0.005);
 
+  // Hundreds of rows with a dozen columns each are slow to build on a phone.
+  const [showAll, setShowAll] = useState(false);
+  const nowIndex = rows.findIndex((r) => r.yearMonth === currentMonth);
+  const aroundNow =
+    nowIndex < 0 ? rows : rows.slice(Math.max(0, nowIndex - MONTHS_BACK), nowIndex + MONTHS_AHEAD + 1);
+  const canExpand = aroundNow.length < rows.length;
+  const shownRows = showAll ? rows : aroundNow;
+
   // Forecast rows dimmed, recorded actuals solid; current month bolded + tagged.
   const rowClass = (row: LedgerRow) =>
     `${row.isActual ? "" : "text-muted-foreground"} ${row.yearMonth === currentMonth ? "ledger-current font-bold" : ""}`.trim();
@@ -165,8 +177,7 @@ export function MortgageLedgerTable({
   // once its data loads, which resets the scroll position).
   const containerRef = useRef<HTMLDivElement>(null);
   const tableScrollRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const center = () => {
+  const center = useCallback(() => {
       const wrap = tableScrollRef.current;
       const row = wrap?.querySelector(
         "tr.ledger-current",
@@ -198,7 +209,8 @@ export function MortgageLedgerTable({
           });
         }
       }
-    };
+  }, []);
+  useEffect(() => {
     const timers = [200, 500, 900, 1400].map((d) => setTimeout(center, d));
     // Retried positioning must yield as soon as the person starts interacting.
     // Do not listen to scroll: our own positioning also dispatches that event.
@@ -213,7 +225,7 @@ export function MortgageLedgerTable({
         window.removeEventListener(event, cancelCentering),
       );
     };
-  }, [months.length, showBreakdown]);
+  }, [center, months.length, showBreakdown, showAll]);
 
   // ── Build the columns as a keyed array (stable keys avoid header/body
   // misalignment when the breakdown toggles). ──
@@ -472,15 +484,22 @@ export function MortgageLedgerTable({
         <div>
           <h2 className="text-lg font-semibold">Payment schedule</h2>
           <p className="text-sm text-muted-foreground">
-            Every month from the start of the loan, scroll freely.{" "}
             <b className="text-green-600">Actual</b> rows are your confirmed
-            bank figures; <b>forecast</b> rows (dimmed) are projected. Opens
-            centered on the current month. Use the{" "}
+            bank figures; <b>forecast</b> rows (dimmed) are projected. Use the{" "}
             <Check size={14} className="inline text-green-600" aria-hidden /> on
             an elapsed month to mark it as actual.
           </p>
         </div>
         <ControlGroup aria-label="Payment schedule controls" className="sm:shrink-0">
+          {nowIndex >= 0 && <Button label="Today" size="small" outlined onClick={center} />}
+          {canExpand && (
+            <Button
+              label={showAll ? "Show less" : `Show all ${rows.length} months`}
+              size="small"
+              outlined
+              onClick={() => setShowAll((all) => !all)}
+            />
+          )}
           {canReconcile && monthToReconcile && (
             <Button
               label={`Reconcile ${formatYearMonthShort(monthToReconcile)}`}
@@ -514,7 +533,7 @@ export function MortgageLedgerTable({
         // Remount when demo mode flips: DataTable's memoized internals keep
         // stale formatCurrency output across re-renders otherwise.
         key={`ledger-${showBreakdown ? "bd" : "flat"}-${isSimple ? "s" : "a"}-${hasSubsidy ? "sub" : ""}-${mortgage.loans.length}-${mortgage.members.length}-${demoMasked ? "masked" : "plain"}`}
-        value={rows}
+        value={shownRows}
         scrollable
         scrollRef={tableScrollRef}
         showColumnVisibility

@@ -159,7 +159,10 @@ export function MortgageSetupWizard({
   };
 
   return (
-    <Dialog header="Set up your mortgage" visible={visible} onHide={onClose} style={{ width: '40rem' }} maximizable>
+    <Dialog
+      header="Set up your mortgage"
+      draft={{ name, currency, housePrice, creatorPayment, creatorTarget, partnerEmail, partnerPayment, partnerTarget, includeSecondLoan, loans, initialEuribor, resetMonth, resetDay, invoicingFee, serviceFee }}
+      visible={visible} onHide={onClose} style={{ width: '40rem' }} maximizable>
       <Steps model={STEPS} activeIndex={step} readOnly className="mb-4" />
 
       {step === 0 && (

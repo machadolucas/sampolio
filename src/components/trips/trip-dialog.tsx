@@ -155,7 +155,7 @@ export function TripDialog({
     watch,
     getValues,
     setValue,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<TripFormData>({
     resolver: zodResolver(tripSchema),
     defaultValues: {
@@ -366,6 +366,7 @@ export function TripDialog({
 
   return (
     <Dialog
+      draft={isDirty}
       header={trip ? "Edit trip" : "New trip"}
       visible={visible}
       onHide={onHide}

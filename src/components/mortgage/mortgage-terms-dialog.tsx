@@ -119,7 +119,7 @@ export function LoanTermsDialog({
   const onFormSubmit = useFormSubmit(save, { disabled: saving });
 
   return (
-    <Dialog header="Loan terms" visible={visible} onHide={onClose} style={{ width: '34rem' }}>
+    <Dialog header="Loan terms" draft={{ drafts, resetMonth, resetDay }} visible={visible} onHide={onClose} style={{ width: '34rem' }}>
       <form onSubmit={onFormSubmit} noValidate>
         <p className="text-sm text-muted-foreground mb-3">
           Copy these from your loan papers or the bank&apos;s payment plan. With them, Sampolio counts interest the same

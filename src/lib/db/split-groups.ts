@@ -165,7 +165,7 @@ function mutateGroup(groupId: string, next: (group: SplitGroup) => SplitGroup): 
 
 export async function updateSplitGroup(
   groupId: string,
-  updates: UpdateSplitGroupRequest,
+  updates: UpdateSplitGroupRequest & Partial<Pick<SplitGroup, 'recurrenceRules'>>,
   byUserId: string,
 ): Promise<SplitGroup | null> {
   return mutateGroup(groupId, (group) => ({

@@ -6,7 +6,6 @@ import { useRouter } from 'next/navigation';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Tag } from '@/components/ui/tag';
-import { Dialog } from '@/components/ui/dialog';
 import { useAppContext } from '@/components/layout/app-layout';
 import { formatCurrency, formatDate, formatYearMonth } from '@/lib/constants';
 import { helpText } from '@/lib/plain-language';
@@ -27,10 +26,8 @@ const ExpenseTreemapChart = dynamic(
     () => import('@/components/charts/expense-treemap-chart').then((m) => m.ExpenseTreemapChart),
     { ssr: false, loading: ChartLoading },
 );
-import { getProjection } from '@/lib/actions/projection';
+import { getCashflowPage } from '@/lib/actions/cashflow-page';
 import { getCardStatementBreakdownForAccount } from '@/lib/actions/bank';
-import { getReconciliationSessions } from '@/lib/actions/reconciliation';
-import { OccurrenceOverrideDialog } from '@/components/modals/occurrence-override-dialog';
 import { lineHref } from '@/lib/line-links';
 import { LoadError } from '@/components/ui/load-error';
 import { ChartsPageSkeleton } from '@/components/ui/skeletons';
@@ -76,70 +73,7 @@ export default function CashflowPage() {
     // card bill into individual purchases), keyed by the bank link id.
     const [statementData, setStatementData] = useState<{ account: string; month: string; rows: CardStatementBreakdown[] }>();
     const statementRequest = useRef(0);
-
-    // Occurrence override dialog state
-    const [overrideDialogVisible, setOverrideDialogVisible] = useState(false);
-    const [overrideRecurringItemId, setOverrideRecurringItemId] = useState('');
-
-    // Edit choice dialog state (for recurring items: edit occurrence vs series)
-    const [editChoiceVisible, setEditChoiceVisible] = useState(false);
-    const [editChoiceItemId, setEditChoiceItemId] = useState('');
-    const [editChoiceItemType, setEditChoiceItemType] = useState('');
-
-    // Fetch projection when account changes
-    const fetchProjection = useCallback(async () => {
-        if (!selectedAccountId) return;
-
-        try {
-            const result = await getProjection(selectedAccountId);
-            if (result.success && result.data) {
-                // Use startTransition to avoid UI flash during refresh
-                const monthly = result.data.monthly;
-                const retro = result.data.retrospective ?? [];
-                const configs = result.data.salaryConfigs ?? [];
-                const taxed = result.data.taxedIncomes ?? [];
-                startTransition(() => {
-                    setProjection(monthly);
-                    setRetrospective(retro);
-                    setSalaryConfigs(configs);
-                    setTaxedIncomes(taxed);
-                });
-            }
-            setLoadFailed(!result.success);
-        } catch (err) {
-            console.error('Failed to fetch projection:', err);
-            setLoadFailed(true);
-        }
-    }, [selectedAccountId]);
-
-    useEffect(() => {
-        if (selectedAccountId) {
-            fetchProjection();
-        }
-    }, [selectedAccountId, fetchProjection]);
-
-    useDataRefresh(fetchProjection);
-
-    // Fetch reconciliation sessions to determine which months are reconciled
-    // (on mount, and again whenever data changes — e.g. a check-in completes).
-    const fetchReconciliationStatus = useCallback(() => {
-        return getReconciliationSessions()
-            .then((result) => {
-                if (result.success && result.data) {
-                    const completed = result.data
-                        .filter(s => s.status === 'completed')
-                        .map(s => s.yearMonth);
-                    setReconciledMonths(new Set(completed));
-                }
-            })
-            .catch((err) => console.error('Failed to fetch reconciliation status:', err));
-    }, []);
-
-    useEffect(() => {
-        void fetchReconciliationStatus();
-    }, [fetchReconciliationStatus]);
-
-    useDataRefresh(fetchReconciliationStatus);
+    const [loadedAccountId, setLoadedAccountId] = useState('');
 
     // Display mode
     const displayMode = appContext?.displayMode ?? 'advanced';
@@ -167,21 +101,47 @@ export default function CashflowPage() {
         return new Map(rows.map((row) => [row.linkId, row]));
     }, [selectedAccountId, selectedMonth, statementData]);
 
-    const fetchCardBreakdowns = useCallback(async () => {
-        const request = ++statementRequest.current;
+    // One request for the account; another month of it only needs its card bill.
+    const latestRequest = useRef(0);
+    const selectedMonthRef = useRef(selectedMonth);
+    useEffect(() => { selectedMonthRef.current = selectedMonth; }, [selectedMonth]);
+    const loadPage = useCallback(async () => {
         if (!selectedAccountId) return;
-        try {
-            const result = await getCardStatementBreakdownForAccount(selectedAccountId, selectedMonth);
-            if (request === statementRequest.current) {
-                setStatementData({ account: selectedAccountId, month: selectedMonth, rows: result.data ?? [] });
-            }
-        } catch (err) {
-            console.error('Failed to fetch card statement breakdown:', err);
-        }
-    }, [selectedAccountId, selectedMonth]);
+        const request = ++latestRequest.current;
+        const month = selectedMonthRef.current;
+        const result = await getCashflowPage(selectedAccountId, month).catch(() => null);
+        if (request !== latestRequest.current) return;
+        setLoadFailed(!result?.success);
+        if (!result?.success || !result.data) return;
+        const data = result.data;
+        statementRequest.current += 1;
+        // A transition keeps the old figures on screen until the new ones are ready.
+        startTransition(() => {
+            setLoadedAccountId(selectedAccountId);
+            setProjection(data.monthly);
+            setRetrospective(data.retrospective);
+            setSalaryConfigs(data.salaryConfigs);
+            setTaxedIncomes(data.taxedIncomes);
+            setReconciledMonths(new Set(data.reconciledMonths));
+            setStatementData({ account: selectedAccountId, month, rows: data.cardBreakdowns });
+        });
+    }, [selectedAccountId]);
+    useEffect(() => { void loadPage(); }, [loadPage]);
+    useDataRefresh(loadPage);
 
-    useEffect(() => { void fetchCardBreakdowns(); }, [fetchCardBreakdowns]);
-    useDataRefresh(fetchCardBreakdowns);
+    const needsCardBill = loadedAccountId === selectedAccountId
+        && !!statementData && (statementData.account !== selectedAccountId || statementData.month !== selectedMonth);
+    useEffect(() => {
+        if (!needsCardBill) return;
+        const request = ++statementRequest.current;
+        void getCardStatementBreakdownForAccount(selectedAccountId, selectedMonth)
+            .catch(() => null)
+            .then((result) => {
+                if (request === statementRequest.current) {
+                    setStatementData({ account: selectedAccountId, month: selectedMonth, rows: result?.data ?? [] });
+                }
+            });
+    }, [needsCardBill, selectedAccountId, selectedMonth]);
 
     // Current balance for the account selector affordance ("Everyday · €1 234"):
     // the anchor month's starting balance for the selected account.
@@ -424,11 +384,11 @@ export default function CashflowPage() {
             return;
         }
 
-        // For recurring items, ask whether to edit this occurrence or the entire series
+        // The form itself offers "every time" or "only this month". A salary shows
+        // up as its linked recurring item and opens as the salary.
         if (source === 'recurring') {
-            setEditChoiceItemId(itemId);
-            setEditChoiceItemType(itemType || '');
-            setEditChoiceVisible(true);
+            const target = resolveSeriesEditTarget(itemId, itemType ?? '', salaryConfigs, taxedIncomes);
+            appContext?.openDrawer({ mode: 'edit', ...target, yearMonth: selectedMonth, accountId: selectedAccountId });
             return;
         }
 
@@ -499,60 +459,6 @@ export default function CashflowPage() {
 
     return (
         <div>
-            <Dialog
-                header="Edit Recurring Item"
-                visible={editChoiceVisible}
-                onHide={() => setEditChoiceVisible(false)}
-                style={{ width: '420px' }}
-                modal
-            >
-                <p className="mb-6">Do you want to edit just this month&apos;s occurrence, or the entire recurring series?</p>
-                <div className="flex justify-end gap-2">
-                    <Button
-                        label="Entire Series"
-                        severity="secondary"
-                        outlined
-                        onClick={() => {
-                            setEditChoiceVisible(false);
-                            // A salary shows up as its linked recurring item; its
-                            // series is edited through the salary config.
-                            const target = resolveSeriesEditTarget(
-                                editChoiceItemId,
-                                editChoiceItemType,
-                                salaryConfigs,
-                                taxedIncomes,
-                            );
-                            appContext?.openDrawer({
-                                mode: 'edit',
-                                entityType: target.entityType,
-                                entityId: target.entityId,
-                                yearMonth: selectedMonth,
-                                accountId: selectedAccountId,
-                            });
-                        }}
-                    />
-                    <Button
-                        label="This Occurrence"
-                        outlined
-                        onClick={() => {
-                            setEditChoiceVisible(false);
-                            setOverrideRecurringItemId(editChoiceItemId);
-                            setOverrideDialogVisible(true);
-                        }}
-                    />
-                </div>
-            </Dialog>
-            <OccurrenceOverrideDialog
-                visible={overrideDialogVisible}
-                onHide={() => setOverrideDialogVisible(false)}
-                recurringItemId={overrideRecurringItemId}
-                accountId={selectedAccountId}
-                yearMonth={selectedMonth}
-                // Announce globally (projection, reconciliation and open modals all
-                // refetch through the data-refresh bus).
-                onDataChange={() => appContext?.refreshData()}
-            />
-
             <CashflowHeader
                 accounts={accounts}
                 selectedAccountId={selectedAccountId}
@@ -569,7 +475,7 @@ export default function CashflowPage() {
             />
 
             <div className="space-y-4 lg:space-y-6 max-w-360 mx-auto py-4 lg:py-8">
-                {loadFailed && <LoadError what="this account's forecast" stale={projection.length > 0} onRetry={fetchProjection} />}
+                {loadFailed && <LoadError what="this account's forecast" stale={projection.length > 0} onRetry={loadPage} />}
 
                 {/* Selected Month Banner */}
                 {selectedProjection && (
@@ -704,7 +610,7 @@ export default function CashflowPage() {
                         <Card>
                             <h3 className="flex items-center font-semibold mb-3 text-foreground">
                                 <MdBarChart className="mr-2" />Cashflow Projection
-                                <Tooltip content="Waterfall chart showing your projected balance over time. Green bars represent income, red bars represent expenses, and the line tracks your running balance across months."><button type="button" aria-label="More information" className="inline-flex min-h-11 min-w-11 items-center justify-center"><MdInfoOutline
+                                <Tooltip content="Waterfall chart showing your projected balance over time. Green bars represent income, red bars represent expenses, and the line tracks your running balance across months. Tap a month to select it."><button type="button" aria-label="More information" className="inline-flex min-h-11 min-w-11 items-center justify-center"><MdInfoOutline
                                     className="info-waterfall ml-auto opacity-40 cursor-help"
                                     size={16}
                                 /></button></Tooltip>
@@ -714,6 +620,7 @@ export default function CashflowPage() {
                                 currency={currency as Currency}
                                 height="350px"
                                 nowMonth={nowMonth}
+                                onSelectMonth={setSelectedMonth}
                             />
                         </Card>
                     </div>}

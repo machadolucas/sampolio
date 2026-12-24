@@ -15,6 +15,7 @@ import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { MdClose } from 'react-icons/md';
 import {
   createSplitGroup,
+  deleteSplitGroup,
   updateSplitGroup,
   addSplitGroupMember,
   removeSplitGroupMember,
@@ -44,7 +45,7 @@ export function GroupFormDialog({
   onHide: () => void;
   group?: SplitGroup;
   onSaved: (groupId?: string) => void;
-  /** Called after the viewer successfully left the group (navigate away). */
+  /** The viewer left, archived or deleted the group: leave its page. */
   onLeft?: () => void;
 }) {
   const editing = !!group;
@@ -138,6 +139,43 @@ export function GroupFormDialog({
     });
   };
 
+  const setArchived = async (isArchived: boolean) => {
+    if (!group) return;
+    setSaving(true);
+    setError('');
+    const res = await updateSplitGroup(group.id, { isArchived }).catch(() => null);
+    setSaving(false);
+    if (!res?.success) return setError(res?.error ?? "Couldn't save. Check your connection and try again.");
+    notifyDataChanged();
+    toast.success(isArchived ? `${group.name} is archived` : `${group.name} is back`);
+    onHide();
+    if (isArchived) onLeft?.();
+  };
+
+  const confirmDelete = () => {
+    if (!group) return;
+    confirmDialog({
+      header: `Delete ${group.name}?`,
+      message: 'This removes the group and all its expenses for everyone. This cannot be undone. Archive it instead to keep the history.',
+      icon: <TriangleAlert size={16} />,
+      acceptLabel: 'Delete for everyone',
+      severity: 'danger',
+      accept: async () => {
+        setSaving(true);
+        const res = await deleteSplitGroup(group.id).catch(() => null);
+        setSaving(false);
+        if (!res?.success) {
+          toast.error("Couldn't delete the group", res?.error ?? 'Check your connection and try again.');
+          return;
+        }
+        toast.success(`${group.name} is deleted`);
+        notifyDataChanged();
+        onHide();
+        onLeft?.();
+      },
+    });
+  };
+
   const save = async () => {
     if (!name.trim()) return setError('Name is required');
     setSaving(true);
@@ -171,23 +209,26 @@ export function GroupFormDialog({
       onHide={onHide}
       modal
       dismissableMask
+      draft={{ name, emoji, currency, memberEmail, pendingEmails }}
       style={{ width: '28rem' }}
     >
       <div className="flex flex-col gap-3 pt-1">
         <div className="flex items-center gap-2">
           <Dropdown
+            aria-label="Icon"
             value={emoji}
             onChange={(e) => { if (e.value !== null) setEmoji(e.value); }}
             options={EMOJI_CHOICES.map((x) => ({ label: x, value: x }))}
             className="w-20"
           />
-          <InputText value={name} onChange={(e) => setName(e.target.value)} placeholder="Group name" className="flex-1" />
+          <InputText value={name} onChange={(e) => setName(e.target.value)} placeholder="Group name" aria-label="Group name" className="flex-1" />
         </div>
 
         {!editing && (
           <div className="flex items-center gap-2">
             <span className="text-sm text-foreground w-20 shrink-0">Currency</span>
             <Dropdown
+              aria-label="Currency"
               value={currency}
               onChange={(e) => { if (e.value !== null) setCurrency(e.value); }}
               options={CURRENCIES.map((c) => ({ label: `${c.symbol} ${c.value}`, value: c.value }))}
@@ -206,6 +247,7 @@ export function GroupFormDialog({
                 <div className="flex items-center gap-1 shrink-0">
                   {isOwner ? (
                     <Dropdown
+                      aria-label={`Role of ${m.name}`}
                       value={m.role}
                       options={ROLE_OPTIONS}
                       className="w-28"
@@ -254,6 +296,7 @@ export function GroupFormDialog({
                 value={memberEmail}
                 onChange={(e) => setMemberEmail(e.target.value)}
                 placeholder="Partner's account email"
+                aria-label="Email of someone to add"
                 className="flex-1"
                 onKeyDown={(e) => e.key === 'Enter' && addPartner()}
               />
@@ -271,6 +314,24 @@ export function GroupFormDialog({
             />
           )}
         </div>
+
+        {editing && isOwner && (
+          <div className="flex flex-col gap-1 border-t border-border pt-3">
+            <Button
+              label={group!.isArchived ? 'Bring group back' : 'Archive group'}
+              text
+              className="min-h-11 self-start"
+              disabled={saving}
+              onClick={() => void setArchived(!group!.isArchived)}
+            />
+            <p className="px-3 text-xs text-muted-foreground">
+              {group!.isArchived
+                ? 'Everyone can add expenses again. Repeating ones start from today.'
+                : 'Hides it for everyone and stops repeating expenses. Balances stay, and you can bring it back.'}
+            </p>
+            <Button label="Delete group" text severity="danger" className="min-h-11 self-start" disabled={saving} onClick={confirmDelete} />
+          </div>
+        )}
 
         {error && <Message severity="error" text={error} />}
         <ControlGroup aria-label="Group actions" className="justify-end mt-1">

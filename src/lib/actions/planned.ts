@@ -8,6 +8,7 @@ import {
   createPlannedItem as dbCreatePlannedItem,
   updatePlannedItem as dbUpdatePlannedItem,
   deletePlannedItem as dbDeletePlannedItem,
+  purgePlannedItem,
 } from '@/lib/db/planned-items';
 import { resolveAnchor, compareYearMonths } from '@/lib/projection';
 import { expiredOverrideCutoff } from '@/lib/maintenance-utils';
@@ -332,7 +333,7 @@ export async function deleteRecurringItemOccurrenceOverride(
       return { success: false, error: 'Override not found' };
     }
 
-    await dbDeletePlannedItem(session.user.id, accountId, override.id);
+    await purgePlannedItem(session.user.id, accountId, override.id);
     updateTag(`user:${session.user.id}:account:${accountId}:planned`);
     await cleanupExpiredOverrides(accountId).catch(() => {});
     return { success: true };
@@ -375,7 +376,7 @@ export async function cleanupExpiredOverrides(
     );
 
     for (const item of expired) {
-      await dbDeletePlannedItem(session.user.id, accountId, item.id);
+      await purgePlannedItem(session.user.id, accountId, item.id);
     }
 
     if (expired.length > 0) {

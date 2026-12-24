@@ -1,7 +1,11 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
+import { useUrlParam } from '@/lib/hooks/use-url-param';
+import { getCurrentYearMonth, isYearMonth } from '@/lib/projection';
 import type { MonthlyProjection } from '@/types';
+
+const parseMonth = (value: string) => (isYearMonth(value) ? value : null);
 
 /**
  * Single source of truth for the cashflow page's month selection. Every
@@ -13,10 +17,8 @@ import type { MonthlyProjection } from '@/types';
  * the first forecast month (the anchor) that scroll-into-view targets use.
  */
 export function useMonthSelection(displayMonths: MonthlyProjection[], forecastMonths: MonthlyProjection[]) {
-    const [selectedMonth, setSelectedMonth] = useState(() => {
-        const now = new Date();
-        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    });
+    // In the address, so reload and Back keep the month.
+    const [selectedMonth, setSelectedMonth] = useUrlParam('month', parseMonth, getCurrentYearMonth());
 
     const months = useMemo(() => displayMonths.map((p) => p.yearMonth), [displayMonths]);
 
@@ -30,8 +32,7 @@ export function useMonthSelection(displayMonths: MonthlyProjection[], forecastMo
     // current month (past months remain reachable by scrolling up).
     const nowMonth = useMemo(() => {
         if (forecastMonths.length > 0) return forecastMonths[0].yearMonth;
-        const d = new Date();
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        return getCurrentYearMonth();
     }, [forecastMonths]);
 
     return { selectedMonth, setSelectedMonth, months, selectedProjection, nowMonth };

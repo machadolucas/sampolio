@@ -18,22 +18,16 @@ import { useTheme } from '@/components/providers/theme-provider';
 import { useToast } from '@/components/providers/toast-provider';
 import { formatCurrency, formatYearMonth, MONTHS } from '@/lib/constants';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
-import { getAccounts } from '@/lib/actions/accounts';
-import { getInvestmentAccounts, getContributions } from '@/lib/actions/investments';
-import { getReceivables, getRepayments } from '@/lib/actions/receivables';
-import { getDebts, getReferenceRates, getExtraPayments } from '@/lib/actions/debts';
-import { getProjection } from '@/lib/actions/projection';
+import { getCheckInEntities, getCheckInExpected } from '@/lib/actions/check-in';
 import {
     startReconciliationSession,
     createBalanceSnapshot,
     completeReconciliationSession,
     applyReconciliationBalances,
-    getLatestSnapshot,
-} from '@/lib/actions/reconciliation';
-import { expectedCashBalance, expectedInvestmentBalance, expectedReceivableBalance, expectedDebtState } from '@/lib/reconcile-prefill';
+  } from '@/lib/actions/reconciliation';
 import { useAppContext } from '@/components/layout/app-layout';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
-import type { FinancialAccount, InvestmentAccount, Receivable, Debt, EntityType, Currency } from '@/types';
+import type { EntityType, Currency } from '@/types';
 
 interface ReconcileWizardProps {
     visible: boolean;
@@ -88,10 +82,6 @@ export function ReconcileWizard({
 
     // Entity data
     const [entities, setEntities] = useState<EntityRow[]>([]);
-    // Full non-cash entities, kept for the engine-based expected prefill.
-    const sourceEntitiesRef = useRef<{ investments: InvestmentAccount[]; receivables: Receivable[]; debts: Debt[] }>({
-        investments: [], receivables: [], debts: [],
-    });
     const [sessionId, setSessionId] = useState<string | null>(null);
     const toast = useToast();
 
@@ -102,93 +92,70 @@ export function ReconcileWizard({
         setError('');
 
         try {
-            const [accountsResult, investmentsResult, receivablesResult, debtsResult] = await Promise.all([
-                getAccounts(),
-                getInvestmentAccounts(),
-                getReceivables(),
-                getDebts(),
-            ]);
-
-            // A missing part would silently leave balances out of the check-in.
-            if (![accountsResult, investmentsResult, receivablesResult, debtsResult].every((r) => r.success)) {
+            const res = await getCheckInEntities();
+            if (!res.success || !res.data) {
                 setLoadFailed(true);
                 return;
             }
-
+            const { accounts, investments, receivables, debts } = res.data;
             const rows: EntityRow[] = [];
-            sourceEntitiesRef.current = {
-                investments: investmentsResult.success && investmentsResult.data
-                    ? investmentsResult.data.filter((i: InvestmentAccount) => !i.isArchived) : [],
-                receivables: receivablesResult.success && receivablesResult.data
-                    ? receivablesResult.data.filter((r: Receivable) => !r.isArchived) : [],
-                debts: debtsResult.success && debtsResult.data
-                    ? debtsResult.data.filter((d: Debt) => !d.isArchived) : [],
-            };
 
             // Cash accounts
-            if (accountsResult.success && accountsResult.data) {
-                for (const account of accountsResult.data.filter((a: FinancialAccount) => !a.isArchived)) {
-                    const balance = account.startingBalance;
-                    rows.push({
-                        entityType: 'cash-account',
-                        entityId: account.id,
-                        name: account.name,
-                        currency: account.currency,
-                        expectedBalance: balance,
-                        actualBalance: balance,
-                        variance: 0,
-                    });
-                }
+            for (const account of accounts) {
+                const balance = account.startingBalance;
+                rows.push({
+                    entityType: 'cash-account',
+                    entityId: account.id,
+                    name: account.name,
+                    currency: account.currency,
+                    expectedBalance: balance,
+                    actualBalance: balance,
+                    variance: 0,
+                });
             }
 
             // Investments
-            if (investmentsResult.success && investmentsResult.data) {
-                for (const investment of investmentsResult.data.filter((i: InvestmentAccount) => !i.isArchived)) {
-                    const balance = investment.currentValuation ?? investment.startingValuation;
-                    rows.push({
-                        entityType: 'investment',
-                        entityId: investment.id,
-                        name: investment.name,
-                        currency: investment.currency,
-                        expectedBalance: balance,
-                        actualBalance: balance,
-                        variance: 0,
-                    });
-                }
+            for (const investment of investments) {
+                const balance = investment.currentValuation ?? investment.startingValuation;
+                rows.push({
+                    entityType: 'investment',
+                    entityId: investment.id,
+                    name: investment.name,
+                    currency: investment.currency,
+                    expectedBalance: balance,
+                    actualBalance: balance,
+                    variance: 0,
+                });
             }
 
             // Receivables
-            if (receivablesResult.success && receivablesResult.data) {
-                for (const receivable of receivablesResult.data.filter((r: Receivable) => !r.isArchived)) {
-                    const balance = receivable.currentBalance;
-                    rows.push({
-                        entityType: 'receivable',
-                        entityId: receivable.id,
-                        name: receivable.name,
-                        currency: receivable.currency,
-                        expectedBalance: balance,
-                        actualBalance: balance,
-                        variance: 0,
-                    });
-                }
+            for (const receivable of receivables) {
+                const balance = receivable.currentBalance;
+                rows.push({
+                    entityType: 'receivable',
+                    entityId: receivable.id,
+                    name: receivable.name,
+                    currency: receivable.currency,
+                    expectedBalance: balance,
+                    actualBalance: balance,
+                    variance: 0,
+                });
             }
 
             // Debts – stored and displayed as positive values;
             // the system handles the negative wealth impact internally.
-            if (debtsResult.success && debtsResult.data) {
-                for (const debt of debtsResult.data.filter((d: Debt) => !d.isArchived)) {
-                    rows.push({
-                        entityType: 'debt',
-                        entityId: debt.id,
-                        name: debt.name,
-                        currency: debt.currency,
-                        expectedBalance: debt.initialPrincipal,
-                        actualBalance: debt.initialPrincipal,
-                        variance: 0,
-                        remainingInstallments: debt.remainingInstallments ?? null,
-                        installmentAmount: debt.installmentAmount ?? null,
-                    });
-                }
+            for (const debt of debts) {
+                rows.push({
+                    entityType: 'debt',
+                    entityId: debt.id,
+                    name: debt.name,
+                    currency: debt.currency,
+                    expectedBalance: debt.initialPrincipal,
+                    actualBalance: debt.initialPrincipal,
+                    variance: 0,
+                    remainingInstallments: debt.remainingInstallments ?? null,
+                    installmentAmount: debt.installmentAmount ?? null,
+                });
             }
 
             setEntities(rows);
@@ -248,52 +215,12 @@ export function ReconcileWizard({
     // The actual is pre-filled to the same value, so confirming an untouched row
     // re-anchors at exactly what the projection already had and nothing moves.
     const refineExpectedBalances = useCallback(async () => {
-        if (entities.length === 0) return;
-        const { investments, receivables, debts } = sourceEntitiesRef.current;
-        const cashRows = entities.filter(e => e.entityType === 'cash-account');
-
-        type Refined = { expected: number; remainingInstallments?: number };
-        const expectedById = new Map<string, Refined>();
-        const safe = async (fn: () => Promise<void>) => {
-            try { await fn(); } catch { /* Non-fatal: keep the stored value for this row */ }
-        };
-
-        await Promise.all([
-            ...cashRows.map(row => safe(async () => {
-                const res = await getProjection(row.entityId);
-                if (res.success && res.data) {
-                    const expected = expectedCashBalance(res.data.monthly, selectedYearMonth);
-                    if (expected !== null) expectedById.set(row.entityId, { expected });
-                }
-            })),
-            ...investments.map(inv => safe(async () => {
-                const [contribs, snap] = await Promise.all([getContributions(inv.id), getLatestSnapshot('investment', inv.id)]);
-                if (!contribs.success || !snap.success) return;
-                expectedById.set(inv.id, {
-                    expected: expectedInvestmentBalance(inv, contribs.data ?? [], snap.data ?? null, selectedYearMonth),
-                });
-            })),
-            ...receivables.map(rec => safe(async () => {
-                const [repayments, snap] = await Promise.all([getRepayments(rec.id), getLatestSnapshot('receivable', rec.id)]);
-                if (!repayments.success || !snap.success) return;
-                expectedById.set(rec.id, {
-                    expected: expectedReceivableBalance(rec, repayments.data ?? [], snap.data ?? null, selectedYearMonth),
-                });
-            })),
-            ...debts.map(debt => safe(async () => {
-                const [rates, extras, snap] = await Promise.all([
-                    getReferenceRates(debt.id), getExtraPayments(debt.id), getLatestSnapshot('debt', debt.id),
-                ]);
-                if (!rates.success || !extras.success || !snap.success) return;
-                const state = expectedDebtState(debt, rates.data ?? [], extras.data ?? [], snap.data ?? null, selectedYearMonth);
-                expectedById.set(debt.id, { expected: state.principal, remainingInstallments: state.remainingInstallments });
-            })),
-        ]);
-
-        if (expectedById.size === 0) return;
+        const res = await getCheckInExpected(selectedYearMonth).catch(() => null);
+        const expectedById = res?.data;
+        if (!expectedById) return; // not fatal: the stored values stay
 
         setEntities(prev => prev.map(e => {
-            const refined = expectedById.get(e.entityId);
+            const refined = expectedById[e.entityId];
             if (!refined) return e;
             // The user hasn't edited anything yet at this point, so pre-fill the
             // actual to the projected value (zero variance until they change it).
@@ -307,7 +234,7 @@ export function ReconcileWizard({
                     : {}),
             };
         }));
-    }, [entities, selectedYearMonth]);
+    }, [selectedYearMonth]);
 
     const handleStartSession = async () => {
         setError('');
@@ -801,6 +728,7 @@ export function ReconcileWizard({
             visible={visible}
             onHide={onHide}
             header="Monthly Check-in"
+            draft={entities.map((e) => e.actualBalance)}
             style={{ width: '700px', maxWidth: '95vw' }}
             modal
             // No dismissableMask: a stray click outside must not discard the

@@ -20,8 +20,8 @@ import { MdAdd, MdGroups, MdChevronRight, MdInsights } from 'react-icons/md';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { GroupFormDialog } from '@/components/split/group-form-dialog';
-import { getMySplitGroups, getSplitGroupView, getSplitInsights } from '@/lib/actions/split-groups';
-import { getUserPreferences, updateSplitGroupOrder } from '@/lib/actions/user-preferences';
+import { getSplitListData } from '@/lib/actions/split-page';
+import { updateSplitGroupOrder } from '@/lib/actions/user-preferences';
 import { sortByPreferredOrder } from '@/lib/reorder-utils';
 import { aggregatePairwiseNets, type PersonNet } from '@/lib/split-insights';
 import { ChartExplain, type ReadCue } from '@/components/ui/chart-explain';
@@ -163,41 +163,36 @@ export default function SplitPage() {
 
   const fetchData = useCallback(async () => {
     if (!myId) return;
-    const loaded = await Promise.all([
-      getMySplitGroups(),
-      getUserPreferences(),
-      getSplitInsights(12),
-    ]).catch(() => null);
-    if (!loaded || !loaded[0].success || !loaded[0].data) {
-      // Keep the cards already on screen when a refetch fails.
-      setLoadFailed(true);
-      setLoaded(true);
-      return;
-    }
-    const [res, prefsRes, insRes] = loaded;
-    setLoadFailed(false);
-    const groups = res.data ?? [];
-    const lastSeen = prefsRes.success ? prefsRes.data?.splitLastSeenAt ?? {} : {};
-    // Never let a refetch overwrite an order the user is rearranging / saving.
-    if (prefsRes.success && !jigglingRef.current && pendingOrderSaves.current === 0) setOrder(prefsRes.data?.splitGroupOrder);
-    setInsights(insRes.success && insRes.data ? insRes.data : null);
-    const built = await Promise.all(
-      groups.map(async (g) => {
-        const view = await getSplitGroupView(g.id);
-        const balances = view.success ? view.data!.balances : [];
-        const myNetCents = balances.find((b) => b.userId === myId)?.netCents ?? 0;
-        const otherName = g.members.find((m) => m.userId !== myId)?.name ?? 'Members';
-        // Show a dot only against a baseline (a first-ever visit stamps one),
-        // consistent with the detail page's first-visit rule.
-        const seen = lastSeen[g.id];
-        const lastActivityAt = view.success ? view.data!.summary.lastActivityAt : undefined;
-        const hasNew = !!(seen && lastActivityAt && lastActivityAt > seen);
-        return { group: g, balances, myNetCents, otherName, hasNew };
-      }),
-    );
-    setCards(built);
+    const res = await getSplitListData().catch(() => null);
     setLoaded(true);
+    // Keep the cards already on screen when a refetch fails.
+    setLoadFailed(!res?.success);
+    if (!res?.success || !res.data) return;
+    const { views, lastSeenAt, insights: nextInsights, order: savedOrder } = res.data;
+    // Never let a refetch overwrite an order the user is rearranging / saving.
+    if (!jigglingRef.current && pendingOrderSaves.current === 0) setOrder(savedOrder);
+    setInsights(nextInsights);
+    setCards(views.map(({ group, balances, summary }) => {
+      // Show a dot only against a baseline (a first-ever visit stamps one),
+      // consistent with the detail page's first-visit rule.
+      const seen = lastSeenAt[group.id];
+      return {
+        group,
+        balances,
+        myNetCents: balances.find((b) => b.userId === myId)?.netCents ?? 0,
+        otherName: group.members.find((m) => m.userId !== myId)?.name ?? 'Members',
+        hasNew: !!(seen && summary.lastActivityAt && summary.lastActivityAt > seen),
+      };
+    }));
   }, [myId]);
+
+  // "Create a group" elsewhere leads here with ?new=1.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('new') !== '1') return;
+    setShowCreate(true);
+    window.history.replaceState(null, '', '/split');
+  }, []);
 
   // Split into two effects (see goals/page.tsx): the fetch effect only depends
   // on fetchData's own identity; registering the refresh callback depends on
@@ -207,7 +202,8 @@ export default function SplitPage() {
   useDataRefresh(fetchData);
 
   // Curated display order (identity when no order is set).
-  const displayCards = useMemo(() => sortByPreferredOrder(cards, (c) => c.group.id, order), [cards, order]);
+  const displayCards = useMemo(() => sortByPreferredOrder(cards.filter((c) => !c.group.isArchived), (c) => c.group.id, order), [cards, order]);
+  const archivedCards = useMemo(() => cards.filter((c) => c.group.isArchived), [cards]);
   const ids = useMemo(() => displayCards.map((c) => c.group.id), [displayCards]);
 
   const handleJiggleChange = useCallback(
@@ -271,7 +267,7 @@ export default function SplitPage() {
   const activeMonthCount = insights
     ? insights.months.filter((m) => Object.values(insights.spendByGroup[m] ?? {}).some((v) => v > 0)).length
     : 0;
-  const insightsCurrency: Currency = insights?.currencies[0] ?? cards[0]?.group.currency ?? 'EUR';
+  const insightsCurrency: Currency = insights?.currencies[0] ?? displayCards[0]?.group.currency ?? 'EUR';
   const insightsMixed = (insights?.currencies.length ?? 0) > 1;
 
   // Only a two-person group has one obvious counterparty; in a larger one the
@@ -427,6 +423,23 @@ export default function SplitPage() {
               })}
             </div>
           </div>
+
+          {archivedCards.length > 0 && (
+            <details className="rounded-xl border border-border bg-card px-4 py-1">
+              <summary className="flex min-h-11 cursor-pointer items-center font-medium">Archived groups ({archivedCards.length})</summary>
+              <ul className="divide-y divide-border pb-2">
+                {archivedCards.map((c) => (
+                  <li key={c.group.id}>
+                    <Link href={`/split/${c.group.id}`} className="flex min-h-12 items-center gap-3 py-2 no-underline hover:bg-muted">
+                      <span className="shrink-0 text-xl" aria-hidden>{c.group.emoji ?? '🧾'}</span>
+                      <span className="min-w-0 flex-1 truncate text-foreground">{c.group.name}</span>
+                      <span className="shrink-0 text-sm">{balanceLine(c)}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
 
           {/* Insights (spend + running net) */}
           <div>

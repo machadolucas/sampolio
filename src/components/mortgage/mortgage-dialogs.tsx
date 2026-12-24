@@ -158,7 +158,7 @@ export function EuriborUpdateDialog({
   const onFormSubmit = useFormSubmit(save, { disabled: saving });
 
   return (
-    <Dialog header="Update your Euribor rate" visible={visible} onHide={handleHide} style={{ width: '32rem' }}>
+    <Dialog header="Update your Euribor rate" draft={{ euribor, effectiveDate }} visible={visible} onHide={handleHide} style={{ width: '32rem' }}>
       <form onSubmit={onFormSubmit} noValidate>
       <p className="text-sm text-muted-foreground mb-3">
         Banks reset the 12-month Euribor once a year. Enter the new rate and your payments update automatically.
@@ -289,7 +289,7 @@ export function DriftAdjustmentDialog({
   const onFormSubmit = useFormSubmit(save, { disabled: saving });
 
   return (
-    <Dialog header="Correct a balance" visible={visible} onHide={onClose} style={{ width: '30rem' }}>
+    <Dialog header="Correct a balance" draft={{ loanId, yearMonth, actualBalance }} visible={visible} onHide={onClose} style={{ width: '30rem' }}>
       <form onSubmit={onFormSubmit} noValidate>
       <p className="text-sm text-muted-foreground mb-3">
         If your bank statement differs from our estimate, enter the real balance here. We&apos;ll re-anchor future projections to it.
@@ -383,7 +383,7 @@ export function ExtraPaymentDialog({
   const onFormSubmit = useFormSubmit(save, { disabled: saving });
 
   return (
-    <Dialog header="Make an extra payment" visible={visible} onHide={onClose} style={{ width: '30rem' }}>
+    <Dialog header="Make an extra payment" draft={{ loanId, date, amount, mode }} visible={visible} onHide={onClose} style={{ width: '30rem' }}>
       <form onSubmit={onFormSubmit} noValidate>
       <div className="space-y-3">
         <div>
@@ -510,7 +510,7 @@ export function MortgageMembersDialog({
   };
 
   return (
-    <Dialog header="Who can see this mortgage" visible={visible} onHide={onClose} style={{ width: '32rem' }}>
+    <Dialog header="Who can see this mortgage" draft={{ email, initialPayment, sharePercent, targetPercent }} visible={visible} onHide={onClose} style={{ width: '32rem' }}>
       <p className="text-sm text-muted-foreground mb-3">Both members can see and edit everything here — there&apos;s no privacy between you.</p>
       {/* Shared error slot at the top so role/remove failures are visible without scrolling. */}
       {error && <Message severity="error" text={error} className="w-full mb-3" />}

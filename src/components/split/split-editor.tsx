@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import { Check } from 'lucide-react';
 import { InputNumber } from '@/components/ui/input-number';
 import { Dropdown } from '@/components/ui/dropdown';
 import { SelectButton } from '@/components/ui/select-button';
@@ -117,21 +118,23 @@ export function SplitEditor({
   return (
     <div className="flex flex-col gap-3">
       {/* Presets — the common one-tap cases */}
-      <div className="flex flex-col gap-1.5">
+      <div role="group" aria-label="How to split it" className="flex flex-col gap-1.5">
         {presets.map((p) => {
           const active = p.key === value.preset;
           return (
             <button
               key={p.key}
               type="button"
+              aria-pressed={active}
               onClick={() => set({ preset: p.key })}
-              className={`text-left px-3 py-2 rounded-lg border text-sm transition-colors ${
+              className={`flex min-h-11 items-center justify-between gap-2 text-left px-3 py-2 rounded-lg border text-sm transition-colors ${
                 active
                   ? 'border-green-500 bg-green-50 text-green-800 dark:bg-green-900/30 dark:text-green-200'
                   : 'border-border text-foreground hover:bg-muted'
               }`}
             >
               {p.label}
+              {active && <Check size={16} className="shrink-0" aria-hidden />}
             </button>
           );
         })}
@@ -143,6 +146,7 @@ export function SplitEditor({
           <div className="flex items-center gap-2">
             <span className="text-sm text-muted-foreground w-16 shrink-0">Paid by</span>
             <Dropdown
+              aria-label="Paid by"
               value={value.payerId}
               onChange={(e) => { if (e.value !== null) set({ payerId: e.value }); }}
               options={memberOpts}
@@ -152,6 +156,7 @@ export function SplitEditor({
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm text-muted-foreground w-16 shrink-0">Split by</span>
             <SelectButton
+              aria-label="Split by"
               value={value.customMode}
               onChange={(e) => e.value && set({ customMode: e.value })}
               options={modeOptions}
@@ -173,6 +178,7 @@ export function SplitEditor({
                 <div key={m.userId} className="flex items-center gap-2">
                   <span className="text-sm flex-1 truncate">{m.userId === myId ? 'You' : m.name} owe{m.userId === myId ? '' : 's'}</span>
                   <InputNumber
+                    aria-label={`${m.userId === myId ? 'Your' : `${m.name}'s`} amount`}
                     value={value.amounts[m.userId] != null ? (value.amounts[m.userId] as number) : null}
                     onValueChange={(e) => set({ amounts: { ...value.amounts, [m.userId]: e.value ?? null } })}
                     mode="currency"
@@ -206,6 +212,7 @@ export function SplitEditor({
                 <div key={m.userId} className="flex items-center gap-2">
                   <span className="text-sm flex-1 truncate">{m.userId === myId ? 'You' : m.name}</span>
                   <InputNumber
+                    aria-label={`${m.userId === myId ? 'Your' : `${m.name}'s`} percentage`}
                     value={value.percents[m.userId] != null ? (value.percents[m.userId] as number) : null}
                     onValueChange={(e) => set({ percents: { ...value.percents, [m.userId]: e.value ?? null } })}
                     suffix=" %"

@@ -210,7 +210,7 @@ export function BudgetSetupWizard({
   const verdict = getVerdict(preview.budget, preview.feasibility);
 
   return (
-    <Dialog header="Plan a budget" visible={visible} onHide={onClose} style={{ width: '40rem' }} maximizable>
+    <Dialog header="Plan a budget" draft={{ name, destination, currency, startMonth, endMonth, lines, funding, includeIncome }} visible={visible} onHide={onClose} style={{ width: '40rem' }} maximizable>
       <Steps model={STEPS} activeIndex={step} readOnly className="mb-4" />
 
       {step === 0 && (

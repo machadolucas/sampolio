@@ -7,6 +7,7 @@ import { Tag } from '@/components/ui/tag';
 import { Button } from '@/components/ui/button';
 import { useTheme } from '@/components/providers/theme-provider';
 import { useAppContext } from '@/components/layout/app-layout';
+import { useIsMobile } from '@/lib/hooks/use-media-query';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import type { MonthlyProjection, Currency } from '@/types';
 import { MdHistory } from 'react-icons/md';
@@ -29,6 +30,7 @@ export function ProjectionTable({ displayMonths, nowMonth, selectedMonth, select
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const demoMasked = useAppContext()?.demoMasked ?? false;
+    const isMobile = useIsMobile();
     const desktopTableRef = useRef<HTMLDivElement>(null);
     const mobileListRef = useRef<HTMLDivElement>(null);
     const [showAllMonths, setShowAllMonths] = useState(false);
@@ -60,12 +62,13 @@ export function ProjectionTable({ displayMonths, nowMonth, selectedMonth, select
             scrollToNow(mobileListRef.current, '.cf-now-card');
         });
         return () => cancelAnimationFrame(id);
-    }, [displayMonths.length, nowMonth]);
+    }, [displayMonths.length, nowMonth, isMobile]);
 
     return (
         <>
+            {/* Only the layout in use is rendered: the months load after hydration. */}
             {/* Desktop: full table (default-scrolled to the current month) */}
-            <div className="hidden lg:block">
+            {!isMobile && <div>
                 <DataTable
                     scrollRef={desktopTableRef}
                     // Remount when demo mode flips: DataTable's memoized internals
@@ -129,10 +132,10 @@ export function ProjectionTable({ displayMonths, nowMonth, selectedMonth, select
                         body={(row) => formatCurrency(row.endingBalance, currency)}
                     />
                 </DataTable>
-            </div>
+            </div>}
 
             {/* Mobile: tappable card list (same data, default-scrolled to now) */}
-            <div className="lg:hidden max-h-[60vh] overflow-y-auto -mx-2 px-2 space-y-2" ref={mobileListRef}>
+            {isMobile && <div className="max-h-[60vh] overflow-y-auto -mx-2 px-2 space-y-2" ref={mobileListRef}>
                 {trimmed.map((row) => {
                     const active = row.yearMonth === selectedMonth;
                     return (
@@ -174,7 +177,7 @@ export function ProjectionTable({ displayMonths, nowMonth, selectedMonth, select
                         </button>
                     );
                 })}
-            </div>
+            </div>}
 
             {hiddenCount > 0 && (
                 <div className="text-center mt-2">

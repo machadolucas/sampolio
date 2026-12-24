@@ -17,7 +17,7 @@ import {
   createSplitExpense,
   updateSplitExpense,
 } from "@/lib/actions/split-groups";
-import { toCents } from "@/lib/split-utils";
+import { guessCategory, toCents } from "@/lib/split-utils";
 import { SPLIT_CATEGORIES } from "@/lib/constants";
 import {
   SplitEditor,
@@ -63,13 +63,15 @@ export function SplitExpenseDialog({
   const editing = !!expense;
   const toast = useToast();
   const busyRef = useRef(false);
+  const amountRef = useRef<HTMLInputElement>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const restoreDeleteFocusRef = useRef(false);
 
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState<number | null>(null);
   const [draft, setDraft] = useState<SplitDraft>(() => emptyDraft(myId));
-  const [category, setCategory] = useState("General");
+  // Empty = guessed from the description until the user picks one.
+  const [category, setCategory] = useState("");
   const [date, setDate] = useState<Date>(new Date());
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
@@ -96,7 +98,7 @@ export function SplitExpenseDialog({
       setTitle("");
       setAmount(null);
       setDraft(emptyDraft(myId));
-      setCategory("General");
+      setCategory("");
       setDate(new Date());
       setNote("");
     }
@@ -112,7 +114,9 @@ export function SplitExpenseDialog({
     }
   }, [deleting, visible]);
 
-  const save = async () => {
+  const effectiveCategory = category || (title.trim() && guessCategory(title)) || "General";
+
+  const save = async (addAnother = false) => {
     if (busyRef.current) return;
     if (!title.trim()) return setError("Add a description");
     if (!amount || amount <= 0) return setError("Add an amount");
@@ -128,7 +132,7 @@ export function SplitExpenseDialog({
     setError("");
     const payload = {
       title: title.trim(),
-      category,
+      category: effectiveCategory,
       amountCents: toCents(amount),
       date: isoFromDate(date),
       note: note.trim() || undefined,
@@ -146,7 +150,16 @@ export function SplitExpenseDialog({
       }
       onSaved(res.data);
       notifyDataChanged();
-      onHide();
+      if (!addAnother) {
+        onHide();
+        return;
+      }
+      // Same day and split for the next receipt; only what it was and cost change.
+      setTitle("");
+      setAmount(null);
+      setCategory("");
+      setNote("");
+      requestAnimationFrame(() => amountRef.current?.focus());
     } catch (e) {
       const message = e instanceof Error ? e.message : "Please try again.";
       setError(message);
@@ -186,17 +199,20 @@ export function SplitExpenseDialog({
       maximized={isMobile}
       modal
       dismissableMask
+      draft={{ title, amount, draft, category, date, note }}
       style={{ width: "32rem" }}
       footer={
         <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2">
           {editing && onDelete && <Button ref={deleteButtonRef} label="Delete expense" severity="danger" outlined loading={deleting} disabled={saving} onClick={remove} className="mr-auto" />}
           <Button label="Cancel" text onClick={() => { if (!busyRef.current) onHide(); }} disabled={saving || deleting} />
-          <Button label={editing ? "Save" : "Add"} severity="success" loading={saving} disabled={deleting} onClick={save} />
+          {!editing && <Button label="Save & add another" outlined disabled={saving} onClick={() => void save(true)} />}
+          <Button label="Save" severity="success" loading={saving} disabled={deleting} onClick={() => void save()} />
         </div>
       }
     >
       <div className="flex flex-col gap-3 pt-1">
         <InputNumber
+          inputRef={amountRef}
           value={amount}
           onValueChange={(e) => setAmount(e.value ?? null)}
           mode="currency"
@@ -228,7 +244,7 @@ export function SplitExpenseDialog({
         <div className="flex items-center gap-2 border-t pt-3 border-border">
           <span className="text-sm text-muted-foreground w-20 shrink-0">Category</span>
           <Dropdown
-            value={category}
+            value={effectiveCategory}
             aria-label="Category"
             onChange={(e) => {
               if (e.value !== null) setCategory(e.value);

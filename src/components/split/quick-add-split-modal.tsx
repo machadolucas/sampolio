@@ -283,6 +283,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
         closable={!saving && !confirmingLink}
         modal
         dismissableMask
+        draft={review ? undefined : { title, amountState, draft, date, category }}
         style={{ width: '32rem' }}
         contentClassName="pt-2"
         footer={
@@ -347,8 +348,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
         ) : noGroups ? (
           <div className="py-6 text-center text-muted-foreground">
             {error ? <Message severity="error" text={error} /> : <p className="mb-3">You don&apos;t have a split group yet.</p>}
-            <Button label="Create a group" icon={<MdAdd />} onClick={onHide} link />
-            <p className="text-sm text-muted-foreground mt-1">Head to the Split tab to create one.</p>
+            <Button label="Create a group" icon={<MdAdd />} onClick={() => { onHide(); router.push('/split?new=1'); }} />
           </div>
         ) : (
           <div className="flex flex-col gap-4">
@@ -356,6 +356,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <span className="shrink-0">With you and:</span>
               <Dropdown
+                aria-label="Group"
                 value={groupId}
                 onChange={(e) => { if (e.value !== null) setGroupId(e.value); }}
                 options={groups.map((g) => ({ label: `${g.emoji ? g.emoji + ' ' : ''}${g.name}`, value: g.id }))}
@@ -383,6 +384,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
                 keyboard opens straight onto the number people care about most. */}
             <InputNumber
               inputRef={amountRef}
+              aria-label="Amount"
               value={amountState}
               onValueChange={(e) => setAmount(e.value ?? null)}
               mode="currency"
@@ -406,6 +408,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="What was it for?"
+              aria-label="Description"
               className="w-full text-lg"
             />
 
@@ -426,11 +429,12 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
               <div className="animate-fade-in flex flex-col gap-3 border-t pt-3 border-border">
                 <div className="flex items-center gap-2">
                   <span className="text-sm text-muted-foreground w-20 shrink-0">Date</span>
-                  <Calendar value={date} onChange={(e) => e.value && setDate(e.value as Date)} dateFormat="dd.mm.yy" className="flex-1 min-w-0" />
+                  <Calendar aria-label="Date" value={date} onChange={(e) => e.value && setDate(e.value as Date)} dateFormat="dd.mm.yy" className="flex-1 min-w-0" />
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-sm text-muted-foreground w-20 shrink-0">Category</span>
                   <Dropdown
+                    aria-label="Category"
                     value={effectiveCategory}
                     onChange={(e) => { if (e.value !== null) setCategory(e.value); }}
                     options={SPLIT_CATEGORIES.filter((c) => c !== 'Payment')}

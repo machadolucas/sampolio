@@ -69,7 +69,7 @@ export function GoalDialog({
     watch,
     getValues,
     setValue,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<GoalFormData>({
     resolver: zodResolver(goalSchema),
     defaultValues: {
@@ -226,6 +226,7 @@ export function GoalDialog({
 
   return (
     <Dialog
+      draft={isDirty}
       header={goal ? 'Edit goal' : 'New goal'}
       visible={visible}
       onHide={onHide}

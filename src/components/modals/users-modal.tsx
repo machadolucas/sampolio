@@ -385,6 +385,7 @@ export function UsersModal({ visible, onHide }: UsersModalProps) {
         visible={dialogVisible}
         onHide={() => setDialogVisible(false)}
         header={editingUser ? 'Edit User' : 'New User'}
+        draft={formData}
         style={{ width: '450px' }}
         modal
       >

@@ -176,18 +176,6 @@ function invalidateForMembers(mortgage: SharedMortgage): void {
 // READS
 // ============================================================
 
-export async function getMyMortgages(): Promise<ApiResponse<SharedMortgage[]>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const mortgages = await cachedGetMortgagesForUser(session.user.id);
-    return { success: true, data: mortgages };
-  } catch (error) {
-    console.error('Get mortgages error:', error);
-    return { success: false, error: 'Failed to fetch mortgages' };
-  }
-}
-
 export async function getMortgage(mortgageId: string): Promise<ApiResponse<SharedMortgage>> {
   return guarded('Get mortgage', 'Failed to load mortgage', async () => {
     const loaded = await loadMortgageForMember(mortgageId);
@@ -205,16 +193,20 @@ export type MortgageProjectionInputsResult = {
   actuals: MortgageActualEntry[];
 };
 
-export async function getMortgageProjectionInputs(
-  mortgageId: string
-): Promise<ApiResponse<MortgageProjectionInputsResult>> {
-  return guarded('Get mortgage projection inputs', 'Failed to load mortgage', async () => {
-    const loaded = await loadMortgageForMember(mortgageId);
-    if (!loaded.ok) return { success: false, error: loaded.error };
-    const data = await cachedGetMortgageProjectionData(mortgageId);
-    if (!data) return { success: false, error: 'Mortgage not found' };
-    return { success: true, data };
-  });
+/** The user's active mortgage with everything its page calculates from; null without one. */
+export async function getMortgagePage(): Promise<ApiResponse<MortgageProjectionInputsResult | null>> {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    // The list holds only mortgages this user is a member of.
+    const active = (await cachedGetMortgagesForUser(session.user.id)).find((m) => !m.isArchived);
+    if (!active) return { success: true, data: null };
+    const data = await cachedGetMortgageProjectionData(active.id);
+    return data ? { success: true, data } : { success: false, error: 'Mortgage not found' };
+  } catch (error) {
+    console.error('Get mortgage page error:', error);
+    return { success: false, error: 'Failed to load mortgage' };
+  }
 }
 
 /** Aggregated equity/liability for the logged-in member across all their mortgages (for Overview KPIs). */

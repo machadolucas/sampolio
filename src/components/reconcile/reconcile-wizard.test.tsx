@@ -10,20 +10,9 @@ const ok = <T,>(data: T) => Promise.resolve({ success: true, data });
 const account = createMockAccount({ id: 'acc-1', name: 'Main Checking' });
 const investment = createMockInvestment({ id: 'inv-1', name: 'Index Fund' });
 
-vi.mock('@/lib/actions/accounts', () => ({
-  getAccounts: vi.fn(() => ok([account])),
-}));
-vi.mock('@/lib/actions/investments', () => ({
-  getInvestmentAccounts: vi.fn(() => ok([investment])),
-}));
-vi.mock('@/lib/actions/receivables', () => ({
-  getReceivables: vi.fn(() => ok([])),
-}));
-vi.mock('@/lib/actions/debts', () => ({
-  getDebts: vi.fn(() => ok([])),
-}));
-vi.mock('@/lib/actions/projection', () => ({
-  getProjection: vi.fn(() => ok({ monthly: [] })),
+vi.mock('@/lib/actions/check-in', () => ({
+  getCheckInEntities: vi.fn(() => ok({ accounts: [account], investments: [investment], receivables: [], debts: [] })),
+  getCheckInExpected: vi.fn(() => ok({})),
 }));
 vi.mock('@/lib/actions/reconciliation', () => ({
   startReconciliationSession: vi.fn(() => ok({ id: 'session-1' })),

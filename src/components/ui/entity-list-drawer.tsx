@@ -3,7 +3,7 @@ import { TriangleAlert as UiWarningIcon } from 'lucide-react';
 
 import { useState, useEffect, useCallback, useId, useRef } from 'react';
 import { Button } from '@/components/ui/button';
-import { Dialog } from '@/components/ui/dialog';
+import { Dialog, useDialogDraft } from '@/components/ui/dialog';
 import { Sidebar } from '@/components/ui/sheet';
 import { InputText } from '@/components/ui/input-text';
 import { InputNumber } from '@/components/ui/input-number';
@@ -136,6 +136,7 @@ function AccountForm({ account, onSave, onCancel }: {
         } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
     };
 
+    useDialogDraft({ name, currency, startingBalance, startingDate, planningHorizonMonths, customEndDate, showAdvanced });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -220,6 +221,7 @@ function InvestmentForm({ investment, onSave, onCancel }: { investment: Investme
         } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
     };
 
+    useDialogDraft({ name, description, currency, startingValuation, valuationDate, annualGrowthRate });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -305,6 +307,7 @@ function ContributionForm({ investmentId, contribution, currency, onSave, onCanc
         } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
     };
 
+    useDialogDraft({ contribType, contribKind, amount, scheduledDate, startDate, endDate, frequency, description, isActive });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -399,6 +402,7 @@ function ReceivableForm({ receivable, onSave, onCancel }: { receivable: Receivab
         } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
     };
 
+    useDialogDraft({ name, description, currency, initialPrincipal, startDate, hasInterest, annualInterestRate, expectedMonthlyRepayment, note });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -486,6 +490,7 @@ function RepaymentForm({ receivableId, currency, onSave, onCancel }: { receivabl
         } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
     };
 
+    useDialogDraft({ date, amount, description });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -565,6 +570,7 @@ function DebtForm({ debt, onSave, onCancel }: { debt: Debt | null; onSave: () =>
         } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
     };
 
+    useDialogDraft({ name, description, currency, debtType, initialPrincipal, startDate, interestModelType, fixedInterestRate, referenceRateMargin, monthlyPayment, installmentAmount, totalInstallments });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -678,6 +684,7 @@ function ReferenceRateForm({ debtId, onSave, onCancel }: { debtId: string; onSav
         } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
     };
 
+    useDialogDraft({ yearMonth, rate });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -724,6 +731,7 @@ function ExtraPaymentForm({ debtId, currency, onSave, onCancel }: { debtId: stri
         } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
     };
 
+    useDialogDraft({ date, amount, description });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (

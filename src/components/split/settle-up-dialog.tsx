@@ -3,18 +3,19 @@
 import { ControlGroup } from '@/components/ui/page-header';
 
 import { useMemo, useState } from 'react';
+import { parseISO } from 'date-fns';
 import { Dialog } from '@/components/ui/dialog';
 import { InputNumber } from '@/components/ui/input-number';
 import { Dropdown } from '@/components/ui/dropdown';
 import { Calendar } from '@/components/ui/calendar';
 import { Button } from '@/components/ui/button';
 import { Message } from '@/components/ui/message';
-import { recordSettleUp } from '@/lib/actions/split-groups';
+import { recordSettleUp, updateSplitPayment } from '@/lib/actions/split-groups';
 import { formatCents } from '@/lib/constants';
 import { paymentsInvolving, suggestSettleUp, toCents, type SettleUpSuggestion } from '@/lib/split-utils';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useUserProfiles } from '@/lib/hooks/use-user-profiles';
-import type { Currency, SplitExpense, SplitGroupMember, SplitMemberBalance } from '@/types';
+import type { Currency, SplitExpense, SplitGroupMember, SplitMemberBalance, SplitPayment } from '@/types';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import { useOnOpen } from '@/lib/hooks/use-on-open';
 
@@ -26,6 +27,7 @@ export function SettleUpDialog({
   currency,
   myId,
   balances,
+  payment,
   onSaved,
 }: {
   visible: boolean;
@@ -35,6 +37,8 @@ export function SettleUpDialog({
   currency: Currency;
   myId: string;
   balances: SplitMemberBalance[];
+  /** Correct this payment instead of recording a new one. */
+  payment?: SplitPayment;
   onSaved: (saved?: SplitExpense) => void;
 }) {
   const [fromUserId, setFromUserId] = useState('');
@@ -53,6 +57,12 @@ export function SettleUpDialog({
   // Prefill a payment that really settles something: the viewer's own first,
   // else any other open one in the group.
   useOnOpen(visible, () => {
+    setError('');
+    if (payment) {
+      applyPayment(payment);
+      setDate(parseISO(payment.date));
+      return;
+    }
     const suggested = paymentsInvolving(balances, myId)[0] ?? suggestSettleUp(balances)[0];
     if (suggested) {
       applyPayment(suggested);
@@ -62,11 +72,11 @@ export function SettleUpDialog({
       setAmount(null);
     }
     setDate(new Date());
-    setError('');
-  });
+  }, payment?.id);
 
   // With several people there can be several payments left; offer them all.
-  const suggestions = useMemo(() => (members.length > 2 ? suggestSettleUp(balances) : []), [members.length, balances]);
+  const suggestions = useMemo(() => (!payment && members.length > 2 ? suggestSettleUp(balances) : []), [payment, members.length, balances]);
+  const fromBank = !!payment?.bankLink;
   const nameOf = (id: string) => (id === myId ? 'You' : (members.find((m) => m.userId === id)?.name ?? 'Someone'));
 
   const profiles = useUserProfiles(members.map((m) => m.userId));
@@ -86,21 +96,30 @@ export function SettleUpDialog({
     if (fromUserId === toUserId) return setError('Payer and payee must differ');
     setSaving(true);
     setError('');
-    const res = await recordSettleUp(groupId, {
+    const input = {
       fromUserId,
       toUserId,
       amountCents: toCents(amount),
       date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
-    });
+    };
+    const res = await (payment ? updateSplitPayment(groupId, payment.id, input) : recordSettleUp(groupId, input)).catch(() => null);
     setSaving(false);
-    if (!res.success) return setError(res.error ?? 'Failed to record');
+    if (!res?.success) return setError(res?.error ?? "Couldn't save. Check your connection and try again.");
     onSaved(res.data);
     notifyDataChanged();
     onHide();
   };
 
   return (
-    <Dialog header="Record a payment" visible={visible} onHide={onHide} modal dismissableMask style={{ width: '26rem' }}>
+    <Dialog
+      header={payment ? 'Edit payment' : 'Record a payment'}
+      visible={visible}
+      onHide={onHide}
+      modal
+      dismissableMask
+      draft={{ fromUserId, toUserId, amount, date }}
+      style={{ width: '26rem' }}
+    >
       <div className="flex flex-col gap-3 pt-1">
         {suggestions.length > 1 && (
           <div role="group" aria-label="Suggested payments" className="flex flex-col gap-1.5">
@@ -126,6 +145,7 @@ export function SettleUpDialog({
         )}
         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <Dropdown
+            aria-label="Who paid"
             value={fromUserId}
             onChange={(e) => { if (e.value !== null) setFromUserId(e.value); }}
             options={opts}
@@ -135,6 +155,8 @@ export function SettleUpDialog({
           />
           <span className="text-xs text-muted-foreground text-center shrink-0 sm:px-1">paid</span>
           <Dropdown
+            aria-label="Who received it"
+            disabled={fromBank}
             value={toUserId}
             onChange={(e) => { if (e.value !== null) setToUserId(e.value); }}
             options={opts}
@@ -144,6 +166,8 @@ export function SettleUpDialog({
           />
         </div>
         <InputNumber
+          aria-label="Amount"
+          disabled={fromBank}
           value={amount}
           onValueChange={(e) => setAmount(e.value ?? null)}
           mode="currency"
@@ -152,14 +176,15 @@ export function SettleUpDialog({
           className="w-full"
           inputClassName="w-full text-xl font-semibold"
         />
+        {fromBank && <p className="-mt-1 text-xs text-muted-foreground">The amount and who received it come from the bank.</p>}
         <div className="flex items-center gap-2">
           <span className="text-sm text-foreground w-12 shrink-0">Date</span>
-          <Calendar value={date} onChange={(e) => e.value && setDate(e.value as Date)} dateFormat="dd.mm.yy" className="flex-1" />
+          <Calendar aria-label="Date" value={date} onChange={(e) => e.value && setDate(e.value as Date)} dateFormat="dd.mm.yy" className="flex-1" />
         </div>
         {error && <Message severity="error" text={error} />}
         <ControlGroup aria-label="Settlement actions" className="justify-end mt-1">
           <Button label="Cancel" text onClick={onHide} disabled={saving} />
-          <Button label="Record payment" severity="success" loading={saving} onClick={save} />
+          <Button label={payment ? 'Save' : 'Record payment'} severity="success" loading={saving} onClick={save} />
         </ControlGroup>
       </div>
     </Dialog>

@@ -21,7 +21,7 @@ import { formatCurrency, formatYearMonth, formatDayMonth } from '@/lib/constants
 import { MdHouse, MdPercent, MdMoreVert, MdFlag } from 'react-icons/md';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
-import { getMyMortgages, getMortgageProjectionInputs, deleteMortgage, revertMortgageMonth } from '@/lib/actions/shared-mortgages';
+import { getMortgagePage, deleteMortgage, revertMortgageMonth } from '@/lib/actions/shared-mortgages';
 import type { MortgageProjectionInputsResult } from '@/lib/actions/shared-mortgages';
 import { calculateMortgageProjection, getMortgageStartDate, getPayoffMonth } from '@/lib/mortgage-projection';
 import { isEuriborUpdateDue, suggestRateMonth } from '@/lib/mortgage-utils';
@@ -37,6 +37,7 @@ import { LoanTermsDialog } from '@/components/mortgage/mortgage-terms-dialog';
 import { MortgageMonthExplainer, type ExplainTarget } from '@/components/mortgage/mortgage-month-explainer';
 import { EuriborUpdateDialog, DriftAdjustmentDialog, ExtraPaymentDialog, MortgageMembersDialog } from '@/components/mortgage/mortgage-dialogs';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { oneOf, useUrlParam } from '@/lib/hooks/use-url-param';
 // The mortgage page renders seven Chart.js charts. Code-split them into a single
 // shared lazy chunk (same module specifier → one shared chunk) so they don't
 // inflate the page's initial JS; a short placeholder holds each chart's height.
@@ -62,6 +63,9 @@ const HORIZON_OPTIONS = [
   { label: '5Y', value: '5y' },
   { label: 'All', value: 'custom' },
 ];
+const parseHorizon = oneOf<TimeHorizon>('6m', '1y', '3y', '5y', 'custom');
+const TABS = ['overview', 'charts', 'schedule', 'tools'] as const;
+const parseTab = oneOf(...TABS);
 const HORIZON_MONTHS: Record<string, number> = { '6m': 6, '1y': 12, '3y': 36, '5y': 60 };
 
 function ChartCard({ title, children }: { title: string; children: React.ReactNode }) {
@@ -94,7 +98,7 @@ function MortgagePageInner() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [inputs, setInputs] = useState<MortgageProjectionInputsResult | null>(null);
-  const [horizon, setHorizon] = useState<TimeHorizon>('5y');
+  const [horizon, setHorizon] = useUrlParam<TimeHorizon>('range', parseHorizon, '5y');
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [euriborOpen, setEuriborOpen] = useState(false);
@@ -107,7 +111,9 @@ function MortgagePageInner() {
   const [reconcileYM, setReconcileYM] = useState<string | null>(null);
   // In-page tab (Overview / Charts / Schedule / Tools) — segments the former
   // ~7 000px mobile scroll.
-  const [activeTab, setActiveTab] = useState(0);
+  const [tab, setTab] = useUrlParam('tab', parseTab, 'overview');
+  const activeTab = TABS.indexOf(tab);
+  const setActiveTab = (index: number) => setTab(TABS[index]);
 
   const currentMonth = getCurrentYearMonth();
   const hasLoadedOnce = useRef(false);
@@ -116,23 +122,11 @@ function MortgagePageInner() {
   const fetchData = useCallback(async () => {
     if (!hasLoadedOnce.current) setIsLoading(true);
     try {
-      const res = await getMyMortgages();
+      const res = await getMortgagePage();
       // A failed (re)load keeps what is on screen rather than showing the
       // "set up your mortgage" empty state.
-      if (!res.success) {
-        setLoadFailed(true);
-        return;
-      }
-      let failed = false;
-      const active = res.data ? res.data.filter((m) => !m.isArchived) : [];
-      if (active.length === 0) {
-        setInputs(null);
-      } else {
-        const inputRes = await getMortgageProjectionInputs(active[0].id);
-        if (inputRes.success && inputRes.data) setInputs(inputRes.data);
-        else failed = true;
-      }
-      setLoadFailed(failed);
+      setLoadFailed(!res.success);
+      if (res.success) setInputs(res.data ?? null);
     } catch (err) {
       console.error('Failed to load mortgage:', err);
       setLoadFailed(true);

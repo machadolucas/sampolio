@@ -463,6 +463,7 @@ function ExpenseEditDialog({
 
   return (
     <Dialog
+      draft={{ date, description, amount, category, sourceId, note }}
       header="Edit expense"
       visible={!!entry}
       onHide={onHide}

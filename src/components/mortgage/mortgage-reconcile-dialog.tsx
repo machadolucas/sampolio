@@ -111,6 +111,7 @@ export function MortgageReconcileDialog({
 
   return (
     <Dialog
+      draft={drafts}
       header={`Reconcile ${label}`}
       visible={visible}
       onHide={onClose}

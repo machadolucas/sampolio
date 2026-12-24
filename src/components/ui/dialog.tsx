@@ -1,8 +1,9 @@
 'use client';
 import { Dialog as Primitive } from '@base-ui/react/dialog';
 import { Maximize2, Minimize2, X } from 'lucide-react';
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Button } from './button';
+import { requestConfirmation } from './confirmation';
 import { cn } from './cn';
 export interface DialogProps {
   visible: boolean;
@@ -27,8 +28,23 @@ export interface DialogProps {
   breakpoints?: Record<string, string>;
   position?: string;
   id?: string;
+  /**
+   * The form's current values (or react-hook-form's `isDirty`). When they differ
+   * from what they were at the first tap or key press, closing with X, Escape or
+   * a tap outside asks before throwing them away. A Cancel button just calls
+   * `onHide`: it already says what it does.
+   */
+  draft?: unknown;
   'aria-label'?: string;
 }
+const DraftContext = createContext<((draft: unknown) => void) | null>(null);
+
+/** `draft` for a form component rendered inside a Dialog that doesn't own its state. */
+export function useDialogDraft(draft: unknown): void {
+  const report = useContext(DraftContext);
+  useEffect(() => { report?.(draft); });
+}
+
 export function Dialog({
   visible,
   onHide,
@@ -46,9 +62,25 @@ export function Dialog({
   closeOnEscape = true,
   closable = true,
   id,
+  draft,
   'aria-label': label,
 }: DialogProps) {
   const [max, setMax] = useState(false);
+  // Compared from the first interaction, not from opening: forms fill in
+  // defaults right after they open.
+  const untouched = useRef<string | null>(null);
+  const current = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (draft !== undefined) current.current = JSON.stringify(draft);
+    if (!visible) {
+      untouched.current = null;
+      current.current = undefined;
+    }
+  });
+  const report = useCallback((inner: unknown) => { current.current = JSON.stringify(inner); }, []);
+  const noteInteraction = () => {
+    untouched.current ??= current.current ?? null;
+  };
   const full = maximized ?? max;
   return (
     <Primitive.Root
@@ -63,6 +95,19 @@ export function Dialog({
             details.cancel();
             return;
           }
+          if (untouched.current !== null && untouched.current !== current.current) {
+            details.cancel();
+            void requestConfirmation({
+              header: 'Discard your changes?',
+              message: 'What you filled in is not saved.',
+              acceptLabel: 'Discard',
+              rejectLabel: 'Keep editing',
+              severity: 'danger',
+            }).then((discard) => {
+              if (discard) onHide();
+            });
+            return;
+          }
           onHide();
         }
       }}
@@ -73,6 +118,8 @@ export function Dialog({
           id={id}
           aria-label={header ? undefined : (label ?? 'Dialog')}
           aria-describedby={undefined}
+          onPointerDownCapture={noteInteraction}
+          onKeyDownCapture={noteInteraction}
           className={cn('ui-dialog', full && 'ui-dialog-maximized', className)}
           style={full ? undefined : style}
         >
@@ -112,7 +159,7 @@ export function Dialog({
             className={cn('ui-dialog-content', contentClassName)}
             style={contentStyle}
           >
-            {children}
+            <DraftContext.Provider value={report}>{children}</DraftContext.Provider>
           </div>
           {footer && <footer className="ui-dialog-footer">{footer}</footer>}
         </Primitive.Popup>

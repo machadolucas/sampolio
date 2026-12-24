@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useCallback } from 'react';
 import ReactEChartsCore from 'echarts-for-react/lib/core';
 import * as echarts from 'echarts/core';
 import type { EChartsType } from 'echarts/core';
@@ -46,6 +46,8 @@ interface CashflowWaterfallChartProps {
     /** The current calendar month ("YYYY-MM"); used only by the plain-words
      *  description. Falls back to the first forecast month when omitted. */
     nowMonth?: string;
+    /** Tap anywhere in a month's column. */
+    onSelectMonth?: (month: string) => void;
 }
 
 /**
@@ -56,7 +58,7 @@ interface CashflowWaterfallChartProps {
  * - Overlaid transparent income (green) and expense (red) indicator bars
  * - Balance line tracking the ending balance over time
  */
-export function CashflowWaterfallChart({ data, currency, height = '420px', nowMonth }: CashflowWaterfallChartProps) {
+export function CashflowWaterfallChart({ data, currency, height = '420px', nowMonth, onSelectMonth }: CashflowWaterfallChartProps) {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const { demoMasked } = useAppContext() ?? {};
@@ -273,6 +275,22 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
     const chartRef = useRef<ReactEChartsCore>(null);
     const getChart = useCallback(() => chartRef.current?.getEchartsInstance() ?? null, []);
 
+    // The whole column is the target, not only the bar inside it.
+    const selectRef = useRef<(index: number) => void>(() => {});
+    useEffect(() => {
+        selectRef.current = (index) => {
+            const month = data[index]?.yearMonth;
+            if (month) onSelectMonth?.(month);
+        };
+    });
+    const onChartReady = useCallback((chart: EChartsType) => {
+        chart.getZr().on('click', ({ offsetX, offsetY }: { offsetX: number; offsetY: number }) => {
+            const point = [offsetX, offsetY];
+            if (!chart.containPixel('grid', point)) return;
+            selectRef.current(Math.round(chart.convertFromPixel({ gridIndex: 0 }, point)[0]));
+        });
+    }, []);
+
     const resolvedNow = nowMonth ?? data.find((m) => !m.isActual)?.yearMonth ?? data[0]?.yearMonth ?? '';
 
     const description = useMemo(() => {
@@ -355,6 +373,7 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
             <ReactEChartsCore
                 key={demoMasked ? 'masked' : 'plain'}
                 ref={chartRef}
+                onChartReady={onSelectMonth ? onChartReady : undefined}
                 echarts={echarts}
                 option={option}
                 style={{ height, width: '100%' }}

@@ -1,52 +1,49 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent } from '@testing-library/react';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '@/test/render';
 import { createMockAccount } from '@/test/mocks';
-import { getUserPreferences } from '@/lib/actions/user-preferences';
+import { getCashflowItems, type CashflowItemsData } from '@/lib/actions/cashflow-page';
+import { deleteRecurringItemOccurrenceOverride, upsertRecurringItemOccurrenceOverride } from '@/lib/actions/planned';
+import { createRecurringItem, updateRecurringItem } from '@/lib/actions/recurring';
 import { CashflowItemModal } from './cashflow-item-modal';
 
 const ok = <T,>(data: T) => Promise.resolve({ success: true, data });
 
 vi.mock('@/lib/actions/recurring', () => ({
-  getRecurringItems: vi.fn(() => ok([])),
   createRecurringItem: vi.fn(() => ok({})),
   updateRecurringItem: vi.fn(() => ok({})),
   deleteRecurringItem: vi.fn(() => ok(undefined)),
 }));
 vi.mock('@/lib/actions/planned', () => ({
-  getPlannedItems: vi.fn(() => ok([])),
   createPlannedItem: vi.fn(() => ok({})),
   updatePlannedItem: vi.fn(() => ok({})),
   deletePlannedItem: vi.fn(() => ok(undefined)),
+  upsertRecurringItemOccurrenceOverride: vi.fn(() => ok({})),
+  deleteRecurringItemOccurrenceOverride: vi.fn(() => ok(null)),
 }));
 vi.mock('@/lib/actions/salary', () => ({
-  getSalaryConfigs: vi.fn(() => ok([])),
   createSalaryConfig: vi.fn(() => ok({})),
   updateSalaryConfig: vi.fn(() => ok({})),
   deleteSalaryConfig: vi.fn(() => ok(undefined)),
 }));
 vi.mock('@/lib/actions/taxed-income', () => ({
-  getTaxedIncomes: vi.fn(() => ok([])),
   createTaxedIncome: vi.fn(() => ok({})),
   updateTaxedIncome: vi.fn(() => ok({})),
   deleteTaxedIncome: vi.fn(() => ok(undefined)),
 }));
-vi.mock('@/lib/actions/user-preferences', () => ({
-  getUserPreferences: vi.fn(() => ok({})),
-}));
-vi.mock('@/lib/actions/bank', () => ({
-  getCreditCardOptions: vi.fn(() => ok([])),
-}));
-vi.mock('@/components/providers/toast-provider', () => ({
-  useToast: () => ({
-    success: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    show: vi.fn(),
-  }),
-}));
+const noItems: CashflowItemsData = { recurring: [], planned: [], salaries: [], taxedIncomes: [], preferences: null, cards: [] };
+vi.mock('@/lib/actions/cashflow-page', () => ({ getCashflowItems: vi.fn() }));
+vi.mock('@/lib/actions/undo', () => ({ undoDelete: vi.fn() }));
+vi.mock('@/components/providers/toast-provider', () => {
+  const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), show: vi.fn() };
+  return { useToast: () => toast };
+});
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getCashflowItems).mockResolvedValue({ success: true, data: noItems });
+});
 
 function renderModal(
   initialType: 'income' | 'expense' = 'expense',
@@ -76,7 +73,7 @@ describe('CashflowItemModal (quick-add create form)', () => {
 
     // Essential fields
     expect(screen.getByText('Type')).toBeInTheDocument();
-    expect(screen.getByText('Recurrence')).toBeInTheDocument();
+    expect(screen.getByText('How often')).toBeInTheDocument();
     expect(screen.getByText('Name')).toBeInTheDocument();
     expect(screen.getByText('Amount (EUR)')).toBeInTheDocument();
     expect(screen.getByText('Category')).toBeInTheDocument();
@@ -119,12 +116,12 @@ describe('CashflowItemModal (quick-add create form)', () => {
     );
   });
 
-  it('shows the Scheduled Month field when switching Recurrence to One-Off', async () => {
+  it('shows the Scheduled Month field when it happens once', async () => {
     renderModal();
     await screen.findByText('Add Item');
     expect(screen.queryByText('Scheduled Month')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('One-Off'));
+    fireEvent.click(screen.getByText('Once'));
 
     expect(await screen.findByText('Scheduled Month')).toBeInTheDocument();
     // Recurring-only field disappears
@@ -193,13 +190,62 @@ describe('CashflowItemModal (prefill and categories)', () => {
   });
 
   it("offers the user's own categories and hides the ones they removed", async () => {
-    vi.mocked(getUserPreferences).mockResolvedValueOnce({
+    vi.mocked(getCashflowItems).mockResolvedValue({
       success: true,
-      data: { hasCompletedOnboarding: true, customCategories: ['Pets'], removedDefaultCategories: ['Entertainment'], updatedAt: '' },
+      data: { ...noItems, preferences: { hasCompletedOnboarding: true, customCategories: ['Pets'], removedDefaultCategories: ['Entertainment'], updatedAt: '' } },
     });
     renderModal();
     fireEvent.click(await screen.findByLabelText(/Category/));
     expect(await screen.findByRole('option', { name: 'Pets' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Entertainment' })).not.toBeInTheDocument();
   });
+});
+
+describe('editing a repeating item from a month', () => {
+  const rent = {
+    id: 'rent', accountId: 'acc-1', type: 'expense' as const, name: 'Rent', amount: 800, frequency: 'monthly' as const,
+    startDate: '2020-01', isActive: true, createdAt: '', updatedAt: '',
+  };
+  const changed = {
+    id: 'o', accountId: 'acc-1', type: 'expense' as const, kind: 'one-off' as const, name: 'Rent', amount: 900, scheduledDate: '2099-03',
+    isRecurringOverride: true, linkedRecurringItemId: 'rent', createdAt: '', updatedAt: '',
+  };
+  const open = (planned: (typeof changed)[] = []) => {
+    vi.mocked(getCashflowItems).mockResolvedValue({ success: true, data: { ...noItems, recurring: [rent], planned } });
+    return renderModal('expense', { autoOpenForm: undefined, editItemId: 'rent', initialYearMonth: '2099-03' });
+  };
+
+  it('changes every month by default, or only the one it was opened from', async () => {
+    open();
+    expect(await screen.findByDisplayValue('Rent')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Only March 2099' }));
+    fireEvent.change(screen.getByLabelText(/Amount in/), { target: { value: '850' } });
+    fireEvent.blur(screen.getByLabelText(/Amount in/));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(upsertRecurringItemOccurrenceOverride).toHaveBeenCalledWith('acc-1', 'rent', '2099-03', expect.objectContaining({ amount: 850, skipOccurrence: false })));
+    expect(updateRecurringItem).not.toHaveBeenCalled();
+  });
+
+  it('starts on the month when that month already differs, and can go back to usual', async () => {
+    open([changed]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to usual' }));
+    await waitFor(() => expect(deleteRecurringItemOccurrenceOverride).toHaveBeenCalledWith('acc-1', 'rent', '2099-03'));
+  });
+
+  it('does not offer a past month', async () => {
+    vi.mocked(getCashflowItems).mockResolvedValue({ success: true, data: { ...noItems, recurring: [rent] } });
+    renderModal('expense', { autoOpenForm: undefined, editItemId: 'rent', initialYearMonth: '2020-03' });
+    await screen.findByDisplayValue('Rent');
+    expect(screen.queryByRole('button', { name: /^Only/ })).not.toBeInTheDocument();
+  });
+});
+
+it('keeps the form open for the next item with "Save & add another"', async () => {
+  const onHide = vi.fn();
+  renderModal('expense', { onHide, prefill: { name: 'Gym', amount: 30 } });
+  await screen.findByDisplayValue('Gym');
+  fireEvent.click(screen.getByRole('button', { name: 'Save & add another' }));
+  await waitFor(() => expect(createRecurringItem).toHaveBeenCalledWith('acc-1', expect.objectContaining({ name: 'Gym', amount: 30, type: 'expense' })));
+  await waitFor(() => expect(screen.getByLabelText('Name', { exact: true })).toHaveValue(''));
+  expect(onHide).not.toHaveBeenCalled();
 });

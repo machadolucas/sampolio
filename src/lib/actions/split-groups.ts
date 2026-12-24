@@ -120,7 +120,7 @@ type LoadResult =
   | { ok: true; group: SplitGroup; userId: string }
   | { ok: false; error: string };
 
-async function loadGroupForMember(groupId: string, opts?: { requireOwner?: boolean }): Promise<LoadResult> {
+async function loadGroupForMember(groupId: string, opts?: { requireOwner?: boolean; adding?: boolean }): Promise<LoadResult> {
   const session = await auth();
   if (!session?.user?.id) return { ok: false, error: 'Unauthorized' };
   if (!isSafeId(groupId)) return { ok: false, error: 'Group not found' };
@@ -129,6 +129,7 @@ async function loadGroupForMember(groupId: string, opts?: { requireOwner?: boole
   const me = group.members.find((m) => m.userId === session.user.id);
   if (!me) return { ok: false, error: 'You do not have access to this group' };
   if (opts?.requireOwner && me.role !== 'owner') return { ok: false, error: 'Only an owner can do that' };
+  if (opts?.adding && group.isArchived) return { ok: false, error: 'This group is archived. Bring it back to add to it.' };
   return { ok: true, group, userId: session.user.id };
 }
 
@@ -301,7 +302,8 @@ export async function getMySplitNetBalance(): Promise<ApiResponse<{ netCents: nu
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     const userId = session.user.id;
-    const groups = (await cachedGetSplitGroupsForUser(userId)).filter((g) => !g.isArchived);
+    // Archiving hides a group; it doesn't forgive what is still owed in it.
+    const groups = await cachedGetSplitGroupsForUser(userId);
     let netCents = 0;
     for (const g of groups) {
       const summary = await cachedGetSplitGroupSummary(g.id);
@@ -469,7 +471,20 @@ export async function updateSplitGroup(
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = updateSplitGroupSchema.parse(data);
-    const updated = await withGroupLock(groupId, () => dbUpdateSplitGroup(groupId, validated, loaded.userId));
+    const updated = await withGroupLock(groupId, async () => {
+      const current = await dbGetSplitGroupById(groupId);
+      const reopening = current?.isArchived && validated.isArchived === false;
+      // Nothing was due while it was archived: start again from today instead of
+      // adding every missed rent at once.
+      const today = todayISO();
+      return dbUpdateSplitGroup(groupId, {
+        ...validated,
+        ...(reopening && {
+          recurrenceRules: current.recurrenceRules.map((r) =>
+            r.lastGeneratedThrough && r.lastGeneratedThrough > today ? r : { ...r, lastGeneratedThrough: today }),
+        }),
+      }, loaded.userId);
+    });
     if (!updated) return { success: false, error: 'Group not found' };
     invalidateGroup(updated);
     return { success: true, data: updated };
@@ -480,12 +495,25 @@ export async function updateSplitGroup(
   }
 }
 
+/** For everyone and for good, so only once nobody owes anybody anything. */
 export async function deleteSplitGroup(groupId: string): Promise<ApiResponse<void>> {
   const loaded = await loadGroupForMember(groupId, { requireOwner: true });
   if (!loaded.ok) return { success: false, error: loaded.error };
-  await withGroupLock(groupId, () => dbDeleteSplitGroup(groupId));
-  invalidateGroup(loaded.group, { allMonths: true });
-  return { success: true };
+  try {
+    // Uncached and under the lock: an expense added a second ago counts.
+    const settled = await withGroupLock(groupId, async () => {
+      const summary = await dbGetSplitGroupSummary(groupId);
+      if (Object.values(summary.netByUserId).some((cents) => cents !== 0)) return false;
+      await dbDeleteSplitGroup(groupId);
+      return true;
+    });
+    if (!settled) return { success: false, error: 'Settle up first, or archive the group instead' };
+    invalidateGroup(loaded.group, { allMonths: true });
+    return { success: true };
+  } catch (error) {
+    console.error('Delete split group error:', error);
+    return { success: false, error: 'Failed to delete the group' };
+  }
 }
 
 export async function addSplitGroupMember(
@@ -684,7 +712,7 @@ export async function createSplitExpense(
   groupId: string,
   data: z.infer<typeof createSplitExpenseSchema>,
 ): Promise<SplitCreateResponse<SplitExpense>> {
-  const loaded = await loadGroupForMember(groupId);
+  const loaded = await loadGroupForMember(groupId, { adding: true });
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = createSplitExpenseSchema.parse(data);
@@ -945,18 +973,56 @@ export async function restoreSplitExpense(undoId: string): Promise<ApiResponse<v
   }
 }
 
-export async function recordSettleUp(
+const areMembers = (group: SplitGroup, { fromUserId, toUserId }: { fromUserId: string; toUserId: string }) =>
+  [fromUserId, toUserId].every((id) => group.members.some((m) => m.userId === id));
+
+/** Correct a recorded payment. What the bank says about it stays: a linked
+ * payment keeps its amount and the person who received it. */
+export async function updateSplitPayment(
   groupId: string,
+  paymentId: string,
   data: z.infer<typeof settleUpSchema>,
 ): Promise<ApiResponse<SplitExpense>> {
   const loaded = await loadGroupForMember(groupId);
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = settleUpSchema.parse(data);
-    const memberIds = loaded.group.members.map((m) => m.userId);
-    if (!memberIds.includes(validated.fromUserId) || !memberIds.includes(validated.toUserId)) {
-      return { success: false, error: 'Both parties must be members of the group' };
-    }
+    if (!areMembers(loaded.group, validated)) return { success: false, error: 'Both parties must be members of the group' };
+    const saved = await withGroupLock(groupId, async () => {
+      const loc = await dbLocateExpense(groupId, paymentId);
+      const existing = loc?.rows[loc.index];
+      if (!loc || !existing || existing.kind !== 'payment') return { error: 'Payment not found' };
+      if (existing.bankLink && (validated.amountCents !== existing.amountCents || validated.toUserId !== existing.toUserId)) {
+        return { error: 'This payment comes from the bank, so its amount and recipient stay as they are' };
+      }
+      const row = await dbReplaceLocatedExpense(groupId, loc, {
+        ...existing,
+        ...buildPaymentRow(loaded.group, { ...validated, date: validated.date ?? existing.date, note: validated.note ?? existing.note }, existing.createdByUserId),
+        id: existing.id,
+        source: existing.source,
+        createdAt: existing.createdAt,
+      });
+      return { row, fromYm: loc.ym };
+    });
+    if (!saved.row) return { success: false, error: saved.error ?? 'Payment not found' };
+    invalidateGroup(loaded.group, { months: [saved.fromYm, ymOf(saved.row.date)] });
+    return { success: true, data: saved.row };
+  } catch (error) {
+    if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
+    console.error('Update split payment error:', error);
+    return { success: false, error: 'Failed to update the payment' };
+  }
+}
+
+export async function recordSettleUp(
+  groupId: string,
+  data: z.infer<typeof settleUpSchema>,
+): Promise<ApiResponse<SplitExpense>> {
+  const loaded = await loadGroupForMember(groupId, { adding: true });
+  if (!loaded.ok) return { success: false, error: loaded.error };
+  try {
+    const validated = settleUpSchema.parse(data);
+    if (!areMembers(loaded.group, validated)) return { success: false, error: 'Both parties must be members of the group' };
     const payment = buildPaymentRow(loaded.group, validated, loaded.userId);
     await withGroupLock(groupId, () => dbAddExpense(groupId, payment));
     invalidateGroup(loaded.group, { months: [ymOf(payment.date)] });
@@ -1113,7 +1179,7 @@ export async function createSplitRecurrenceRule(
   groupId: string,
   data: z.infer<typeof createSplitRecurrenceRuleSchema>,
 ): Promise<ApiResponse<SplitGroup>> {
-  const loaded = await loadGroupForMember(groupId);
+  const loaded = await loadGroupForMember(groupId, { adding: true });
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const v = createSplitRecurrenceRuleSchema.parse(data);
@@ -1217,6 +1283,7 @@ export async function catchUpGroupRecurrences(groupId: string): Promise<ApiRespo
       if (!group || !group.members.some((m) => m.userId === loaded.userId)) {
         return { success: false, error: 'Group not found' };
       }
+      if (group.isArchived) return { success: true, data: { generated: 0, changed: false } };
       const today = todayISO();
       let generated = 0;
       let wroteRule = false;
