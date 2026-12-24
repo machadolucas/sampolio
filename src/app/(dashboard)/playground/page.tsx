@@ -21,7 +21,7 @@ import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { getScenarioItems, runScenarioProjection, type ScenarioItems, type ScenarioResult } from '@/lib/actions/scenario';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import type { GoalShift } from '@/lib/goal-impact';
-import { getMonthsBetween } from '@/lib/projection';
+import { getCurrentYearMonth, getMonthsBetween } from '@/lib/projection';
 import type { ScenarioModification } from '@/lib/scenario-utils';
 import type { Currency, FinancialAccount, RecurringItem, PlannedItem } from '@/types';
 import { MdPlayArrow, MdTrendingUp, MdRefresh, MdClose, MdPlaylistAdd } from 'react-icons/md';
@@ -273,8 +273,8 @@ function PlaygroundPageInner() {
 
     // Lowest projected point of the modified run (with its month).
     const lowestPoint = useMemo(() => {
-        if (!result || result.modified.length === 0) return null;
-        return result.modified.reduce((min, m) => (m.endingBalance < min.endingBalance ? m : min), result.modified[0]);
+        const ahead = result?.modified.filter((m) => m.yearMonth >= getCurrentYearMonth()) ?? [];
+        return ahead.length > 0 ? ahead.reduce((min, m) => (m.endingBalance < min.endingBalance ? m : min)) : null;
     }, [result]);
 
     const pendingMod = buildFormMod();
@@ -560,8 +560,8 @@ function PlaygroundPageInner() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {result.current.slice(0, 12).map((month, i) => {
-                                        const mod = result.modified[i];
+                                    {result.current.filter((m) => m.yearMonth >= getCurrentYearMonth()).slice(0, 12).map((month) => {
+                                        const mod = result.modified.find((m) => m.yearMonth === month.yearMonth);
                                         const diff = (mod?.endingBalance ?? 0) - month.endingBalance;
                                         return (
                                             <tr key={month.yearMonth} className="border-b border-border">

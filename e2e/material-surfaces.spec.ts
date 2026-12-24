@@ -4,7 +4,7 @@ import { test, expect, type Page } from './fixtures';
 async function inspect(page: Page, name: string) {
   // Content stays inert and hidden until the device settings are read; axe must
   // not start while it is being revealed.
-  await expect(page.locator('main [inert]')).toHaveCount(0);
+  await expect(page.locator('main .invisible[inert]')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   const result = await new AxeBuilder({ page }).analyze();
   expect(result.violations.filter((item) => ['serious', 'critical'].includes(item.impact ?? ''))).toEqual([]);

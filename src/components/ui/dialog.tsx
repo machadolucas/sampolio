@@ -120,6 +120,8 @@ export function Dialog({
           aria-describedby={undefined}
           onPointerDownCapture={noteInteraction}
           onKeyDownCapture={noteInteraction}
+          // Autofill and dictation change a field without either.
+          onChangeCapture={noteInteraction}
           className={cn('ui-dialog', full && 'ui-dialog-maximized', className)}
           style={full ? undefined : style}
         >

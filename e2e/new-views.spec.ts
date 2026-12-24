@@ -16,8 +16,9 @@ test.afterEach(() => { expect(errors).toEqual([]); });
 /** Fits the screen, reads well, and leaves a picture behind. */
 async function check(page: Page, name: string) {
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await expect(page.locator('main [inert]')).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: true });
+  await expect(page.locator('main .invisible[inert]')).toHaveCount(0);
+  await expect(page.locator('main .animate-pulse')).toHaveCount(0); // charts and lists are in
+  await page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: name !== 'bank-all-accounts' });
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations.filter((v) => ['serious', 'critical'].includes(v.impact ?? '')).map((v) => `${v.id}: ${v.nodes[0].html}`)).toEqual([]);
 }
@@ -28,7 +29,8 @@ for (const theme of ['light', 'dark'] as const) {
 
     test(`the new Bank views and Home cards are readable`, async ({ page }) => {
       await page.goto('/');
-      await expect(page.getByRole('heading', { name: 'Hi, Alex' })).toBeVisible();
+      await expect(page.locator('[data-slot="home-account-card"]')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Coming up' })).toBeVisible();
       await check(page, 'home');
       await page.goto('/bank?account=all');
       await expect(page.getByRole('button', { name: 'All accounts' })).toHaveAttribute('aria-pressed', 'true');
@@ -52,7 +54,7 @@ test('a deleted goal comes back with Undo', async ({ page }) => {
   const name = `Synthetic undo ${project()}`;
   await page.goto('/goals');
   await page.getByRole('button', { name: /New goal/i }).first().click();
-  const dialog = page.getByRole('dialog', { name: /goal/i });
+  const dialog = page.getByRole('dialog', { name: 'New goal' });
   await dialog.getByLabel('Name', { exact: true }).fill(name);
   await dialog.getByLabel(/Target amount/i).fill('100');
   await dialog.getByRole('button', { name: /^(Save|Create)/ }).click();

@@ -689,7 +689,8 @@ Modification types (Zod-validated, an array):
   `scheduledDate: 'YYYY-MM'`, defaulting to the current month) the modification instead
   appends a synthetic one-off `PlannedItem` (same `scenario-…` id scheme) at that
   month — the Playground's "Once" frequency;
-- `remove-item` — filters the item id out of **both** recurring and planned lists;
+- `remove-item` — ends a repeating item that has started after the current month (`endDate`),
+  the same change "End …" makes to the real plan, and drops anything that hasn't happened yet;
 - `modify-amount` — replaces `amount` on the matching recurring **or** planned item.
 
 Both runs share the same anchor (`latestSnapshot`), taxed incomes, occurrence

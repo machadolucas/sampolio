@@ -15,7 +15,17 @@ const h = vi.hoisted(() => ({
 }));
 const router = { replace: h.replace, push: h.push };
 vi.mock('next/navigation', () => ({ useRouter: () => router, useSearchParams: () => new URLSearchParams(h.params) }));
-vi.mock('next/dynamic', () => ({ default: () => () => null }));
+// Loads the real view, but no canvas chart.
+vi.mock('next/dynamic', async () => {
+  const { lazy, Suspense, createElement } = await import('react');
+  return {
+    default: (load: () => Promise<React.ComponentType>) => {
+      if (load.toString().includes('charts/')) return () => null;
+      const View = lazy(async () => ({ default: await load() }));
+      return (props: object) => createElement(Suspense, { fallback: null }, createElement(View, props));
+    },
+  };
+});
 vi.mock('@/components/layout/app-layout', () => ({ useAppContext: () => ({ demoMasked: false, openDrawer: h.openDrawer }) }));
 vi.mock('@/components/providers/toast-provider', () => {
   const toast = { success: vi.fn(), error: h.error, info: vi.fn() };

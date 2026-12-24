@@ -29,7 +29,9 @@ export interface ScenarioModification {
  *   recurring item starting the month of `nowIso`. When `isOneOff` is set,
  *   append a synthetic one-off PlannedItem at `scheduledDate` (or `nowIso`'s
  *   month) instead.
- * - `remove-item`: drop the id from BOTH lists.
+ * - `remove-item`: a repeating item that has started ends after the month of
+ *   `nowIso`, exactly what "End …" does to the real plan; anything that hasn't
+ *   happened yet is dropped.
  * - `modify-amount`: update the amount on whichever list holds the id
  *   (recurring AND planned — planned items are matched too).
  * - Unknown ids are a no-op.
@@ -88,8 +90,15 @@ export function applyScenarioModifications(
       }
       case 'remove-item': {
         if (mod.itemId) {
-          recurring = recurring.filter(r => r.id !== mod.itemId);
-          planned = planned.filter(p => p.id !== mod.itemId);
+          const endNow = <T extends { id: string; endDate?: string }>(items: T[], starts: (item: T) => string | undefined): T[] =>
+            items.flatMap((item) => {
+              if (item.id !== mod.itemId) return [item];
+              const start = starts(item);
+              if (!start || start > startDate) return [];
+              return [item.endDate && item.endDate < startDate ? item : { ...item, endDate: startDate }];
+            });
+          recurring = endNow(recurring, (r) => r.startDate);
+          planned = endNow(planned, (p) => (p.kind === 'repeating' ? p.firstOccurrence : undefined));
         }
         break;
       }

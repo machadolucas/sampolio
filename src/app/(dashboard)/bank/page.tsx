@@ -1,14 +1,13 @@
 'use client';
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { MdAccountBalance, MdRefresh, MdSettings } from 'react-icons/md';
 import { AccountPicker } from '@/components/bank/account-picker';
 import { AccountSummary } from '@/components/bank/account-summary';
 import { BankLedgerTable } from '@/components/bank/bank-ledger-table';
 import { RecurringSuggestions } from '@/components/bank/recurring-suggestions';
-import { SpendingView } from '@/components/bank/spending-view';
-import { SubscriptionsView } from '@/components/bank/subscriptions-view';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { AlertBanner } from '@/components/ui/alert-banner';
@@ -33,6 +32,11 @@ import { useBankSplitCandidates } from '@/lib/hooks/use-bank-split-candidates';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { getCurrentYearMonth, isYearMonth } from '@/lib/projection';
 import type { BankAccountLink, BankConnection, BankTransaction, SplitExpense } from '@/types';
+
+// Only the open tab is downloaded.
+const viewLoading = () => <div className="h-96 animate-pulse rounded-xl bg-muted" />;
+const SpendingView = dynamic(() => import('@/components/bank/spending-view').then((m) => m.SpendingView), { ssr: false, loading: viewLoading });
+const SubscriptionsView = dynamic(() => import('@/components/bank/subscriptions-view').then((m) => m.SubscriptionsView), { ssr: false, loading: viewLoading });
 
 const VIEWS = ['transactions', 'spending', 'subscriptions'] as const;
 type View = (typeof VIEWS)[number];

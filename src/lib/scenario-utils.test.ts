@@ -127,8 +127,15 @@ describe('applyScenarioModifications', () => {
   });
 
   describe('remove-item', () => {
-    it('removes a recurring item by id', () => {
-      const target = createMockRecurringItem({ id: 'rec-1' });
+    it('ends a running series after this month, so the past stays as it was', () => {
+      const target = createMockRecurringItem({ id: 'rec-1', startDate: '2026-01' });
+      const { recurring } = applyScenarioModifications([target], [], [{ type: 'remove-item', itemId: 'rec-1' }], ACCOUNT_ID, NOW_ISO);
+      expect(recurring).toEqual([{ ...target, endDate: '2026-07' }]);
+      expect(target.endDate).toBeUndefined();
+    });
+
+    it('removes a series that has not started yet', () => {
+      const target = createMockRecurringItem({ id: 'rec-1', startDate: '2026-08' });
       const keep = createMockRecurringItem({ id: 'rec-2' });
       const { recurring } = applyScenarioModifications(
         [target, keep],
@@ -254,8 +261,7 @@ describe('applyScenarioModifications', () => {
         ACCOUNT_ID,
         NOW_ISO
       );
-      expect(recurring).toHaveLength(1);
-      expect(recurring[0].name).toBe('Car lease');
+      expect(recurring.map((r) => [r.name, r.endDate])).toEqual([[rec.name, '2026-07'], ['Car lease', undefined]]);
       expect(planned[0].amount).toBe(800);
     });
   });

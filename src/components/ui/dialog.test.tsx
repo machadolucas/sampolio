@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ConfirmationOptions } from './confirmation';
@@ -44,6 +44,15 @@ it('asks before throwing typed text away, with X and Escape', async () => {
   h.confirm.mockResolvedValueOnce(true);
   await userEvent.keyboard('{Escape}');
   await waitFor(() => expect(onHide).toHaveBeenCalledTimes(1));
+});
+
+it('notices text that arrived without a key press', async () => {
+  const onHide = vi.fn();
+  render(<Form onHide={onHide} />);
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Autofilled' } });
+  h.confirm.mockResolvedValueOnce(false);
+  await close();
+  expect(h.confirm).toHaveBeenCalledTimes(1);
 });
 
 it('does not ask when the change was taken back, or on Cancel', async () => {
