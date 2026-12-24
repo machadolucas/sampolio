@@ -100,10 +100,16 @@ test('one month of a repeating bill changes in the same form', async ({ page }) 
   await form.getByRole('button', { name: /^Only / }).click();
   await form.getByLabel(/^Amount in/).fill('1111');
   await check(page, 'only-this-month');
+  const position = () => page.evaluate(() => Math.round(scrollY));
+  const before = await position();
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(form).toBeHidden();
   await expect(page.getByRole('main')).toContainText(/1\s?111,00/);
-  await page.getByRole('button', { name: 'Today', exact: true }).filter({ visible: true }).click();
+  expect(await position()).toBe(before); // saving keeps your place
+  // Tap where the button is: click() first scrolls to a sticky button's own
+  // place at the top, which swaps the slim header for the full one.
+  const box = (await page.getByRole('button', { name: 'Today', exact: true }).filter({ visible: true }).boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(page).not.toHaveURL(/month=/);
   await expect(page.getByRole('main')).not.toContainText(/1\s?111,00 €.*Synthetic rent/);
 });
