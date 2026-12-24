@@ -501,19 +501,19 @@ function PlaygroundPageInner() {
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                         <Card>
                             <p className="text-sm text-muted-foreground">Balance at the end, as planned</p>
-                            <p className="text-2xl font-bold mt-1 text-foreground">
+                            <p className="text-xl sm:text-2xl font-bold mt-1 text-foreground">
                                 {formatCurrency(result.summary.currentEndBalance, currency)}
                             </p>
                         </Card>
                         <Card>
                             <p className="text-sm text-muted-foreground">With your changes</p>
-                            <p className="text-2xl font-bold mt-1 text-foreground">
+                            <p className="text-xl sm:text-2xl font-bold mt-1 text-foreground">
                                 {formatCurrency(result.summary.modifiedEndBalance, currency)}
                             </p>
                         </Card>
                         <Card>
                             <p className="text-sm text-muted-foreground">Difference</p>
-                            <p className={`text-2xl font-bold mt-1 ${result.summary.difference >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+                            <p className={`text-xl sm:text-2xl font-bold mt-1 whitespace-nowrap ${result.summary.difference >= 0 ? 'text-green-500' : 'text-red-500'}`}>
                                 {result.summary.difference >= 0 ? '+' : ''}{formatCurrency(result.summary.difference, currency)}
                             </p>
                             <Tag
@@ -524,7 +524,7 @@ function PlaygroundPageInner() {
                         </Card>
                         <Card>
                             <p className="text-sm text-muted-foreground">Lowest point</p>
-                            <p className={`text-2xl font-bold mt-1 ${lowestPoint && lowestPoint.endingBalance < 0 ? 'text-red-500' : 'text-foreground'}`}>
+                            <p className={`text-xl sm:text-2xl font-bold mt-1 ${lowestPoint && lowestPoint.endingBalance < 0 ? 'text-red-500' : 'text-foreground'}`}>
                                 {lowestPoint ? formatCurrency(lowestPoint.endingBalance, currency) : '—'}
                             </p>
                             {lowestPoint && (
