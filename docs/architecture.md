@@ -47,7 +47,7 @@ runbook: [`operations.md`](operations.md).
 
 | Route | File | Purpose |
 |---|---|---|
-| `/` | `src/app/page.tsx` | Home dashboard (bank-account glance strip + projected-month tile, merged split balances+activity card; add via the sidebar/mobile toolbar quick action). Server component: `auth()` + `redirect('/auth/signin')`; wraps `AppLayout` itself (outside the route group). |
+| `/` | `src/app/(dashboard)/page.tsx` | Home dashboard (bank-account glance strip + projected-month tile, merged split balances+activity card; add via the sidebar/mobile toolbar quick action). In the dashboard group, so moving to and from it keeps the app shell. |
 | `/overview` | `src/app/(dashboard)/overview/page.tsx` | Wealth dashboard (net worth, KPIs, reminders). |
 | `/cashflow` | `src/app/(dashboard)/cashflow/page.tsx` | Monthly cash-flow projection + retrospective. |
 | `/mortgage` | `src/app/(dashboard)/mortgage/page.tsx` | Shared-mortgage ledger, charts, reconcile/import. |
@@ -444,7 +444,7 @@ and [`src/components/AGENTS.md`](../src/components/AGENTS.md).
 State management is React Context only — `AppContext` in
 `src/components/layout/app-layout.tsx` (drawer state, the shared `accounts` list +
 `accountsLoaded`, `refreshData`, sidebar state); no Redux/Zustand. Hooks
-(`src/lib/hooks/`): `use-data-refresh.ts` (client data freshness, below), `use-delayed-flag.ts` (spinner debounce), `use-form-submit.ts` (Enter
+(`src/lib/hooks/`): `use-data-refresh.ts` (client data freshness, below), `use-delayed-flag.ts` (spinner debounce), `use-on-open.ts` (load a form once per opening, §17), `use-form-submit.ts` (Enter
 submits dialog forms, §17), `use-media-query.ts` (SSR-safe `useIsMobile`), `use-month-selection.ts`
 (cashflow month selection), `use-reduced-motion.ts`, and `use-dwell-seen.ts` (split
 "seen" dwell tracking).
@@ -462,7 +462,8 @@ another round when a change arrives during a read; return the promise from callb
 Routes hidden by Next's Activity unsubscribe while hidden and replay a missed change
 when shown again. Refetches must keep the last good data on
 failure, never flash a full skeleton (`hasLoadedOnce` guards) and never overwrite form
-drafts — form-heavy views subscribe with `{ focus: false }` or not at all. Forms use React Hook Form +
+drafts — dialogs load their fields with `useOnOpen(visible, load, recordId?)`, never with the
+source objects as effect deps, because every refetch creates new ones. Forms use React Hook Form +
 Zod resolvers with app-owned controlled inputs wrapped in `Controller`. Pure calculation engines live
 beside the UI in `src/lib/` (`projection.ts`, `wealth-projection.ts`,
 `mortgage-projection.ts`, `retrospective.ts`, `split-utils.ts`, `budget-utils.ts`, etc.) —
@@ -474,9 +475,13 @@ same-origin `/api/data-events` stream per visible authenticated window. The rout
 only `changed` events with `{ revision }`, plus 15-second keepalives; it closes after
 55 seconds so reconnects revalidate the session. Client retries back off from 1 to 30
 seconds, stop after an unauthorized synchronization, and close when hidden or signed out.
-Initial connections, reconnects and new revisions call the input-free authenticated
-`synchronizeDataChanges` action before emitting a `remote` event on the existing bus.
-The action flushes pending cache tags with Next's `updateTag` directly and acknowledges
+Every connection starts with the current revision. A revision the client does not know
+calls the input-free authenticated `synchronizeDataChanges` action and then emits a
+`remote` event on the existing bus; the routine one-minute reconnect repeats the known
+revision and costs nothing, and a restart changes it. On the first connection the views
+have just loaded, so they refetch only when the action reports `flushed` (it expired
+queued tags). A connection refused before its first event probes the same action, so a
+rejected session stops the retries. The action flushes pending cache tags with Next's `updateTag` directly and acknowledges
 their captured sequences in `after()`; this cache maintenance never republishes changes.
 
 `src/lib/data-changes.ts` keeps the journal on `globalThis`, shared across action, route
@@ -688,16 +693,17 @@ Suspense; `partialPrefetching: false` retains the established route caching beha
 Every mutation should confirm; every load should feel instant. The primitives:
 
 - **Global toast** — one Base UI Toast provider in `ToastProvider`; use `useToast()` → `success/error/info/show`, with application-owned message types, arrays, lifetimes and sticky messages. Never mount feature-local toast providers.
-- **Global confirm dialog** — one Base UI AlertDialog coordinator (`ui/confirmation.tsx`) mounted in `AppLayout`. `requestConfirmation(options): Promise<boolean>` queues requests, resolves once after dismissal, and defaults to Confirm/Cancel with reject focus. The callback facade `confirmDialog(options)` preserves Yes/No with accept focus; explicit labels/focus override defaults. Sign-out/unmount cancels pending requests; accepted callback failures show a toast. Never mount another receiver or call native `confirm()`.
+- **Global confirm dialog** — one Base UI AlertDialog coordinator (`ui/confirmation.tsx`) mounted in `AppLayout`. `requestConfirmation(options): Promise<boolean>` queues requests, resolves once after dismissal, and defaults to Confirm/Cancel with reject focus. The callback facade `confirmDialog(options)` focuses the action, except for `severity: 'danger'`, which focuses Cancel; name the affected item in `message` and the action in `acceptLabel`. Sign-out/unmount cancels pending requests; accepted callback failures show a toast. Never mount another receiver or call native `confirm()`.
+- **Failed loads** — a read that fails must never look like an empty account. Show `LoadError` (`src/components/ui/load-error.tsx`: what failed + Retry) instead of the empty state, or above the last good data with `stale`.
 - **Delayed loading** — `useDelayedFlag(active, 300)` (`src/lib/hooks/use-delayed-flag.ts`) reveals a flag only after `active` holds for ~300ms and drops it instantly when false, so fast ops (the norm after the HKDF encryption fix) never flash a spinner. `DelayedSpinner` / `DelayedSkeleton` (`src/components/ui/delayed-loading.tsx`) build on it.
 - **Instant shell + skeletons** — heavy pages render their chrome immediately and show a content-shaped, delayed skeleton for the data region instead of a full-page `ProgressSpinner`. Reusable layouts in `src/components/ui/skeletons.tsx` (`KpiGridSkeleton`, `ChartsPageSkeleton`, `ListPageSkeleton`, `HomeSkeleton` — Home's glance/balances/activity region, `SplitDetailSkeleton`). Skeletons must match the real content's position AND height — a skeleton taller than what it replaces makes content jump on load. Pages fetch with a first-load-only `loaded` flag: refetches update silently and never re-show the skeleton; register the AppContext refresh callback in a **separate** effect from the fetch effect (goals/page.tsx is the reference pattern).
 - **Optimistic UI** — on daily-driver hot paths (e.g. recurring pause/resume in `split/[id]/page.tsx`), apply the change to local state immediately + toast + reconcile with a background refresh; on failure, roll back the snapshot and toast the error. Server actions/schemas are unchanged.
-- **Chart code-splitting** — heavy charts are lazy via `next/dynamic({ ssr: false, loading })`: the ECharts trio on cashflow (`monthly-flow`/`cashflow-waterfall`/`expense-treemap`) and the seven mortgage charts (one shared chunk). The **modal router is lazy too**: `entity-modal-router.tsx` (mounted by `AppLayout` on every page) `next/dynamic`s `CashflowItemModal`, `EntityListDrawer`, `UsersModal`, and `QuickAddSplitModal`, so none of them ship in the shared first-load bundle. Keeps each page's initial JS small.
+- **Chart code-splitting** — heavy charts are lazy via `next/dynamic({ ssr: false, loading })`: the ECharts trio on cashflow (`monthly-flow`/`cashflow-waterfall`/`expense-treemap`) the mortgage charts (one shared Chart.js chunk, which the Tools tab's transfer comparison joins, plus the ECharts ownership Sankey on its own) and the budget month chart. The **modal router is lazy too**: `entity-modal-router.tsx` (mounted by `AppLayout` on every page) `next/dynamic`s `CashflowItemModal`, `EntityListDrawer`, `UsersModal`, and `QuickAddSplitModal`, so none of them ship in the shared first-load bundle. Keeps each page's initial JS small.
 - **Shared UI primitives** (`src/components/ui/`) — use `AlertBanner` for reminder/attention banners, `KpiTile` for KPI cards (zero-delta change badges are suppressed automatically; optional `help` prop renders a plain-language hint), `HelpHint` for tap-friendly "?" explanations, and `EmptyState` for empty lists; never hand-roll these per page.
 - **Chart explanations** (`src/components/ui/chart-explain.tsx` + pure engine `src/lib/chart-descriptions.ts`, unit-tested) — EVERY canvas chart gets an "Explain" button opening an inline `.collapse-grid` panel with (a) canned "How to read this chart" cue rows (`ChartCueSwatch` color/shape swatches matching the real palette) and (b) a generated "in plain words" description built from the chart's own data (money ALWAYS via `formatCurrency` with `demoMasked` in the describe `useMemo` deps; sentences ≤ ~15 words; proportions via `shareToWords`). An sr-only copy is always rendered and wired via `aria-describedby`. The panel defaults OPEN in Simple display mode (words first). The three cashflow charts additionally have step tours (`useChartTour` + `ChartTourBar`, ECharts `dispatchAction` highlights). New charts must integrate via the `ChartExplain` wrapper and add a describe function + test to `chart-descriptions.ts` — never ship a bare canvas chart.
 - **Plain language** — `src/lib/plain-language.ts` is the single jargon→everyday-wording map (`plainTerm(key, isSimple)` picks the wording per display mode, `helpText(key)` feeds `HelpHint` tooltips). One concept, one name app-wide (e.g. reconciliation is always "monthly check-in" in UI copy; Euribor banners lead with "mortgage interest rate"). Add new finance terms to the map, never inline in a component.
 - **Category colors** — `CATEGORY_COLORS` + `getCategoryColor(category)` in `src/lib/constants.ts` is the single category→color map (warm = discretionary, cool = fixed/income; covers cashflow ITEM_CATEGORIES **and** the SPLIT_CATEGORIES names) used by the expense treemap, the cashflow Sankey, category badges, the split spend chart's By-category mode, the split group-detail category treemap, and the plan-check card's dots. Never assign category colors positionally.
-- **Category auto-suggest** — `guessItemCategory(name)` (`src/lib/category-utils.ts`, pure/tested) prefills the cashflow item form's category from the name (the split quick-add has its own `guessCategory` for split categories), and also recategorizes bank merchant names (incl. common Finnish chains) for the Overview plan-check card. Suggestions re-evaluate while auto-set and stop once the user picks manually.
+- **Category auto-suggest** — `guessItemCategory(name, type?)` (`src/lib/category-utils.ts`, pure/tested) matches whole words (phrases, then words, then distinctive stems and endings for Finnish compounds), skips rules for the other direction of money when `type` is known, and prefills the cashflow item form's category from the name (the split quick-add's `guessCategory` uses the same matcher, `matchKeywordRules`, with split categories), and also recategorizes bank merchant names (incl. common Finnish chains) for the Overview plan-check card. Suggestions re-evaluate while auto-set and stop once the user picks manually. `resolveItemCategories(prefs, current?)` is the one list of pickable categories (built-in minus removed plus custom).
 
 ### Motion (animations, transitions, press feedback)
 
@@ -723,7 +729,7 @@ motion library), and it must never gate input. The primitives:
   in `rise-in` and imperatively RESTARTS it on pathname change; a bare `animate-rise-in` on a
   route wrapper never plays because Next 16 pre-mounts prefetched routes hidden (the animation
   clock is spent before reveal; layout effects fire at reveal, hence the restart). Used by
-  `src/app/(dashboard)/template.tsx` and Home (`home-dashboard.tsx`, outside the group).
+  `src/app/(dashboard)/template.tsx`.
 - **Press/hover** — `.pressable` in globals.css gives card surfaces short active feedback
   and pointer-only hover shadows. Buttons use `.ui-button`; inputs never scale on press.
   Text/list rows use color feedback. Hand-written hover styles require a hover-capable pointer.

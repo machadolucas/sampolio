@@ -100,6 +100,7 @@ const tripRow = entityRow
     days: z.array(z.looseObject({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date') }))
       .max(MAX_IMPORT_TRIP_DAYS + 1),
     rates: z.looseObject({ countryRates: z.record(z.string(), z.number()) }),
+    ratesNextYear: z.looseObject({ countryRates: z.record(z.string(), z.number()) }).nullish(),
   })
   .refine((t) => {
     const start = Date.parse(`${t.startDateTime}:00`);

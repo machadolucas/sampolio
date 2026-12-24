@@ -28,7 +28,7 @@ be toggled before the saved value arrives.
 - Accounts management: open the accounts drawer to view/create/edit/archive cash accounts
 
 ### Finance
-- **Categories management**: view active categories (built-in defaults + custom), remove defaults (moved to a "removed" list), add custom, restore removed. Saved via `updatePreferences()`. Defaults in `src/lib/constants.ts` (`ITEM_CATEGORIES`).
+- **Categories management**: view active categories (built-in defaults + custom), remove defaults (moved to a "removed" list), add custom, restore removed. Saved via `updatePreferences()`. Defaults in `src/lib/constants.ts` (`ITEM_CATEGORIES`); every item form offers the result through `resolveItemCategories` (`src/lib/category-utils.ts`).
 - **Tax & contribution defaults**: tax rate (%), contributions rate (%), other deductions (fixed). Saved in `UserPreferences.taxDefaults`; used as defaults for new salary configs.
 
 ### Accounts & Banking

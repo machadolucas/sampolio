@@ -1,6 +1,6 @@
 # Overview Page (`/overview`)
 
-The **wealth dashboard**. It is a normal page at `/overview` — the root `/` is the separate Home dashboard (`src/app/page.tsx` → `HomeDashboard`), which does not redirect here.
+The **wealth dashboard**. It is a normal page at `/overview` — the root `/` is the separate Home dashboard (`src/app/(dashboard)/page.tsx` → `HomeDashboard`), which does not redirect here.
 
 ## Key File
 
@@ -21,9 +21,9 @@ balance), **Debts & liabilities** (Debts, Credit cards, Mortgage share, negative
 Split balance). The grid is 2-col on mobile / 3-col on `lg`. In **Simple mode** only
 Net Worth + Cash render, with a "See all balances" expander revealing the full
 groups. Tile semantics:
-- **Net Worth**: Sum of all assets minus liabilities (includes mortgage equity and **folds in credit-card liabilities**). Its "vs last month" delta (`netWorthChangeVsLastMonth`, `src/lib/overview-hero.ts`) is `undefined` — badge hidden — whenever the wealth projection has no previous-month row, which is always the case since it starts at the current month
+- **Net Worth**: Sum of all assets minus liabilities (includes mortgage equity and **folds in credit-card liabilities**). Its "vs last month" delta (`netWorthChangeSinceLastMonth`, `src/lib/wealth-history.ts`) compares with last month's end in the recorded history, without credit cards on either side (past card debt isn't stored; the label says so), and is hidden when last month is missing or only estimated
 - **Liquid Assets**: Cash + investments
-- **Cash**: Total across all cash accounts — uses each account's latest snapshot balance (bank-sync or check-in) when one exists (`currentCashBalances` in `src/lib/wealth-assembly.ts`), falling back to `startingBalance`
+- **Cash**: Total across all cash accounts — uses each account's latest snapshot balance (bank-sync or check-in) when one exists (`currentCashBalances` in `src/lib/wealth-assembly.ts`), falling back to `startingBalance`. The list behind the tile shows the same balance and where it comes from (`describeCashBalance`, `getCashBalances`)
 - **Investments**: Total investment valuations
 - **Receivables**: Money owed to the user
 - **Debts**: Outstanding liabilities (shown as negative)

@@ -79,6 +79,9 @@ directly. A member's running balance = Σ net across rows.
 - `computeMemberBalances(members, rows)` sums `netByUserId` per member.
 - `suggestSettleUp(balances)` — greedy debt simplification: largest debtor pays largest
   creditor until all balances zero out (fewest transfers for 2 members; general for n).
+- `paymentsInvolving(balances, userId)` — the suggested payments that involve one member.
+  In a group of three or more, a member's net is not owed by one particular person: the
+  group page, the group list and Settle up name people only from these suggestions.
 - `generateOccurrenceDates(rule, upToInclusive)` — date-grained recurrence
   (`daily | weekly | biweekly | monthly | yearly` from `anchorDate`). The n-th
   occurrence is computed **from the anchor** (`occurrenceAt`), never chained from the
@@ -795,8 +798,8 @@ feature grid); the command palette keeps a `nav-trips` command ("Go to Trips (pe
 diem)") routing to `/budgets`, and cashflow `trip` lines deep-link to
 `/budgets#trips`.
 
-**The rules** (Finnish Tax Administration decision VH/6575/00.01.00/2025,
-implemented in `src/lib/per-diem-utils.ts` against the euro amounts in
+**The rules** (Finnish Tax Administration decisions VH/6575/00.01.00/2025 for 2026 and
+929/2026 for 2027, implemented in `src/lib/per-diem-utils.ts` against the euro amounts in
 `src/lib/per-diem-rates.ts`):
 
 - The trip is measured from departure to return date/time
@@ -804,7 +807,7 @@ implemented in `src/lib/per-diem-utils.ts` against the euro amounts in
   minute precision; a trip crossing a DST transition is off by ±1h from the literal
   wall-clock span, an accepted simplification). Each full 24h slice from departure
   is a "travel day" earning a **full** per diem at that slice's country rate
-  (domestic €54, else that country's listed rate, or €52 for an unlisted
+  (the domestic full amount, else that country's listed rate, or the default for an unlisted
   destination).
 - The trailing remainder slice (R hours left over):
   - **No full day at all** (whole trip < 24h), domestic: R > 10h → full (€54);
@@ -834,12 +837,15 @@ and preserves existing per-day edits (country/meals/override) by matching the ne
 slice's calendar date against the old one, falling back to the same slice index
 when dates shifted (a simple, deterministic rule, not a diff/merge).
 
-**Rate snapshotting**: every `Trip` stores the rates in effect at creation
-(`TripRateSnapshot`: `domesticFull`, `domesticPartial`, `defaultForeign`,
-`countryRates`), prefilled from `buildDefaultRateSnapshot()`
-(`src/lib/per-diem-rates.ts`) on create and editable in a collapsed "Per-diem
-rates" panel in the dialog — so a later year's rate-table update never
-retroactively changes an already-planned or already-reimbursed trip.
+**Rates by year and snapshotting**: `src/lib/per-diem-rates.ts` holds the official amounts
+per calendar year. Every `Trip` stores the rates it uses (`TripRateSnapshot` with its
+`year`; absent = 2026), prefilled by `buildTripRates(start, end)` and editable in a
+collapsed "Per-diem rates" panel, so a later table never alters a planned or reimbursed
+trip. Each decision covers "business travel or part thereof" in its own year: a trip
+crossing New Year also stores `ratesNextYear`, and `calculatePerDiem` uses it for days
+dated after the departure year. An untouched new trip follows its dates; a saved trip or
+hand-edited amounts stay put, and `rateNotice` offers the right year's amounts (or says
+that a year has none yet) in the dialog and on the card. Reimbursed trips show no notice.
 
 **Cashflow injection**: a trip with `status !== 'reimbursed'` injects
 `calculatePerDiem(trip).total` as a read-only `source: 'trip'` income line
@@ -879,10 +885,9 @@ computation rather than a pool claim.
 
 ## 5. Home dashboard (`/`)
 
-`src/app/page.tsx` is a server component: it `auth()`-guards (redirects to
-`/auth/signin`) and **wraps `AppLayout` itself** — the root route sits outside the
-`(dashboard)` route group, so it doesn't get the group layout's wrapper. It renders
-`HomeDashboard` (`src/components/home/home-dashboard.tsx`, client). Its data comes from
+`src/app/(dashboard)/page.tsx` renders
+`HomeDashboard` (`src/components/home/home-dashboard.tsx`, client) inside the dashboard
+group's authenticated shell. Its data comes from
 **one** aggregate read, `getHomeData` (`src/lib/actions/dashboard-data.ts`): glance,
 bank strip, bank attention, split groups with balances, and split activity, each part
 resolving empty (logged) on failure instead of failing the page. It shows:
@@ -890,7 +895,8 @@ resolving empty (logged) on failure instead of failing the page. It shows:
 - a **bank-connection attention banner** (`BankAttentionBanner`, shared with Overview's
   `BannerStack` — see [bank-sync.md](bank-sync.md) §11) when a connection needs attention
   (expired/expiring consent or a failing sync), from `getBankConnectionsNeedingAttention`;
-  its action button routes to `/bank`, where the "Renew consent" button lives;
+  its action button routes to `/settings?tab=banking`, where every connection can be
+  reconnected, or to `/bank` when the bank data needs review;
 - a **top glance row** — bank balances first, the projection beside them:
   - an **"Accounts & cards" strip**: compact per-account tiles (2-col grid) from the
     `getHomeBankGlance` action — every non-excluded bank link with at least one
@@ -1001,7 +1007,8 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
   pick Simple Amount" guidance), Expenses, Done. The Done step asks **"How much
   detail do you want to see?"** and persists the answer as the display mode
   (`setDisplayMode`); finishing lands on Home (`/`). Creates the first account plus
-  starter recurring items.
+  starter recurring items in one go on the last form step (`src/lib/onboarding-save.ts`),
+  so going back never duplicates anything and a failed save resumes where it stopped.
 - **Command palette** (`src/components/ui/command-palette.tsx`): navigation commands
   `nav-home`, `nav-split`, `nav-overview`, `nav-cashflow`, `nav-mortgage`,
   `nav-budgets` ("Go to Trips & Budgets"), `nav-goals`, `nav-trips` ("Go to Trips
@@ -1009,7 +1016,9 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
   `nav-playground`, `nav-settings` (each with a path in the
   `executeCommand` `paths` map) and action commands `action-reconcile`,
   `action-add-income`, `action-add-expense`, `action-add-split-expense`, plus a dynamic
-  `dynamic-add` entry. New pages must add both a `nav-config.tsx` entry and a palette
+  `dynamic-add` entry: typing "add 12,50 lunch feb" (`src/lib/quick-add-parse.ts`; English
+  or Finnish months, comma or point decimals) opens the item form with the values filled in,
+  as a one-off when a month is named. New pages must add both a `nav-config.tsx` entry and a palette
   command (see root `AGENTS.md`, "Adding things").
 
 ## 8. Playground ("What If?", `/playground`)
