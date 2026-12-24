@@ -13,15 +13,13 @@ vi.mock('@/lib/cache-tags', () => ({ updateTag: h.updateTag }));
 vi.mock('@/lib/db/spending', () => ({
   setMerchantRule: h.setRule, setTransactionCategory: h.setCategory, deleteMerchantRule: h.deleteRule,
 }));
+vi.mock('@/lib/db/split-groups', () => ({ getBankLinkedSplitRows: async () => [] }));
 vi.mock('@/lib/db/cached', () => ({
   cachedGetBankConnections: async () => h.connections,
   cachedGetBankTransactions: async (_: string, id: string) => h.ledgers[id] ?? [],
   cachedGetMerchantRules: async () => [],
   cachedGetTransactionCategories: async () => [],
   cachedGetUserPreferences: async () => null,
-  cachedGetSplitGroupsForUser: async () => [],
-  cachedGetSplitGroupSummary: async () => ({ monthsWithData: [] }),
-  cachedGetSplitExpensesForMonths: async () => [],
   cachedGetAccounts: async () => [{ id: 'acc-1', isArchived: false }],
   cachedGetAccountProjectionData: async () => ({ recurringItems: h.items, plannedItems: [], salaryConfigs: [], taxedIncomes: [] }),
 }));

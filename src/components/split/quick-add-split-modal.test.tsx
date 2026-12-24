@@ -283,6 +283,15 @@ it('closes without creating an expense', async () => {
   expect(mocks.createSplitExpense).not.toHaveBeenCalled();
 });
 
+it('says who added each of two equal entries', () => {
+  const entry = (expenseId: string, addedBy: string): BankSplitMatch => ({
+    kind: 'linked', expenseId, addedBy, groupId: 'g1', groupName: 'Household', title: 'Dinner', date: '2026-05-08', amountCents: 2450, currency: 'EUR',
+  });
+  render(<QuickAddSplitModal visible onHide={vi.fn()} initial={{ bankLink, reviewMatch: { ...entry('e1', 'Sam'), related: [entry('e2', 'you')] } }} />);
+  expect(screen.getByText(/^Household · 08\.05\.2026 · .*24,50.* · added by Sam$/)).toBeInTheDocument();
+  expect(screen.getByText(/ · added by you$/)).toBeInTheDocument();
+});
+
 it('prevents repeat link confirmation and dismissal while confirming', async () => {
   const match: BankSplitMatch = { kind: 'heuristic', expenseId: 'e1', groupId: 'g1', groupName: 'Household', title: 'Dinner', date: '2026-05-08', amountCents: 2450, currency: 'EUR' };
   let finish!: () => void;

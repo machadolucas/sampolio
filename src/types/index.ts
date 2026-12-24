@@ -464,6 +464,8 @@ export interface SplitDuplicateCandidate {
   amountCents: number;
   currency: Currency;
   kind: 'linked' | 'heuristic' | 'recovered';
+  /** "you" or a member's first name; tells two equal entries apart. */
+  addedBy?: string;
 }
 
 export type SplitCreateResponse<T> = ApiResponse<T> & {
@@ -1576,6 +1578,10 @@ export interface BankConnection {
   status: BankConnectionStatus;
   psuType: 'personal';
   linkedAccounts: BankAccountLink[];
+  /** Accounts an earlier consent covered and the latest one doesn't. Not synced or
+   * used; kept so that a later consent brings them back with the same id, and so
+   * with their settings, history and Split links. */
+  formerAccounts?: BankAccountLink[];
   consentGrantedAt?: string;
   consentExpiresAt?: string; // = the returned access.valid_until
   // The bank's own `maximum_consent_validity` (seconds) from GET /aspsps, as read
@@ -1988,7 +1994,9 @@ export interface Deleted {
 /** Phone alerts about the user's own money (`UserPreferences.moneyAlertPrefs`; opt-in). */
 export type MoneyAlertKind = 'below-zero' | 'connection' | 'unusual-charge';
 
-/** Lightweight cross-group projection used by the bank ledger's "already split" matching. */
+/** Lightweight cross-group projection used by the bank ledger's "already split" matching.
+ * Links are in the viewer's own terms: on a shared account another member's entry
+ * points at the viewer's copy of the transaction (`src/lib/bank/ledger-copies.ts`). */
 export interface SplitLinkCandidate {
   expenseId: string;
   groupId: string;
@@ -1997,11 +2005,14 @@ export interface SplitLinkCandidate {
   date: string; // YYYY-MM-DD
   amountCents: number;
   currency: Currency;
+  addedBy?: string; // "you" or a member's first name; tells two equal entries apart
   paymentFromUserId?: string; // present only on a linked settlement
+  /** A settlement another member received on a shared account: shown, never the viewer's to review. */
+  receivedByOther?: true;
   archived?: boolean;
   bankLink?: {
     txId: string;
-    linkedAccountId: string;
+    linkedAccountId?: string; // absent when the account it was made from is no longer connected
     ownerUserId: string;
     bookingDate?: string;
     amount?: number;

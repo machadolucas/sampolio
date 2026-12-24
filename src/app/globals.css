@@ -1,4 +1,6 @@
-@import 'tailwindcss';
+/* Class names live in src. Scanning the whole repo also follows .claude, where a
+   link to worktrees on another disk makes `next dev` hang on every page. */
+@import 'tailwindcss' source('..');
 @import '@daypicker/react/style.css';
 
 @custom-variant dark (&:where(.dark, .dark *));

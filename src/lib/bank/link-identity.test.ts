@@ -82,6 +82,22 @@ describe('linksShareIdentity', () => {
     expect(linksShareIdentity(a, b)).toBe(false);
   });
 
+  it('does not match two accounts that only share a weak hash (same bank, same account name)', () => {
+    // Some banks name every account after its holder, so the name-based hash is
+    // identical for all of a person's accounts.
+    const daily = link({ iban: 'FI0001', identificationHash: 'iban-1', identificationHashes: ['iban-1', 'holder-name'] });
+    const savings = link({ id: 'link-2', iban: 'FI0002', identificationHash: 'iban-2', identificationHashes: ['iban-2', 'holder-name'] });
+    expect(linksShareIdentity(daily, savings)).toBe(false);
+    // Cards have no IBAN to tell them apart; a shared product name is no better.
+    expect(linksShareIdentity({ ...daily, iban: undefined }, { ...savings, iban: undefined })).toBe(false);
+  });
+
+  it('takes the first hash as primary when a side lists hashes without one', () => {
+    const a = link({ identificationHashes: ['hash-iban', 'holder-name'] });
+    expect(linksShareIdentity(a, link({ id: 'link-2', identificationHashes: ['hash-iban'] }))).toBe(true);
+    expect(linksShareIdentity(a, link({ id: 'link-2', identificationHashes: ['hash-other', 'holder-name'] }))).toBe(false);
+  });
+
   it('falls back to key equality when one side has no hashes (IBAN match)', () => {
     const a = link({ iban: 'FI0001' });
     const b = link({ id: 'link-2', iban: 'FI0001' });

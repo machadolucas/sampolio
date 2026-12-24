@@ -205,6 +205,34 @@ describe('runSync pagination persistence', () => {
   });
 });
 
+describe('copying to the other people on a shared account', () => {
+  const named = (l: BankAccountLink, primary: string): BankAccountLink => ({
+    ...l, identificationHash: primary, identificationHashes: [primary, 'holder-name'],
+  });
+
+  it('reaches the same account under another primary hash', async () => {
+    primary = connection('primary', 'alex', { ...link('account-a', 'primary'), identificationHash: 'iban', identificationHashes: ['iban', 'bban'] });
+    sibling = connection('sibling', 'sam', { ...link('account-b', 'sibling'), identificationHash: 'bban', identificationHashes: ['bban', 'iban'] });
+    vi.mocked(getBankConnectionById).mockResolvedValue(primary);
+    enableSibling();
+    vi.mocked(getAccountTransactions).mockResolvedValue({ transactions: [rawTx('groceries')] });
+    await runSync('alex', 'primary', 'manual', {}, now);
+    expect(writtenRows('account-b')?.some((t) => t.dedupKey === 'groceries')).toBe(true);
+  });
+
+  it('never writes into a different account that only shares the holder\'s name', async () => {
+    primary = connection('primary', 'alex', named(link('account-a', 'primary'), 'iban-1'));
+    sibling = connection('sibling', 'sam', named(link('account-b', 'sibling'), 'iban-2'));
+    vi.mocked(getBankConnectionById).mockResolvedValue(primary);
+    enableSibling();
+    vi.mocked(getAccountTransactions).mockResolvedValue({ transactions: [rawTx('private')] });
+    await runSync('alex', 'primary', 'manual', {}, now);
+    expect(writtenRows('account-a')?.some((t) => t.dedupKey === 'private')).toBe(true);
+    expect(writtenRows('account-b')).toBeUndefined();
+    expect(vi.mocked(updateBankConnection).mock.calls.some(([user]) => user === 'sam')).toBe(false);
+  });
+});
+
 describe('booked reference drift safeguards', () => {
   it('leaves the primary ledger, balances, anchor and cursor untouched and does not fan out', async () => {
     enableSibling();

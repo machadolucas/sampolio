@@ -226,7 +226,11 @@ export async function completeConnection(
 
   const sessionId = parsed.data.session_id;
   const mapped = mapSessionAccounts(raw);
-  const linkedAccounts = reconcileLinks(connection.linkedAccounts, mapped, connection.id);
+  // People can tick fewer accounts at the bank than last time. The ones left out
+  // stay on file, so ticking them again later continues where they stopped.
+  const known = [...connection.linkedAccounts, ...(connection.formerAccounts ?? [])];
+  const linkedAccounts = reconcileLinks(known, mapped, connection.id);
+  const formerAccounts = known.filter((k) => !linkedAccounts.some((l) => l.id === k.id));
 
   const now = new Date().toISOString();
   const consentExpiresAt =
@@ -246,6 +250,7 @@ export async function completeConnection(
   const updated = await updateBankConnection(userId, connection.id, {
     status: 'active',
     linkedAccounts,
+    formerAccounts: formerAccounts.length ? formerAccounts : undefined,
     consentGrantedAt: now,
     consentExpiresAt,
     nextSyncDueAt: now, // sync as soon as possible (backfill runs next)

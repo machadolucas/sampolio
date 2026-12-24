@@ -13,7 +13,7 @@ mechanics live in [`features.md`](features.md), [`projections-and-reconciliation
 | UI runtime | `react` / `react-dom` | 19.3.1 |
 | Language | `typescript` | 6.0.3 (strict) |
 | Components | App-owned shadcn/Base UI source | `@base-ui/react` 1.9.0; `@tanstack/react-table` 9.3.1; `@daypicker/react` 10.0.2; Lucide 1.72.0 |
-| Styling | `tailwindcss` | 4.3.5 (via `@tailwindcss/postcss`) |
+| Styling | `tailwindcss` | 4.3.5 (via `@tailwindcss/postcss`; class names are read from `src` only, see `globals.css`) |
 | Auth | `better-auth` + `@better-auth/passkey` | 1.7.22 exact (scrypt hashes; `bcryptjs` 3.0.3 only verifies legacy imported hashes) |
 | Auth DB | `drizzle-orm` 0.45.4 + `better-sqlite3` → `npm:better-sqlite3-multiple-ciphers@13.0.3` | SQLCipher-encrypted SQLite (`drizzle-kit` 0.31.11 generates migrations only) |
 | Validation | `zod` | 4.6.7 |
@@ -545,7 +545,9 @@ wraps components in ThemeProvider). ~100 test files:
   `date-format`
 - **Bank engine** (`src/lib/bank/*.test.ts`): `card-billing`, `dedup`, `mappers`,
   `reconcile-links`, `link-identity`, `apply-link-balances`, `scheduler`,
-  `card-payment-match`, `repair-booking-dates`, `connect` (renewal keeps the live session)
+  `card-payment-match`, `repair-booking-dates`, `connect` (renewal keeps the live session),
+  `consent-accounts` (accounts left out of a consent come back); joint accounts seen by two
+  members end to end: `src/lib/actions/split-shared-account.test.ts`
 - **DB layer** (`src/lib/db/*.test.ts`): `encryption`, `budgets`, `planned-items`,
   `reconciliation`, `data-transfer`, `taxed-income`, `split-groups`, `app-settings`,
   `path-guard` (id/path guards); `src/lib/db/sqlite/sqlite.test.ts`

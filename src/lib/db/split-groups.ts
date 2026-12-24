@@ -26,6 +26,7 @@ import type {
   SplitGroupMemberRole,
   SplitGroupSummary,
   SplitExpense,
+  SplitExpenseBankLink,
   SplitPayment,
   SplitPaymentBankLink,
   SplitRecurrenceRule,
@@ -318,19 +319,18 @@ export async function getAllExpenses(groupId: string): Promise<SplitExpense[]> {
   return getExpensesForMonths(groupId, readMonths(groupId));
 }
 
-/** Exact repayment links survive archiving and are independent of the Bank
- * expense-suggestion month window. Only return links on the viewer's account
- * from groups they can currently access. */
-export async function getBankLinkedSplitPayments(userId: string, linkedAccountId: string) {
-  const viewer = assertSafeId(userId, 'userId');
+export type BankLinkedSplitRow = SplitExpense & { bankLink: SplitExpenseBankLink };
+
+/** Every entry made from a bank transaction in the groups the user can open now,
+ * newest first: expenses and payments, whatever their month, archived groups
+ * included. A purchase stays split when its group is put away. */
+export async function getBankLinkedSplitRows(userId: string): Promise<BankLinkedSplitRow[]> {
   const rows = getSqlite().prepare(`
     SELECT e.data FROM split_expense AS e
     JOIN split_group_member_index AS m ON m.groupId = e.groupId
-    WHERE m.userId = ? AND json_extract(e.data, '$.kind') = 'payment'
-      AND json_extract(e.data, '$.bankLink.ownerUserId') = ?
-      AND json_extract(e.data, '$.bankLink.linkedAccountId') = ?
-  `).all(viewer, viewer, assertSafeId(linkedAccountId, 'linkedAccountId')) as { data: string }[];
-  return rows.map(row => JSON.parse(row.data) as SplitPayment);
+    WHERE m.userId = ? AND json_extract(e.data, '$.bankLink') IS NOT NULL
+  `).all(assertSafeId(userId, 'userId')) as { data: string }[];
+  return sortExpenseRows(rows.map((row) => JSON.parse(row.data) as SplitExpense)) as BankLinkedSplitRow[];
 }
 
 /** A row located inside its storage month (`rows` is that month's live read). */
@@ -385,35 +385,38 @@ export async function getSplitPaymentsBetween(groupId: string, fromUserId: strin
   return readPaymentsBetween(groupId, fromUserId, toUserId);
 }
 
-type LinkedTransaction = { ownerUserId: string; linkedAccountId: string; txId: string };
-
 /** Deliberately not limited to the viewer's groups: an old link must still
- * prevent reuse after leaving or archiving its group. */
-function bankTransactionInUse(link: LinkedTransaction): boolean {
+ * prevent reuse after leaving or archiving its group. Transaction ids are uuids,
+ * so an id identifies the row by itself; `txIds` holds the ids the transaction has
+ * in every copy of its account (`idsInEveryCopy` in `src/lib/bank/ledger-copies.ts`). */
+function bankTransactionInUse(txIds: readonly string[], changedSince?: string): boolean {
+  const ids = txIds.map(() => '?').join(', ');
   return getSqlite().prepare(
     `SELECT 1 FROM "split_expense" WHERE ` +
-    `json_extract("data", '$.bankLink.ownerUserId') = ? AND ` +
-    `json_extract("data", '$.bankLink.linkedAccountId') = ? AND ` +
-    `(json_extract("data", '$.bankLink.txId') = ? OR json_extract("data", '$.bankLink.previousTxId') = ?) LIMIT 1`,
-  ).get(link.ownerUserId, link.linkedAccountId, link.txId, link.txId) !== undefined;
+    `(json_extract("data", '$.bankLink.txId') IN (${ids}) OR json_extract("data", '$.bankLink.previousTxId') IN (${ids}))` +
+    `${changedSince === undefined ? '' : ` AND json_extract("data", '$.updatedAt') > ?`} LIMIT 1`,
+  ).get(...txIds, ...txIds, ...(changedSince === undefined ? [] : [changedSince])) !== undefined;
 }
 
-/** Whether any Split entry, in any group, already uses this bank transaction. */
-export async function isBankTransactionLinked(link: LinkedTransaction): Promise<boolean> {
-  return bankTransactionInUse(link);
+/** Whether a Split entry in any group uses this bank transaction; with
+ * `changedSince`, only an entry written after that moment. */
+export async function isBankTransactionLinked(txIds: readonly string[], changedSince?: string): Promise<boolean> {
+  return bankTransactionInUse(txIds, changedSince);
 }
 
 /**
  * A repayment link is unique across every group, including archived groups.
  * The decision callback sees fresh group/row state in the same synchronous
  * transaction as the global duplicate check and write. Callers also hold the
- * group mutex around their bank-ledger read and this operation.
+ * group mutex around their bank-ledger read and this operation. `copyIds` are the
+ * ids the same transfer has in other people's copies of a shared account.
  */
 export async function saveBankRepayment(
   groupId: string,
   bankLink: SplitPaymentBankLink,
   fromUserId: string,
   decide: (group: SplitGroup, rows: SplitPayment[]) => { payment: SplitPayment; existingPaymentId?: string },
+  copyIds: readonly string[] = [],
 ): Promise<{ group: SplitGroup; payment: SplitPayment; created: boolean }> {
   assertSafeId(groupId, 'groupId');
   assertSafeId(bankLink.ownerUserId, 'ownerUserId');
@@ -422,7 +425,7 @@ export async function saveBankRepayment(
   return inTx(() => {
     const group = readGroup(groupId);
     if (!group) throw new Error('Group not found');
-    if (bankTransactionInUse(bankLink)) throw new Error('This bank transaction is already linked to a Split entry');
+    if (bankTransactionInUse([bankLink.txId, ...copyIds])) throw new Error('This bank transaction is already linked to a Split entry');
     const rows = readPaymentsBetween(groupId, fromUserId, bankLink.ownerUserId);
     const decision = decide(group, rows);
     const payment = decision.payment;

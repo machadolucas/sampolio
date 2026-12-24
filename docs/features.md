@@ -200,25 +200,39 @@ omits `bankLink` entirely, so ordinary editing can never add, forge, or drop the
 link; `updateSplitExpense` carries `existing.bankLink` through its row rebuild
 unchanged.
 
+**Shared accounts.** Two members who both linked a joint account each have their own
+copy of its ledger ([bank-sync.md](bank-sync.md) §6), and a link names a row in the
+copy it was made from. `src/lib/bank/ledger-copies.ts` (server-only) translates:
+`createLedgerCopies(viewer, account?)` finds the viewer's own row behind a link by row
+id, else by the same account (`linksShareIdentity`) and the same bank reference
+(`dedupKey`), amount and currency. It answers only with the viewer's rows.
+`idsInEveryCopy` lists the ids one transaction has across copies, for uniqueness
+checks. Everything below works on translated links, so it makes no difference which
+member split a purchase. Stored links are never rewritten by a read.
+
 Bank ledger rows show an **"already split" flag** (filled pill = linked, dashed
-pill = heuristic) computed by the pure `matchTransactionsToSplits`
-(`src/lib/bank-split-match.ts`, unit-tested). Matching runs in three passes:
-all exact `bankLink.txId` links first (including every row linked to the same
-transaction, exposed as related matches), then strict pending→booked recovery,
-then greedy one-to-one heuristic matching. Recovery is a **suggestion** when a
-booked row has a new id: it requires the same linked account, currency, signed
+pill = suggestion), for one account and in **All accounts**, computed by the pure
+`matchTransactionsToSplits` (`src/lib/bank-split-match.ts`, unit-tested). Matching runs
+in three passes: all exact links first (every entry on the same transaction is exposed
+as a related match, so a purchase split twice shows "split · 2"), then strict
+pending→booked recovery, then greedy one-to-one guesses. Recovery is a **suggestion**
+when a booked row has a new id: it requires the same linked account, currency, signed
 cents, a strong non-generic merchant match, and a purchase date within ±3 days;
 if the old pending row is still present it must be pending. It remains
-unconfirmed until the user chooses to confirm it.
+unconfirmed until the user chooses to confirm it. A link whose account was
+disconnected is suggested by the same content rules in the one-to-one pass, closest
+booking day first.
 
 Unlinked heuristic candidates use the same currency, exact cents, and purchase
 date within ±3 calendar days, with merchant affinity preferred before distance.
 The duplicate warning also considers amounts within the greater of 100 cents
 or 2% when merchant identity strongly matches. Candidates come from the read-only action
-`getMySplitLinkCandidates(months)`, which validates and deduplicates `YYYY-MM`
-inputs, preserves all requested months, pads each with adjacent months (up to
-the 36-month cap), and intersects those reads with each group's
-`summary.monthsWithData` before opening chunks.
+`getMySplitLinkCandidates(months, linkedAccountId?)`. Entries made from a bank
+transaction (`getBankLinkedSplitRows`) are returned whatever their month and also from
+archived groups; unlinked ones come from active groups, in the asked months and the
+months next to them, read only where a group's `summary.monthsWithData` has them. When
+the lookup fails, `/bank` says so with a Retry: a missing label would read as "not split
+yet".
 
 `useBankSplitCandidates` (`src/lib/hooks/use-bank-split-candidates.ts`) keeps
 server candidates separate from confirmed saves, per linked account and expense
@@ -241,17 +255,20 @@ the bank link is built from the authenticated user's server-loaded transaction
 and canonical date, amount, currency, merchant, and bank name. A dedicated
 `confirmSplitBankLink` action verifies ownership and group membership, confirms
 an eligible suggestion or pending manual match, preserves the financial split,
-and only emits `expense.updated` when a link actually changes.
+and only emits `expense.updated` when a link actually changes. An entry already linked
+through another member's copy needs no confirming.
 
 A single confirmed flag on `/bank` navigates to
 `/split/{groupId}?expense={id}&month={YYYY-MM}` (scroll + flash-highlight).
 Suggestions open a review dialog with both records and **Confirm link**; multiple
-confirmed matches open a list of linked expenses. On the split group detail page,
+confirmed matches open a list of linked expenses. That list and the duplicate warning
+name who added each entry. On the split group detail page,
 a `bankLink` marks the row with a small inline bank glyph in the subtitle and adds a
-"View bank transaction" item to the row menu: the owner's own transaction navigates to
-`/bank?account=…&tx=…`; another member's opens `BankLinkDetailsDialog`
-(`src/components/split/bank-link-details-dialog.tsx`), a display-only dialog showing
-the member, bank, date, amount, and counterparty.
+"View bank transaction" item to the row menu. It opens the transaction in the viewer's
+own ledger (`findMyBankTransaction` → `/bank?account=…&tx=…`), also when another member
+of a shared account added the entry. Without a copy of it, `BankLinkDetailsDialog`
+(`src/components/split/bank-link-details-dialog.tsx`) shows the member, bank, date,
+amount, and counterparty.
 
 **Repayments from incoming transfers.** On a positive booked or pending Bank
 row, **Record repayment** opens `BankRepaymentDialog`. Select an active group
@@ -270,8 +287,9 @@ rechecks the bank amount, group membership, and current matches. A new payment
 emits one `payment.recorded` notification.
 
 The Bank ledger marks confirmed transfers **Repayment recorded** and opens the
-payment in Split. It reads the owner's payment links for the selected account
-across all months, including archived groups the owner can still access.
+payment in Split. On a shared account every member sees the mark, but only the
+recipient is offered reviews (`receivedByOther`), and the transfer can be recorded
+once, from either copy.
 `SplitPayment.bankLink` stores the bank status and displayed transaction date
 alongside the usual bank details. If a booked credit replaces a pending ID,
 the ledger offers a review when the account, sender, currency, and dates agree
@@ -303,7 +321,8 @@ is double-counted. Split balances are *not* injected into the cashflow projectio
   bank transaction keeps its amount and recipient.
 - **Undo a deleted entry** (`restoreSplitExpense` through `undoDelete`, see
   [architecture.md](architecture.md) §6): for whoever deleted it, while every member involved is
-  still in the group and its bank transaction hasn't been used again. The others get the usual
+  still in the group and nobody has split its bank transaction since the deletion (another entry
+  that was already there doesn't matter, so either half of a double can be undone). The others get the usual
   "added" notification, because they were told it was deleted.
 
 ### UI map

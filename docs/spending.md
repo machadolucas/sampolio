@@ -23,7 +23,8 @@ a forecast.
 transfers between the user's own accounts (`findOwnTransfers`: own IBANs, card-bill payments
 through `card-payment-match.ts`, and equal amounts within three days), and money coming in
 from anyone the user never paid. A refund lowers its category. `myShare` holds the viewer's
-own part of a purchase shared in Split; `onlyMyShare` applies it.
+own part of a purchase shared in Split, whoever split it (on a joint account that can be the
+other member, [features.md](features.md) §1); `onlyMyShare` applies it.
 
 Reads and writes: `src/lib/actions/spending.ts` (`getSpendingData`, `getSubscriptions`,
 `categorizeTransaction`, `removeMerchantRule`), tag `user:{userId}:spending`. The shop name of
@@ -39,7 +40,7 @@ then leaves the address. Never an amount or a search text.
 - **Transactions**: `getBankPageData` returns connections, order, suggestions, budgets and the
   first ledger in one request; `getBankLedger` serves the others when chosen. **All accounts**
   (`ALL_ACCOUNTS_ID`) searches every ledger at once. Its rows name their account and lead
-  there, because Split and budget actions need one account's context. Search and filters are
+  there to be split or added to a budget, and show what is already split. Search and filters are
   the pure `matchesTransaction` (`src/lib/transaction-search.ts`): words in any order, an
   amount by its first digits, dates by purchase date.
 - **Spending** (`spending-view.tsx`): month total against a usual month (median of up to six

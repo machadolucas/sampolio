@@ -27,7 +27,7 @@ import {
   getSplitGroupSummary as dbGetSplitGroupSummary,
   getAllExpenses as dbGetAllExpenses,
   getRecentExpenses as dbGetRecentExpenses,
-  getBankLinkedSplitPayments,
+  getBankLinkedSplitRows as dbGetBankLinkedSplitRows,
   upsertExpenseByOccurrence as dbUpsertOccurrence,
   bulkImportExpenses as dbBulkImport,
   addRecurrenceRule as dbAddRule,
@@ -48,7 +48,8 @@ import {
 import { getBankTransactions } from '@/lib/db/bank-transactions';
 import { getBankConnections } from '@/lib/db/bank-connections';
 import { discardTrashEntry, getTrashEntry, rememberSplitExpense } from '@/lib/db/trash';
-import { txDisplayDate } from '@/lib/bank-utils';
+import { createLedgerCopies, idsInEveryCopy } from '@/lib/bank/ledger-copies';
+import { ALL_ACCOUNTS_ID, txDisplayDate } from '@/lib/bank-utils';
 import {
   resolveSplit,
   paymentNet,
@@ -316,7 +317,11 @@ export async function getMySplitNetBalance(): Promise<ApiResponse<{ netCents: nu
   }
 }
 
-const yearMonthRe = /^\d{4}-\d{2}$/;
+/** How the viewer would name whoever added an entry; undefined once that person left the group. */
+function addedByFor(row: SplitExpense, group: SplitGroup, viewerId: string): string | undefined {
+  if (row.createdByUserId === viewerId) return 'you';
+  return group.members.find((m) => m.userId === row.createdByUserId)?.name.trim().split(/\s+/)[0];
+}
 
 function shiftYearMonth(value: string, delta: number): string {
   const [year, month] = value.split('-').map(Number);
@@ -324,57 +329,102 @@ function shiftYearMonth(value: string, delta: number): string {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
-/** Lightweight cross-group projection for the bank ledger's "already split"
- * matching (see `matchTransactionsToSplits` in `src/lib/bank-split-match.ts`).
- * Read-only; skips groups whose summary has no overlap with the requested
- * months so it never reads a chunk it doesn't need. */
-export async function getMySplitLinkCandidates(months: string[], linkedAccountId?: string): Promise<ApiResponse<SplitLinkCandidate[]>> {
+/**
+ * What the Bank ledger compares its rows with to show "already split"
+ * (`matchTransactionsToSplits` in `src/lib/bank-split-match.ts`), for one of the
+ * viewer's accounts or for all of them. Read-only.
+ *
+ * Entries made from a bank transaction come from any month and from archived
+ * groups too, because the purchase stays split. Their links are put in the
+ * viewer's own terms: on a shared account another member's entry names a row in
+ * that member's copy (`createLedgerCopies`). Unlinked entries only feed guesses,
+ * so they come from active groups, in `months` and the months next to them; a
+ * group without any of those never has a chunk read.
+ */
+export async function getMySplitLinkCandidates(
+  months: string[],
+  linkedAccountId: string = ALL_ACCOUNTS_ID,
+): Promise<ApiResponse<SplitLinkCandidate[]>> {
   try {
-    if (!Array.isArray(months) || months.some((m) => typeof m !== 'string' || !yearMonthRe.test(m))) {
+    if (!z.array(chunkMonthSchema).max(1200).safeParse(months).success) {
       return { success: false, error: 'Invalid months (expected YYYY-MM)' };
     }
-    const original = [...new Set(months)];
-    const padded = new Set(original);
-    for (const month of original) {
-      padded.add(shiftYearMonth(month, -1));
-      padded.add(shiftYearMonth(month, 1));
-    }
-    // Preserve every caller-requested month first; only trim padded neighbors.
-    const requested = [...original, ...[...padded].filter((month) => !original.includes(month)).sort().reverse()]
-      .slice(0, 36);
-    if (requested.length === 0) return { success: true, data: [] };
-
+    if (!isSafeId(linkedAccountId)) return { success: false, error: 'Invalid account' };
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    if (months.length === 0) return { success: true, data: [] };
     const userId = session.user.id;
-    if (linkedAccountId !== undefined && !isSafeId(linkedAccountId)) return { success: false, error: 'Invalid account' };
-    const groups = await cachedGetSplitGroupsForUser(userId);
+    const requested = new Set(months.flatMap((m) => [shiftYearMonth(m, -1), m, shiftYearMonth(m, 1)]));
+
+    const groups = new Map((await cachedGetSplitGroupsForUser(userId)).map((group) => [group.id, group]));
     const candidates: SplitLinkCandidate[] = [];
-    if (linkedAccountId) {
-      const byId = new Map(groups.map(group => [group.id, group]));
-      for (const payment of await getBankLinkedSplitPayments(userId, linkedAccountId)) {
-        const group = byId.get(payment.groupId);
-        const candidate = group && splitCandidateFromExpense(payment, group);
-        if (candidate) candidates.push(candidate);
+
+    const linkedRows = await dbGetBankLinkedSplitRows(userId);
+    const copies = createLedgerCopies(userId, linkedAccountId === ALL_ACCOUNTS_ID ? undefined : linkedAccountId);
+    for (const row of linkedRows) {
+      const group = groups.get(row.groupId);
+      if (!group) continue;
+      const projected = splitCandidateFromExpense(row, group);
+      if (!projected?.bankLink) continue;
+      const candidate = { ...projected, addedBy: addedByFor(row, group, userId) };
+      const own = await copies.find(row.bankLink);
+      if (own) {
+        candidates.push({
+          ...candidate,
+          ...(row.kind === 'payment' && row.toUserId !== userId && { receivedByOther: true as const }),
+          bankLink: {
+            ...projected.bankLink,
+            ownerUserId: userId,
+            linkedAccountId: own.linkedAccountId,
+            txId: own.txId ?? projected.bankLink.txId,
+          },
+        });
+      } else if (row.kind === 'expense' && !group.isArchived && requested.has(ymOf(row.date))) {
+        // Made from another account: never this purchase, but it still counts for the duplicate warning.
+        candidates.push(candidate);
       }
     }
 
-    for (const g of groups) {
-      if (g.isArchived) continue;
-      const summary = await cachedGetSplitGroupSummary(g.id);
-      const overlap = requested.filter((m) => summary.monthsWithData.includes(m));
+    const linkedIds = new Set(linkedRows.map((row) => row.id));
+    for (const group of groups.values()) {
+      if (group.isArchived) continue;
+      const summary = await cachedGetSplitGroupSummary(group.id);
+      const overlap = summary.monthsWithData.filter((m) => requested.has(m));
       if (overlap.length === 0) continue; // no chunk read needed
-      const rows = await cachedGetSplitExpensesForMonths(g.id, overlap);
-      for (const r of rows) {
-        if (r.kind !== 'expense') continue;
-        const candidate = splitCandidateFromExpense(r, g);
-        if (candidate) candidates.push(candidate);
+      for (const row of await cachedGetSplitExpensesForMonths(group.id, overlap)) {
+        if (row.kind !== 'expense' || linkedIds.has(row.id)) continue;
+        const candidate = splitCandidateFromExpense(row, group);
+        if (candidate) candidates.push({ ...candidate, addedBy: addedByFor(row, group, userId) });
       }
     }
     return { success: true, data: candidates };
   } catch (error) {
     console.error('Get split link candidates error:', error);
     return { success: false, error: 'Failed to fetch split link candidates' };
+  }
+}
+
+/**
+ * Where the viewer can see the bank transaction behind an entry: in their own
+ * copy of its account. Null when they have none, e.g. for another member's
+ * private account or a bank that was disconnected.
+ */
+export async function findMyBankTransaction(
+  groupId: string,
+  expenseId: string,
+): Promise<ApiResponse<{ linkedAccountId: string; txId: string } | null>> {
+  try {
+    const loaded = await loadGroupForMember(groupId);
+    if (!loaded.ok) return { success: false, error: loaded.error };
+    const link = isSafeId(expenseId) ? (await dbGetExpenseById(groupId, expenseId))?.bankLink : undefined;
+    const own = link && (await createLedgerCopies(loaded.userId).find(link));
+    return {
+      success: true,
+      data: own?.linkedAccountId && own.txId ? { linkedAccountId: own.linkedAccountId, txId: own.txId } : null,
+    };
+  } catch (error) {
+    console.error('Find bank transaction error:', error);
+    return { success: false, error: 'Could not look for the bank transaction' };
   }
 }
 
@@ -700,12 +750,21 @@ async function resolveOwnedBankLink(userId: string, group: SplitGroup, link: Spl
   };
 }
 
-function duplicateCandidatesFor(group: SplitGroup, rows: SplitExpense[], link: SplitExpenseBankLink, transaction?: BankTransaction): ReturnType<typeof findSplitDuplicateCandidates> {
+/** Entries of the group that may already be this purchase, whoever added them and
+ * from whichever copy of a shared account. */
+async function duplicateCandidatesFor(group: SplitGroup, rows: SplitExpense[], link: SplitExpenseBankLink, transaction?: BankTransaction): Promise<ReturnType<typeof findSplitDuplicateCandidates>> {
   const tx = { id: link.txId, linkedAccountId: link.linkedAccountId, ownerUserId: link.ownerUserId, amount: transaction?.amount ?? link.amount, currency: transaction?.currency ?? link.currency, bookingDate: transaction?.bookingDate ?? link.bookingDate, transactionDate: transaction?.transactionDate, counterpartyName: transaction?.counterpartyName ?? link.counterpartyName, status: transaction?.status };
-  return findSplitDuplicateCandidates(tx, rows.filter((row): row is SplitExpenseItem => row.kind === 'expense').map((row) => ({
-    expenseId: row.id, groupId: group.id, groupName: group.name, title: row.title, date: row.date, amountCents: row.amountCents, currency: row.currency,
-    bankLink: row.bankLink,
-  })), group.id);
+  const copies = createLedgerCopies(link.ownerUserId, link.linkedAccountId);
+  const candidates: SplitLinkCandidate[] = [];
+  for (const row of rows) {
+    if (row.kind !== 'expense') continue;
+    candidates.push({
+      expenseId: row.id, groupId: group.id, groupName: group.name, title: row.title, date: row.date, amountCents: row.amountCents, currency: row.currency,
+      addedBy: addedByFor(row, group, link.ownerUserId),
+      bankLink: row.bankLink && (await copies.translate(row.bankLink)),
+    });
+  }
+  return findSplitDuplicateCandidates(tx, candidates, group.id);
 }
 
 export async function createSplitExpense(
@@ -730,7 +789,7 @@ export async function createSplitExpense(
     const saved = await withGroupLock(groupId, async () => {
       if (bankLink) {
         const existing = await dbGetAllExpenses(groupId);
-        const duplicates = duplicateCandidatesFor(loaded.group, existing, bankLink, bankTransaction);
+        const duplicates = await duplicateCandidatesFor(loaded.group, existing, bankLink, bankTransaction);
         const acknowledged = new Set(validated.acknowledgedDuplicateExpenseIds ?? []);
         const unacknowledged = duplicates.filter((candidate) => !acknowledged.has(candidate.expenseId));
         if (unacknowledged.length) return { duplicates: unacknowledged } as const;
@@ -799,60 +858,34 @@ export async function confirmSplitBankLink(
     const saved = await withGroupLock(groupId, async () => {
       const current = await dbGetExpenseById(groupId, parsed.expenseId);
       if (!current || current.kind !== 'expense') return null;
-      if (current.bankLink?.txId === bankLink.txId && current.bankLink.linkedAccountId === bankLink.linkedAccountId && current.bankLink.ownerUserId === loaded.userId) return { row: current, changed: false };
+      // On a shared account the entry may name this very purchase in another member's copy.
+      const existingLink = current.bankLink
+        && await createLedgerCopies(loaded.userId, bankLink.linkedAccountId).translate(current.bankLink);
+      if (existingLink?.txId === bankLink.txId && existingLink.linkedAccountId === bankLink.linkedAccountId) return { row: current, changed: false };
+      const matches = findSplitDuplicateCandidates(
+        {
+          id: bankLink.txId,
+          linkedAccountId: bankLink.linkedAccountId,
+          ownerUserId: loaded.userId,
+          amount: bankLink.amount,
+          currency: bankLink.currency,
+          bookingDate: bankLink.bookingDate,
+          transactionDate: resolved.transaction.transactionDate,
+          counterpartyName: bankLink.counterpartyName,
+          status: 'booked',
+        },
+        [{ expenseId: current.id, groupId, groupName: loaded.group.name, title: current.title, date: current.date, amountCents: current.amountCents, currency: current.currency, bankLink: existingLink }],
+        groupId,
+      );
       if (!current.bankLink) {
-        const eligible = findSplitDuplicateCandidates(
-          {
-            id: bankLink.txId,
-            linkedAccountId: bankLink.linkedAccountId,
-            ownerUserId: loaded.userId,
-            amount: bankLink.amount,
-            currency: bankLink.currency,
-            bookingDate: bankLink.bookingDate,
-            transactionDate: resolved.transaction.transactionDate,
-            counterpartyName: bankLink.counterpartyName,
-            status: 'booked',
-          },
-          [{ expenseId: current.id, groupId, groupName: loaded.group.name, title: current.title, date: current.date, amountCents: current.amountCents, currency: current.currency }],
-          groupId,
-        ).length > 0;
-        if (!eligible) throw new Error('The suggested expense no longer matches this bank transaction');
-      }
-      if (current.bankLink) {
+        if (matches.length === 0) throw new Error('The suggested expense no longer matches this bank transaction');
+      } else {
+        const { ownerUserId, linkedAccountId, txId } = current.bankLink;
         if (resolved.transaction.status !== 'booked') throw new Error('Only a booked transaction can replace a pending link');
-        if (current.bankLink.ownerUserId !== loaded.userId || current.bankLink.linkedAccountId !== bankLink.linkedAccountId) {
-          throw new Error('Expense is already linked to another bank transaction');
-        }
-        const sourceRows = await getBankTransactions(loaded.userId, current.bankLink.linkedAccountId);
-        const source = sourceRows.find((transaction) => transaction.id === current.bankLink?.txId);
+        if (!matches.some((candidate) => candidate.kind === 'recovered')) throw new Error('Expense is already linked to another bank transaction');
+        // Still there and booked in the copy it was made from: a different purchase.
+        const source = (await getBankTransactions(ownerUserId, linkedAccountId)).find((transaction) => transaction.id === txId);
         if (source && source.status !== 'pending') throw new Error('Existing bank link is not a pending transaction');
-        const eligible = findSplitDuplicateCandidates(
-          {
-            id: bankLink.txId,
-            linkedAccountId: bankLink.linkedAccountId,
-            ownerUserId: loaded.userId,
-            amount: bankLink.amount,
-            currency: bankLink.currency,
-            bookingDate: bankLink.bookingDate,
-            transactionDate: resolved.transaction.transactionDate,
-            counterpartyName: bankLink.counterpartyName,
-            status: 'booked',
-          },
-          [{
-            expenseId: current.id,
-            groupId,
-            groupName: loaded.group.name,
-            title: current.title,
-            date: current.date,
-            amountCents: current.amountCents,
-            currency: current.currency,
-            bankLink: current.bankLink,
-          }],
-          groupId,
-        ).some((candidate) => candidate.kind === 'recovered');
-        if (!eligible) {
-          throw new Error('Expense is already linked to another bank transaction');
-        }
       }
       const row = await dbUpdateExpense(groupId, parsed.expenseId, { ...current, bankLink, updatedAt: new Date().toISOString() });
       return row ? { row, changed: true } : null;
@@ -953,7 +986,8 @@ export async function restoreSplitExpense(undoId: string): Promise<ApiResponse<v
     }
     const problem = await withGroupLock(groupId, async () => {
       if (await dbLocateExpense(groupId, row.id)) return null; // already back
-      if (row.bankLink && (await dbIsBankTransactionLinked(row.bankLink))) {
+      // Only a use since the deletion: undoing one half of a double entry must work.
+      if (row.bankLink && (await dbIsBankTransactionLinked(await idsInEveryCopy(row.bankLink), entry.deletedAt))) {
         return 'Its bank transaction is already in another Split entry';
       }
       await dbAddExpense(groupId, row);
@@ -1051,7 +1085,7 @@ function assertRepaymentParties(group: SplitGroup, userId: string, fromUserId: s
 
 /** An incoming ledger row can only settle a payment received by its owner. */
 async function resolveOwnedBankRepayment(userId: string, references: RepaymentReferences): Promise<{
-  transaction: BankTransaction; transactions: BankTransaction[]; bankLink: SplitPaymentBankLink; amountCents: number;
+  transaction: BankTransaction; transactions: BankTransaction[]; accountIds: Set<string>; bankLink: SplitPaymentBankLink; amountCents: number;
 }> {
   const connections = await getBankConnections(userId);
   const connection = connections.find((candidate) => candidate.linkedAccounts.some((account) => account.id === references.linkedAccountId));
@@ -1067,6 +1101,7 @@ async function resolveOwnedBankRepayment(userId: string, references: RepaymentRe
   return {
     transaction,
     transactions,
+    accountIds: new Set(connections.flatMap((candidate) => candidate.linkedAccounts.map((account) => account.id))),
     amountCents,
     bankLink: {
       txId: transaction.id,
@@ -1083,17 +1118,20 @@ async function resolveOwnedBankRepayment(userId: string, references: RepaymentRe
   };
 }
 
+/** `accountIds`: the recipient's connected accounts. A payment linked to one that
+ * was disconnected can only be compared like a payment typed by hand. */
 function repaymentCandidates(
   group: SplitGroup, rows: SplitPayment[], userId: string, fromUserId: string,
-  transaction: BankTransaction, transactions: BankTransaction[],
+  { transaction, transactions, accountIds }: { transaction: BankTransaction; transactions: BankTransaction[]; accountIds: Set<string> },
 ): BankRepaymentReview['candidates'] {
   const tx: BankTxForMatch = { ...transaction, ownerUserId: userId };
   const transactionsById = new Map(transactions.map((transaction) => [transaction.id, transaction]));
   return rows.flatMap((row) => {
     if (row.groupId !== group.id || row.fromUserId !== fromUserId || row.toUserId !== userId) return [];
-    if (row.bankLink && (row.bankLink.ownerUserId !== userId || row.bankLink.linkedAccountId !== transaction.linkedAccountId)) return [];
-    const source = row.bankLink ? transactionsById.get(row.bankLink.txId) : undefined;
-    const kind = getBankRepaymentCandidate(tx, row, source);
+    const link = row.bankLink && accountIds.has(row.bankLink.linkedAccountId) ? row.bankLink : undefined;
+    if (link && (link.ownerUserId !== userId || link.linkedAccountId !== transaction.linkedAccountId)) return [];
+    const source = link ? transactionsById.get(link.txId) : undefined;
+    const kind = getBankRepaymentCandidate(tx, { ...row, bankLink: link }, source);
     return kind ? [{ id: row.id, date: row.date, amountCents: row.amountCents, kind,
       ...(kind === 'amount-changed' && row.bankLink?.txId === transaction.id && { sameTransaction: true as const }),
     }] : [];
@@ -1120,7 +1158,7 @@ export async function reviewBankRepayment(
       return { success: true, data: {
         bankLink: resolved.bankLink,
         outstandingCents,
-        candidates: repaymentCandidates(group, rows, loaded.userId, parsed.fromUserId, resolved.transaction, resolved.transactions),
+        candidates: repaymentCandidates(group, rows, loaded.userId, parsed.fromUserId, resolved),
       } };
     });
   } catch (error) {
@@ -1140,10 +1178,11 @@ export async function recordBankRepayment(
     const saved = await withGroupLock(groupId, async () => {
       const resolved = await resolveOwnedBankRepayment(loaded.userId, parsed);
       if (parsed.expectedAmountCents !== resolved.amountCents) throw new Error('The bank amount changed. Review this repayment again');
+      const copyIds = await idsInEveryCopy(resolved.bankLink);
       return dbSaveBankRepayment(groupId, resolved.bankLink, parsed.fromUserId, (group, rows) => {
         assertRepaymentParties(group, loaded.userId, parsed.fromUserId);
         if (resolved.transaction.currency !== group.currency) throw new Error('Bank transaction currency does not match the split group');
-        const candidates = repaymentCandidates(group, rows, loaded.userId, parsed.fromUserId, resolved.transaction, resolved.transactions);
+        const candidates = repaymentCandidates(group, rows, loaded.userId, parsed.fromUserId, resolved);
         if (parsed.existingPaymentId) {
           const match = candidates.find((candidate) => candidate.id === parsed.existingPaymentId);
           if (!match || match.kind === 'amount-changed') throw new Error('The selected payment no longer matches. Review it before recording a repayment');
@@ -1160,7 +1199,7 @@ export async function recordBankRepayment(
         const payment = buildPaymentRow(group, { fromUserId: parsed.fromUserId, toUserId: loaded.userId,
           amountCents: resolved.amountCents, date: txDisplayDate(resolved.transaction) }, loaded.userId);
         return { payment };
-      });
+      }, copyIds);
     });
     invalidateGroup(saved.group, { months: [ymOf(saved.payment.date)] });
     if (saved.created) notifySplitActivity({ event: 'payment.recorded', group: saved.group, authorUserId: loaded.userId, payment: saved.payment });

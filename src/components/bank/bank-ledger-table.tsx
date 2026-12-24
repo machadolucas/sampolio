@@ -135,8 +135,8 @@ function SplitFlag({
 }
 
 /** Read-only transaction ledger for one linked bank account, or for all of them
- * when `accountLabels` is given: rows then name their account and lead to it,
- * where Split actions live. Desktop: a
+ * when `accountLabels` is given: rows then name their account and lead to it to
+ * be split or budgeted, but show what is already split just the same. Desktop: a
  * scrollable TanStack table with expandable detail rows.
  * Mobile: month-grouped sections with sticky headers + "Load older months"
  * (the split ledger pattern) so one account can't inflate the page to
@@ -211,7 +211,7 @@ export function BankLedgerTable({
       category: guessCategory(title),
       bankLink: {
         txId: t.id,
-        linkedAccountId,
+        linkedAccountId: t.linkedAccountId,
         bookingDate: t.bookingDate.slice(0, 10),
         amount: t.amount,
         currency: t.currency,
@@ -236,7 +236,7 @@ export function BankLedgerTable({
       date: txDisplayDate(t),
       bankLink: {
         txId: t.id,
-        linkedAccountId,
+        linkedAccountId: t.linkedAccountId,
         bookingDate: t.bookingDate.slice(0, 10),
         amount: t.amount,
         currency: t.currency,

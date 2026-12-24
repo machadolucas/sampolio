@@ -25,6 +25,7 @@ export interface BankSplitMatch {
   date: string;
   amountCents: number;
   currency: string;
+  addedBy?: string;
   related?: BankSplitMatch[];
 }
 
@@ -67,6 +68,7 @@ function toMatch(kind: BankSplitMatch['kind'], candidate: SplitLinkCandidate): B
     date: candidate.date,
     amountCents: candidate.amountCents,
     currency: candidate.currency,
+    addedBy: candidate.addedBy,
   };
 }
 
@@ -81,7 +83,8 @@ export function getBankRepaymentCandidate(
   const link = payment.bankLink;
   const equalAmount = payment.amountCents === toCents(tx.amount);
   const txDate = toDate(tx.transactionDate ?? tx.bookingDate);
-  if (!link) {
+  // A link whose account was disconnected says no more than a payment typed by hand.
+  if (!link?.linkedAccountId) {
     const distance = Math.abs(differenceInCalendarDays(txDate, toDate(payment.date)));
     return equalAmount && distance <= HEURISTIC_DAY_TOLERANCE ? 'manual' : null;
   }
@@ -102,7 +105,9 @@ function isRecoveredLink(tx: BankTxForMatch, candidate: SplitLinkCandidate, sour
   if (tx.status && tx.status !== 'booked') return false;
   if (source?.status && source.status !== 'pending') return false;
   if (tx.ownerUserId && link.ownerUserId !== tx.ownerUserId) return false;
-  if (link.linkedAccountId !== tx.linkedAccountId || link.ownerUserId.length === 0) return false;
+  // Without an account (it was disconnected since) only the content below can tell.
+  if (link.linkedAccountId && link.linkedAccountId !== tx.linkedAccountId) return false;
+  if (link.ownerUserId.length === 0) return false;
   if (candidate.currency !== tx.currency) return false;
   if (link.amount == null || Math.round(link.amount * 100) !== Math.round(tx.amount * 100)) return false;
   if (!hasStrongMerchantMatch(tx.counterpartyName, link.counterpartyName)) return false;
@@ -198,7 +203,7 @@ export function matchTransactionsToSplits(
     const exact = (candidatesByTxId.get(transaction.id) ?? []).filter(candidate =>
       !transaction.linkedAccountId || candidate.bankLink?.linkedAccountId === transaction.linkedAccountId);
     if (exact.length === 0) continue;
-    const changed = exact.some(candidate => candidate.paymentFromUserId
+    const changed = exact.some(candidate => candidate.paymentFromUserId && !candidate.receivedByOther
       && candidate.bankLink?.txId === transaction.id && candidate.amountCents !== toCents(transaction.amount));
     setMatches(result, transaction.id, exact, changed ? 'amount-changed' : 'linked');
     matchedTransactions.add(transaction.id);
@@ -207,38 +212,40 @@ export function matchTransactionsToSplits(
 
   // Pass 2: recover links whose pending id was replaced by a booked id.
   const transactionsById = new Map(transactions.map(transaction => [transaction.id, transaction]));
+  const linkedExpenses = candidates.filter((candidate) => candidate.bankLink?.linkedAccountId && !candidate.paymentFromUserId);
+  const reviewablePayments = candidates.filter((candidate) =>
+    candidate.bankLink && candidate.paymentFromUserId && !candidate.archived && !candidate.receivedByOther);
   for (const transaction of transactions) {
     if (matchedTransactions.has(transaction.id)) continue;
     if (transaction.amount > 0) {
       const suggestions: BankSplitMatch[] = [];
-      for (const candidate of candidates) {
-        if (!candidate.paymentFromUserId || !candidate.bankLink || candidate.archived) continue;
-        const reason = getBankRepaymentCandidate(transaction, candidate, transactionsById.get(candidate.bankLink.txId));
+      for (const candidate of reviewablePayments) {
+        const reason = getBankRepaymentCandidate(transaction, candidate, transactionsById.get(candidate.bankLink!.txId));
         if (reason) suggestions.push(toMatch(reason === 'amount-changed' ? reason : 'recovered', candidate));
       }
       const [first, ...related] = suggestions;
       if (first) result.set(transaction.id, related.length ? { ...first, related } : first);
       continue;
     }
-    const recovered = candidates.filter((candidate) => {
-      if (!candidate.bankLink || candidate.paymentFromUserId) return false;
-      const source = transactionsById.get(candidate.bankLink.txId);
-      return isRecoveredLink(transaction, candidate, source);
-    });
+    const recovered = linkedExpenses.filter((candidate) =>
+      isRecoveredLink(transaction, candidate, transactionsById.get(candidate.bankLink!.txId)));
     if (recovered.length === 0) continue;
     setMatches(result, transaction.id, recovered, 'recovered');
     matchedTransactions.add(transaction.id);
     recovered.forEach((candidate) => matchedExpenses.add(candidate.expenseId));
   }
 
-  // Pass 3: unlinked manual rows, exact cents and ±3 purchase-date days.
+  // Pass 3, one to one: unlinked manual rows (exact cents, ±3 purchase-date days)
+  // and links whose account was disconnected, e.g. to add the bank again.
   const byAmount = new Map<string, SplitLinkCandidate[]>();
   for (const candidate of candidates) {
     if (candidate.bankLink || matchedExpenses.has(candidate.expenseId)) continue;
     const key = `${candidate.currency}:${candidate.amountCents}`;
     byAmount.set(key, [...(byAmount.get(key) ?? []), candidate]);
   }
-  const pairs: { transactionId: string; candidate: SplitLinkCandidate; distance: number; name: boolean }[] = [];
+  const orphanedExpenses = candidates.filter((candidate) =>
+    candidate.bankLink && !candidate.bankLink.linkedAccountId && !candidate.paymentFromUserId);
+  const pairs: { transactionId: string; candidate: SplitLinkCandidate; kind: 'heuristic' | 'recovered'; distance: number; name: boolean }[] = [];
   for (const transaction of transactions) {
     if (matchedTransactions.has(transaction.id) || transaction.amount >= 0) continue;
     const key = `${transaction.currency}:${Math.round(Math.abs(transaction.amount) * 100)}`;
@@ -246,14 +253,20 @@ export function matchTransactionsToSplits(
     for (const candidate of byAmount.get(key) ?? []) {
       const distance = Math.abs(differenceInCalendarDays(txDate, toDate(candidate.date)));
       if (distance <= HEURISTIC_DAY_TOLERANCE) {
-        pairs.push({ transactionId: transaction.id, candidate, distance, name: hasStrongMerchantMatch(transaction.counterpartyName, candidate.title) });
+        pairs.push({ transactionId: transaction.id, candidate, kind: 'heuristic', distance, name: hasStrongMerchantMatch(transaction.counterpartyName, candidate.title) });
       }
+    }
+    for (const candidate of orphanedExpenses) {
+      if (!isRecoveredLink(transaction, candidate)) continue;
+      // The booking date the link kept tells repeated purchases apart.
+      const distance = Math.abs(differenceInCalendarDays(toDate(transaction.bookingDate), toDate(candidate.bankLink!.bookingDate ?? candidate.date)));
+      pairs.push({ transactionId: transaction.id, candidate, kind: 'recovered', distance, name: true });
     }
   }
   pairs.sort((a, b) => (a.name === b.name ? 0 : a.name ? -1 : 1) || a.distance - b.distance || b.candidate.date.localeCompare(a.candidate.date));
   for (const pair of pairs) {
     if (matchedTransactions.has(pair.transactionId) || matchedExpenses.has(pair.candidate.expenseId)) continue;
-    setMatches(result, pair.transactionId, [pair.candidate], 'heuristic');
+    setMatches(result, pair.transactionId, [pair.candidate], pair.kind);
     matchedTransactions.add(pair.transactionId);
     matchedExpenses.add(pair.candidate.expenseId);
   }
@@ -282,6 +295,7 @@ export function findSplitDuplicateCandidates(
           date: candidate.date,
           amountCents: candidate.amountCents,
           currency: candidate.currency,
+          addedBy: candidate.addedBy,
           kind: 'linked',
         }];
       }
@@ -301,6 +315,7 @@ export function findSplitDuplicateCandidates(
         date: candidate.date,
         amountCents: candidate.amountCents,
         currency: candidate.currency,
+        addedBy: candidate.addedBy,
         kind: exactLink ? 'linked' : recovered ? 'recovered' : 'heuristic',
       }];
     })

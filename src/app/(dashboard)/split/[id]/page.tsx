@@ -35,6 +35,7 @@ import { SplitDetailSkeleton } from "@/components/ui/skeletons";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useUserProfiles } from "@/lib/hooks/use-user-profiles";
 import {
+  findMyBankTransaction,
   getSplitExpenses,
   getSplitActivity,
   deleteSplitExpense,
@@ -182,9 +183,9 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
   const [menuTarget, setMenuTarget] = useState<SplitExpense | null>(null);
 
   // Reverse "linked bank transaction" flag on an expense row created via
-  // "Split this" (bank/page.tsx): the owner deep-links back into their own
-  // ledger; anyone else sees a display-only summary (they have no access to
-  // the owner's bank data).
+  // "Split this" (bank/page.tsx): whoever has that account deep-links into their
+  // own ledger, also when another member of a shared account added the row;
+  // anyone else sees a display-only summary (they have no access to that data).
   const [bankLinkDialog, setBankLinkDialog] = useState<{
     bankLink: SplitExpenseBankLink;
     memberName: string;
@@ -560,11 +561,12 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     };
   }, [flushSeen]);
 
-  const openBankLink = (item: SplitExpense) => {
+  const openBankLink = async (item: SplitExpense) => {
     const link = item.bankLink;
     if (!link) return;
-    if (link.ownerUserId === myId) {
-      router.push(`/bank?account=${link.linkedAccountId}&tx=${link.txId}`);
+    const mine = await findMyBankTransaction(groupId, item.id).catch(() => null);
+    if (mine?.success && mine.data) {
+      router.push(`/bank?account=${mine.data.linkedAccountId}&tx=${mine.data.txId}`);
       return;
     }
     const memberName =
@@ -764,7 +766,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
             label: "View bank transaction",
             visible: !!menuTarget?.bankLink,
             command: () => {
-              if (menuTarget) openBankLink(menuTarget);
+              if (menuTarget) void openBankLink(menuTarget);
             },
           },
           {

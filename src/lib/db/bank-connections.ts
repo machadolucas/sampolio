@@ -95,15 +95,12 @@ export async function updateBankConnection(
 
     // Sync, fan-out and re-consent can supply a link snapshot read before a
     // settings edit. Keep the date overrides from the current stored link.
-    if (updates.linkedAccounts) {
-      const overridesById = new Map(existing.linkedAccounts.map((link) => [
-        link.id, link.statementCloseOverrides,
-      ]));
-      updated.linkedAccounts = updates.linkedAccounts.map((link) => ({
-        ...link,
-        statementCloseOverrides: overridesById.get(link.id),
-      }));
-    }
+    const overridesById = new Map([...existing.linkedAccounts, ...(existing.formerAccounts ?? [])].map((link) => [
+      link.id, link.statementCloseOverrides,
+    ]));
+    const withStoredOverrides = (link: BankAccountLink) => ({ ...link, statementCloseOverrides: overridesById.get(link.id) });
+    if (updates.linkedAccounts) updated.linkedAccounts = updates.linkedAccounts.map(withStoredOverrides);
+    if (updates.formerAccounts) updated.formerAccounts = updates.formerAccounts.map(withStoredOverrides);
     putDoc(bankConnection, key, updated);
     return updated;
   });

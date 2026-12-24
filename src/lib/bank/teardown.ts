@@ -33,7 +33,7 @@ export async function teardownBankConnection(
     }
   }
 
-  for (const link of connection.linkedAccounts) {
+  for (const link of [...connection.linkedAccounts, ...(connection.formerAccounts ?? [])]) {
     await deleteBankTransactionsForAccount(userId, link.id);
     await deleteTransactionCategoriesForAccount(userId, link.id);
   }

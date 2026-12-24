@@ -120,7 +120,8 @@ describe('undoing a deleted Split expense', () => {
     const linked = { ...row, id: 'linked', bankLink: { txId: 'tx', linkedAccountId: 'link', ownerUserId: 'alex', bookingDate: '2026-12-01', amount: -20, currency: 'EUR', bankName: 'Bank' } } as SplitExpenseItem;
     await addExpense(group.id, linked);
     const { data } = await deleteSplitExpense(group.id, 'linked');
-    await addExpense(group.id, { ...linked, id: 'again' });
+    const later = new Date(Date.now() + 1000).toISOString();
+    await addExpense(group.id, { ...linked, id: 'again', createdAt: later, updatedAt: later });
     expect((await undoDelete(data!.undoId!)).error).toMatch(/already in another/);
     expect((await getAllExpenses(group.id)).map((r) => r.id).sort()).toEqual(['again', row.id].sort());
   });

@@ -90,6 +90,8 @@ function BankPageInner() {
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(accountParam);
   const [ledgers, setLedgers] = useState<Record<string, BankTransaction[]>>({});
   const [ledgerFailed, setLedgerFailed] = useState<Record<string, boolean>>({});
+  // Without the split check a missing label would read as "not split yet".
+  const [splitCheckFailed, setSplitCheckFailed] = useState<Record<string, boolean>>({});
   const { candidatesByLink, begin, settle, loadCandidatesFor, addConfirmedCandidate } = useBankSplitCandidates();
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
@@ -107,6 +109,7 @@ function BankPageInner() {
     freshLedgersRef.current.add(ledger.linkId);
     setLedgerFailed((prev) => (prev[ledger.linkId] ? { ...prev, [ledger.linkId]: false } : prev));
     setLedgers((prev) => ({ ...prev, [ledger.linkId]: ledger.transactions }));
+    setSplitCheckFailed((prev) => ({ ...prev, [ledger.linkId]: ledger.splitCandidates === null }));
     void settle(ledger.linkId, sequence, ledger.transactions, ledger.splitCandidates);
   }, [settle]);
 
@@ -130,10 +133,10 @@ function BankPageInner() {
     if (selectedLinkIdRef.current === wanted && ledger.linkId !== wanted) setSelectedLinkId(ledger.linkId);
   }, [applyLedger, begin]);
   useEffect(() => { void load(); }, [load]);
-  // After an in-app change the other accounts' rows are still right; after a
-  // background sync or a long absence they may not be.
-  useDataRefresh(async (reason) => {
-    if (reason !== 'mutation') freshLedgersRef.current.clear();
+  // Any change can alter the rows or the split labels of the other accounts too
+  // ("All accounts" shows the same purchases), so they load again when selected.
+  useDataRefresh(async () => {
+    freshLedgersRef.current.clear();
     await load();
   });
 
@@ -265,7 +268,7 @@ function BankPageInner() {
 
   const handleSplitSaved = useCallback(
     (expense?: SplitExpense, group?: { id: string; name: string }) => {
-      const linkId = expense?.bankLink?.linkedAccountId ?? selectedLinkId;
+      const linkId = selectedLinkId === ALL_ACCOUNTS_ID ? selectedLinkId : expense?.bankLink?.linkedAccountId ?? selectedLinkId;
       if (!linkId) return;
       if (expense) {
         const candidate = splitCandidateFromExpense(expense, group ?? { id: expense.groupId, name: 'Split group' });
@@ -282,7 +285,7 @@ function BankPageInner() {
     const res = await confirmSplitBankLink(match.groupId, {
       expenseId: match.expenseId,
       txId: tx.id,
-      linkedAccountId: selectedLinkId,
+      linkedAccountId: tx.linkedAccountId,
       bookingDate: tx.bookingDate.slice(0, 10),
       amount: tx.amount,
       currency: tx.currency,
@@ -416,6 +419,13 @@ function BankPageInner() {
             )}
             {selectedLinkId && ledgerFailed[selectedLinkId] && (
               <LoadError what="these transactions" stale={!!ledger} onRetry={() => fetchLedger(selectedLinkId)} />
+            )}
+            {selectedLinkId && ledger && splitCheckFailed[selectedLinkId] && !ledgerFailed[selectedLinkId] && (
+              <LoadError
+                what="which purchases are already split"
+                stale={!!candidatesByLink[selectedLinkId]?.length}
+                onRetry={() => fetchLedger(selectedLinkId)}
+              />
             )}
             {(selected || showingAll) && selectedLinkId && (ledger ? (
               <BankLedgerTable

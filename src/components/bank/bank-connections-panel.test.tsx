@@ -105,6 +105,25 @@ describe("populated bank configuration material and privacy", () => {
   });
 });
 
+it("says which accounts the latest consent left out, by number when the bank reuses a name", async () => {
+  const actions = await import("@/lib/actions/bank");
+  const connections = vi.mocked(actions.getBankConnections);
+  const previous = connections.getMockImplementation()!;
+  const { data } = await previous();
+  const [stored] = data!;
+  const former = (id: string, over: Partial<BankConnection["linkedAccounts"][number]>) => ({ ...stored.linkedAccounts[0], id, ...over });
+  connections.mockResolvedValue({ success: true, data: [{ ...stored, formerAccounts: [
+    former("old-1", { name: "ALEX EXAMPLE", iban: "FI0000000000001234" }),
+    former("old-2", { name: undefined, accountRole: "credit-card" }),
+  ] }] });
+  try {
+    render(<BankConnectionsPanel />);
+    expect(await screen.findByText(/Left out of the latest consent: ALEX EXAMPLE \(FI••••1234\), Credit card\./)).toBeInTheDocument();
+  } finally {
+    connections.mockImplementation(previous);
+  }
+});
+
 it("saves and clears a statement date on a stored card while bank sync is unavailable", async () => {
   const actions = await import("@/lib/actions/bank");
   const status = vi.mocked(actions.getBankFeatureStatus);

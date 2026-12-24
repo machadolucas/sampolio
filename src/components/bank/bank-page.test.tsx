@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BankPage from '@/app/(dashboard)/bank/page';
 import { renderWithProviders } from '@/test/render';
+import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import type { SpendingEntry } from '@/lib/spending';
 import type { SubscriptionRow } from '@/lib/actions/spending';
@@ -99,6 +100,42 @@ describe('transactions', () => {
     expect(h.replace).toHaveBeenLastCalledWith('/bank?account=all', { scroll: false }); // never the search text
     await userEvent.click(screen.getByRole('button', { name: 'Open in Visa' }));
     expect(h.push).toHaveBeenCalledWith('/bank?account=visa&tx=t3', { scroll: false });
+  });
+
+  const splitOf = (txId: string, linkedAccountId: string) => ({
+    expenseId: `split-${txId}`, groupId: 'home', groupName: 'Home', title: 'Books', date: `${month}-02`, amountCents: 1000, currency: 'EUR',
+    bankLink: { txId, linkedAccountId, ownerUserId: 'alex' },
+  });
+
+  it('says what is already split in the view of all accounts too', async () => {
+    h.ledger.mockImplementation(async (linkId: string) => ({ success: true, data: { ...ledgerOf(linkId), splitCandidates: [splitOf('t3', 'visa')] } }));
+    renderWithProviders(<BankPage />);
+    await screen.findByText('Alepa');
+    await userEvent.click(screen.getByRole('button', { name: 'All accounts' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'split' }));
+    expect(h.push).toHaveBeenCalledWith(`/split/home?expense=split-t3&month=${month}`);
+  });
+
+  it('admits when it could not check what is split, instead of showing nothing', async () => {
+    h.pageData.mockResolvedValue({ success: true, data: { connections: [connection], suggestions: [], budgets: [], ledger: { ...ledgerOf('daily'), splitCandidates: null } } });
+    h.ledger.mockResolvedValue({ success: true, data: { ...ledgerOf('daily'), splitCandidates: [splitOf('t1', 'daily')] } });
+    renderWithProviders(<BankPage />);
+    expect(await screen.findByText(/Couldn't load which purchases are already split/)).toBeInTheDocument();
+    expect(screen.getByText('Alepa')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: 'split' })).toBeInTheDocument();
+    expect(screen.queryByText(/already split\./)).not.toBeInTheDocument();
+  });
+
+  it('checks an account again when it is opened after a change elsewhere', async () => {
+    renderWithProviders(<BankPage />);
+    await screen.findByText('Alepa');
+    await userEvent.click(screen.getByRole('button', { name: /Visa/ }));
+    await screen.findByText('Bookshop');
+    await act(async () => { notifyDataChanged(); });
+    await waitFor(() => expect(h.pageData).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole('button', { name: /Daily/ }));
+    await waitFor(() => expect(h.ledger).toHaveBeenLastCalledWith('daily'));
   });
 
   it('filters by direction', async () => {

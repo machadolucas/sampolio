@@ -42,6 +42,8 @@ tradeoff) live in `AGENTS.md` §Safety, testing, and operations; forward-looking
 | 28 | **Own transfers are partly inferred.** When a bank gives no counterparty IBAN, two equal amounts on different own accounts within three days are taken as one transfer, so a coincidence hides a real purchase from Spending. | `src/lib/spending.ts` `findOwnTransfers` |
 | 29 | **Money alerts need bank sync and Home Assistant.** They run from the bank scheduler, so a server without Enable Banking never sends one, and there is no other delivery than the webhook. | `src/lib/bank/scheduler.ts`, `src/lib/money-alerts.ts` |
 | 30 | **A restored Split entry is announced as new.** Undo sends the "added" notification, since the webhook contract has no event for "brought back". | `src/lib/actions/split-groups.ts` `restoreSplitExpense` |
+| 31 | **After a disconnect, Split links are only suggestions.** A link stores no bank reference, so once its account is disconnected and added again the purchase shows "split?" until confirmed, matched by amount, shop and date; of two identical purchases on one day either may be picked. Another member's copy that has the row under the same id keeps its label. | `src/lib/bank-split-match.ts`, `src/lib/bank/ledger-copies.ts` |
+| 32 | **An account left out of a consent stops counting, past included.** Its stored ledger is kept for a later consent, but until then its purchases are missing from Spending, the recap and past months. | `BankConnection.formerAccounts`, `src/lib/bank/connect.ts` |
 
 ## Housekeeping
 

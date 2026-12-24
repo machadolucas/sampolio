@@ -380,9 +380,9 @@ async function doRunSync(
       // Avoid a write race with that connection's own concurrent sync.
       if (isConnectionSyncInFlight(siblingConn.id)) continue;
 
-      // Hash-set intersection first (a bank may surface a different primary
-      // hash to each user's session for the same account), falling back to
-      // `linkIdentityKey` equality for links with no hashes at all.
+      // `linksShareIdentity` allows a different primary hash per session but
+      // never pairs accounts on a weak hash (e.g. the holder's name): a wrong
+      // pair would write one account's transactions into another's ledger.
       const matches = siblingConn.linkedAccounts
         .map((l, i) => ({ l, i }))
         .filter(({ l }) => !l.isExcluded && linksShareIdentity(params.primaryLink, l));

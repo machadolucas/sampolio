@@ -45,6 +45,7 @@ import {
 import { getAccounts } from "@/lib/actions/accounts";
 import { notifyDataChanged, useDataRefresh } from "@/lib/hooks/use-data-refresh";
 import {
+  bankAccountLabel,
   maskIban,
   getConsentExpiryInfo,
   effectiveCardNumbers,
@@ -433,6 +434,14 @@ export function BankConnectionsPanel() {
                   />
                 ))}
               </div>
+
+              {!!conn.formerAccounts?.length && (
+                <p className={`${subtle} mt-3`}>
+                  Left out of the latest consent: {conn.formerAccounts.map(formerAccountName).join(", ")}.
+                  {" "}Their settings and history are kept. To bring them back, renew the consent
+                  and select them at the bank.
+                </p>
+              )}
             </div>
           );
         })}
@@ -448,6 +457,13 @@ export function BankConnectionsPanel() {
       </Dialog>
     </Card>
   );
+}
+
+/** Banks often name every account after its holder, so the number is needed too. */
+function formerAccountName(link: BankAccountLink): string {
+  const label = bankAccountLabel(link);
+  const iban = maskIban(link.iban);
+  return iban && iban !== label ? `${label} (${iban})` : label;
 }
 
 // Field help uses explicit tap/focus/hover triggers that remain attached as

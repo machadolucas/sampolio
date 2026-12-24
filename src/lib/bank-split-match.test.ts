@@ -69,6 +69,26 @@ describe('duplicate candidate detection', () => {
     expect(matchTransactionsToSplits([t], [c]).size).toBe(0);
   });
 
+  it('suggests a link whose account was disconnected, one purchase per expense and the closest booking day first', () => {
+    const rows = [
+      tx({ id: 'mon', linkedAccountId: 'new', bookingDate: '2026-07-06', counterpartyName: 'Corner Cafe' }),
+      tx({ id: 'tue', linkedAccountId: 'new', bookingDate: '2026-07-07', counterpartyName: 'Corner Cafe' }),
+      tx({ id: 'other-shop', linkedAccountId: 'new', bookingDate: '2026-07-07', counterpartyName: 'Bookshop' }),
+    ];
+    // The dates in Split were edited since; the bank's own day decides.
+    const orphan = (expenseId: string, date: string, bookingDate: string) => candidate({
+      expenseId, date,
+      bankLink: { txId: `gone-${expenseId}`, ownerUserId: 'u1', amount: -10, counterpartyName: 'Corner Cafe', bookingDate },
+    });
+    const first = orphan('e1', '2026-07-06', '2026-07-07');
+    const one = matchTransactionsToSplits(rows, [first]);
+    expect([...one].map(([id, m]) => [id, m.kind, m.expenseId])).toEqual([['tue', 'recovered', 'e1']]);
+    const both = matchTransactionsToSplits(rows, [first, orphan('e2', '2026-07-07', '2026-07-06')]);
+    expect(Object.fromEntries([...both].map(([id, m]) => [id, m.expenseId]))).toEqual({ tue: 'e1', mon: 'e2' });
+    // The save warning knows it too.
+    expect(findSplitDuplicateCandidates(rows[1], [first], 'g1')).toMatchObject([{ expenseId: 'e1', kind: 'recovered' }]);
+  });
+
   it('allows a near amount only with strong merchant affinity', () => {
     const t = tx({ id: 'tx1', amount: -10.2, counterpartyName: 'Cafe Roma' });
     const close = candidate({ expenseId: 'e1', amountCents: 1000, title: 'Cafe Roma' });
@@ -115,6 +135,30 @@ describe('bank repayment matching', () => {
     const matches = matchTransactionsToSplits(all, [reconnected]);
     expect([...matches.values()].map(match => match.kind)).toEqual(['linked', 'linked']);
     expect(findSplitDuplicateCandidates({ ...booked, amount: -35 }, [payment])).toEqual([]);
+  });
+});
+
+describe('repayments on a shared or disconnected account', () => {
+  const incoming = tx({ id: 'incoming', status: 'booked', linkedAccountId: 'joint', amount: 35, counterpartyName: 'Alex' });
+  const settlement = candidate({
+    expenseId: 'payment', paymentFromUserId: 'alex', amountCents: 3500,
+    bankLink: { txId: 'incoming', status: 'booked', linkedAccountId: 'joint', ownerUserId: 'alex', counterpartyName: 'Alex', amount: 35 },
+  });
+
+  it('shows one that another member received without offering it for review', () => {
+    const theirs = { ...settlement, receivedByOther: true as const };
+    expect(matchTransactionsToSplits([incoming], [theirs]).get('incoming')?.kind).toBe('linked');
+    expect(matchTransactionsToSplits([{ ...incoming, amount: 36 }], [theirs]).get('incoming')?.kind).toBe('linked');
+    expect(matchTransactionsToSplits([{ ...incoming, amount: 36 }], [settlement]).get('incoming')?.kind).toBe('amount-changed');
+    const pending = { ...theirs, bankLink: { ...theirs.bankLink!, txId: 'hold', status: 'pending' as const } };
+    expect(matchTransactionsToSplits([incoming], [pending]).size).toBe(0);
+  });
+
+  it('compares one from a disconnected account like a payment typed by hand', () => {
+    const orphan = { ...settlement, bankLink: { ...settlement.bankLink!, txId: 'gone', linkedAccountId: undefined } };
+    expect(getBankRepaymentCandidate(incoming, orphan)).toBe('manual');
+    expect(getBankRepaymentCandidate({ ...incoming, amount: 36 }, orphan)).toBeNull();
+    expect(matchTransactionsToSplits([incoming], [orphan]).get('incoming')?.kind).toBe('recovered');
   });
 });
 

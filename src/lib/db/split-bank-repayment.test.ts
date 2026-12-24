@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SplitGroup, SplitPayment, SplitPaymentBankLink } from '@/types';
 import { useTempDataDir } from '@/test/temp-data-dir';
 import { closeDb } from './sqlite/client';
-import { addExpense, createSplitGroup, getAllExpenses, getBankLinkedSplitPayments, getSplitGroupSummary, saveBankRepayment, updateSplitGroup } from './split-groups';
+import { addExpense, createSplitGroup, getAllExpenses, getBankLinkedSplitRows, getSplitGroupSummary, isBankTransactionLinked, saveBankRepayment, updateSplitGroup } from './split-groups';
 
 describe('atomic bank repayment persistence', () => {
   let temp: ReturnType<typeof useTempDataDir>;
@@ -56,10 +56,21 @@ describe('atomic bank repayment persistence', () => {
       return { payment: { ...payment('duplicate-payment'), groupId: target.id } };
     })).rejects.toThrow('already linked');
     expect(called).toBe(false);
-    expect((await getBankLinkedSplitPayments('alex', link.linkedAccountId)).map(row => row.id)).toEqual(['new-payment']);
-    expect(await getBankLinkedSplitPayments('sam', link.linkedAccountId)).toEqual([]);
-    expect(await getBankLinkedSplitPayments('alex', 'other-link')).toEqual([]);
+    await addExpense(group.id, payment('typed-by-hand'));
+    // Every member sees the entries made from a bank transaction; nobody else does.
+    for (const member of ['alex', 'sam']) expect((await getBankLinkedSplitRows(member)).map(row => row.id)).toEqual(['new-payment']);
+    expect(await getBankLinkedSplitRows('robin')).toEqual([]);
     expect(await getAllExpenses(target.id)).toEqual([]);
+  });
+
+  it('recognises the transfer by the id it has in another copy of the account, and by when it was used', async () => {
+    await expect(saveBankRepayment(group.id, { ...link, txId: 'my-copy' }, 'sam', () => ({ payment: payment('mine') }), ['their-copy'])).resolves.toMatchObject({ created: true });
+    expect(await isBankTransactionLinked(['my-copy'])).toBe(true);
+    expect(await isBankTransactionLinked(['their-copy'])).toBe(false);
+    await expect(saveBankRepayment(group.id, { ...link, txId: 'their-copy' }, 'sam', () => ({ payment: payment('again') }), ['my-copy'])).rejects.toThrow('already linked');
+    const { updatedAt } = payment('mine');
+    expect(await isBankTransactionLinked(['my-copy'], '2026-05-01T00:00:00.000Z')).toBe(true);
+    expect(await isBankTransactionLinked(['my-copy'], updatedAt)).toBe(false);
   });
 
   it('attaches metadata while preserving the complete original row and summary contribution', async () => {

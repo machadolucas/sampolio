@@ -40,20 +40,13 @@ const linkIdSchema = z.union([z.literal(ALL_ACCOUNTS_ID), idSchema]);
 /** Null when the account isn't one of the user's own. */
 async function readLedger(bankData: BankDataLoader, linkId: string): Promise<BankLedger | null> {
   const links = (await bankData.connections()).flatMap((c) => c.linkedAccounts);
-  if (linkId === ALL_ACCOUNTS_ID) {
-    const ledgers = await Promise.all(links.map((l) => bankData.ledger(l.id)));
-    // Searching everything leads to the account itself; Split is handled there.
-    return { linkId, transactions: ledgers.flat(), splitCandidates: [] };
-  }
-  if (!links.some((l) => l.id === linkId)) return null;
-  const transactions = await bankData.ledger(linkId);
+  const wanted = linkId === ALL_ACCOUNTS_ID ? links : links.filter((l) => l.id === linkId);
+  if (linkId !== ALL_ACCOUNTS_ID && wanted.length === 0) return null;
+  const transactions = (await Promise.all(wanted.map((l) => bankData.ledger(l.id)))).flat();
+  if (transactions.length === 0) return { linkId, transactions, splitCandidates: [] };
   const months = [...new Set(transactions.map((t) => txDisplayDate(t).slice(0, 7)))];
-  const candidates = months.length > 0 ? await getMySplitLinkCandidates(months, linkId).catch(() => null) : null;
-  return {
-    linkId,
-    transactions,
-    splitCandidates: months.length === 0 ? [] : candidates?.success && candidates.data ? candidates.data : null,
-  };
+  const candidates = await getMySplitLinkCandidates(months, linkId).catch(() => null);
+  return { linkId, transactions, splitCandidates: candidates?.success ? candidates.data ?? null : null };
 }
 
 /** Transactions of one linked account, or of all of them. */

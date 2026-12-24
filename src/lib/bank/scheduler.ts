@@ -39,9 +39,10 @@ let timer: ReturnType<typeof setInterval> | null = null;
 // Reset each UTC day; backstop on top of the `nextSyncDueAt` cadence so we
 // never exceed the per-account allowance even if two users' schedules align.
 // Deliberately a single-value KEY, unlike the fan-out's sibling *matching* in
-// sync.ts, which compares whole hash sets (`linksShareIdentity`): a set can't
-// key a map, and the primary hash is stable enough per account that keying on
-// it keeps budget semantics identical for existing data.
+// sync.ts, which looks for either side's primary among the other's hashes
+// (`linksShareIdentity`): a set can't key a map, and the primary hash is stable
+// enough per account that keying on it keeps budget semantics identical for
+// existing data.
 const fetchesToday = new Map<string, { date: string; count: number }>();
 
 // Day (UTC) each user's money alerts were last checked.

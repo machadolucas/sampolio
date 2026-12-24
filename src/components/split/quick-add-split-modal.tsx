@@ -123,7 +123,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
     if (!visible || !initial?.bankLink || initial.reviewMatch) return;
     let active = true;
     const month = (initial.date ?? initial.bankLink.bookingDate).slice(0, 7);
-    void getMySplitLinkCandidates([month]).then(res => {
+    void getMySplitLinkCandidates([month], initial.bankLink.linkedAccountId).then(res => {
       if (active && res.success && res.data) setLinkCandidates(res.data);
     }).catch(() => { /* The authoritative save-time check remains available. */ });
     return () => { active = false; };
@@ -254,10 +254,17 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
     }
   };
 
+  const entryDetails = (entry: SplitDuplicateCandidate | BankSplitMatch) => [
+    entry.groupName,
+    dateLabel(entry.date),
+    formatCurrency(entry.amountCents / 100, entry.currency as Currency),
+    entry.addedBy && `added by ${entry.addedBy}`,
+  ].filter(Boolean).join(' · ');
+
   const duplicateDetails = (candidate: SplitDuplicateCandidate) => (
       <div key={candidate.expenseId} className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm dark:border-amber-900/60 dark:bg-amber-950/20">
       <div className="font-medium break-words">{candidate.title}</div>
-      <div className="text-xs text-muted-foreground">{candidate.groupName} · {dateLabel(candidate.date)} · {formatCurrency(candidate.amountCents / 100, candidate.currency as Currency)}</div>
+      <div className="text-xs text-muted-foreground">{entryDetails(candidate)}</div>
     </div>
   );
 
@@ -301,7 +308,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
             <Message severity={review.kind === 'linked' ? 'info' : 'warn'} text={review.kind === 'linked'
               ? 'This bank transaction is linked to these existing expenses.'
               : review.kind === 'recovered'
-                ? 'The bank appears to have booked a transaction you split while it was pending. Confirm to reconnect the existing expense.'
+                ? 'It looks like the bank replaced the transaction this expense was made from. Confirm to link the expense to this one instead.'
                 : 'Check the details below. Confirming links the existing expense without adding another one.'} />
             <div className="rounded-xl border border-border bg-muted p-3 text-sm">
               <div className="text-xs uppercase tracking-wide text-muted-foreground">Bank transaction</div>
@@ -314,7 +321,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
                 <div key={candidate.expenseId} className="rounded-xl border border-border p-4">
                   <div className="text-xs uppercase tracking-wide text-muted-foreground">{candidate.kind === 'linked' ? 'Linked expense' : index === 0 ? 'Possible existing split' : 'Also matched'}</div>
                   <div className="mt-1 text-lg font-semibold break-words">{candidate.title}</div>
-                  <div className="mt-1 text-sm text-muted-foreground">{candidate.groupName} · {dateLabel(candidate.date)} · {formatCurrency(candidate.amountCents / 100, candidate.currency as Currency)}</div>
+                  <div className="mt-1 text-sm text-muted-foreground">{entryDetails(candidate)}</div>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button label="Open expense" icon={<ExternalLink size={16} />} outlined onClick={() => router.push(`/split/${candidate.groupId}?expense=${candidate.expenseId}&month=${candidate.date.slice(0, 7)}`)} />
                     {candidate.kind !== 'linked' && <Button label="Confirm link" icon={<Link2 size={16} />} loading={confirmingLink} disabled={confirmingLink || !onConfirmLink || candidate.currency !== bankCurrency} onClick={async () => {

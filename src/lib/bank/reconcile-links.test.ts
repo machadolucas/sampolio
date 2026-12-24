@@ -229,4 +229,54 @@ describe('reconcileLinks', () => {
     );
     expect(link.id).toBe('link-by-hash');
   });
+
+  describe('several accounts of one person at one bank', () => {
+    // The bank names both accounts after their holder, so both carry the same
+    // name-based hash next to their own.
+    const daily = priorLink({
+      id: 'daily', accountUid: 'old-1', iban: 'FI0000000001', customName: 'Daily',
+      identificationHash: 'iban-1', identificationHashes: ['iban-1', 'holder-name'],
+    });
+    const savings = priorLink({
+      id: 'savings', accountUid: 'old-2', iban: 'FI0000000002', customName: 'Savings',
+      identificationHash: 'iban-2', identificationHashes: ['iban-2', 'holder-name'],
+    });
+    const renewed = (n: 1 | 2 | 3) => mapped({
+      accountUid: `new-${n}`, iban: `FI000000000${n}`,
+      identificationHash: `iban-${n}`, identificationHashes: [`iban-${n}`, 'holder-name'],
+    });
+
+    it.each([
+      ['same order', [renewed(1), renewed(2)], ['daily', 'savings']],
+      ['reversed', [renewed(2), renewed(1)], ['savings', 'daily']],
+      ['a new account listed first', [renewed(3), renewed(2), renewed(1)], [null, 'savings', 'daily']],
+      ['one account left out', [renewed(2)], ['savings']],
+    ])('keeps every account on its own link: %s', (_order, accounts, expected) => {
+      const links = reconcileLinks([daily, savings], accounts, 'conn-new');
+      expect(links.map((l) => (['daily', 'savings'].includes(l.id) ? l.id : null))).toEqual(expected);
+      expect(new Set(links.map((l) => l.id)).size).toBe(links.length);
+      expect(links.map((l) => l.iban)).toEqual(accounts.map((a) => a.iban));
+    });
+
+    it('does not hand a closed account to its successor of the same name', () => {
+      const [link] = reconcileLinks([daily], [renewed(3)], 'conn-new');
+      expect(link.id).not.toBe('daily');
+    });
+  });
+
+  it('keeps a replaced card (new number) through the one hash only it has', () => {
+    const card = (id: string, number: string, resource: string) => priorLink({
+      id, accountUid: `old-${id}`, iban: undefined, accountRole: 'credit-card',
+      identificationHash: number, identificationHashes: [number, resource, 'product-name'],
+    });
+    const links = reconcileLinks(
+      [card('visa', 'number-1', 'resource-1'), card('master', 'number-2', 'resource-2')],
+      [
+        mapped({ accountUid: 'new-2', iban: undefined, identificationHash: 'number-9', identificationHashes: ['number-9', 'resource-2', 'product-name'] }),
+        mapped({ accountUid: 'new-1', iban: undefined, identificationHash: 'number-1', identificationHashes: ['number-1', 'resource-1', 'product-name'] }),
+      ],
+      'conn-new'
+    );
+    expect(links.map((l) => l.id)).toEqual(['master', 'visa']);
+  });
 });

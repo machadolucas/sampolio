@@ -41,11 +41,14 @@ export function linkIdentityHashes(
 
 /**
  * True when two links point at the same underlying bank account. Enable Banking
- * hashes every identification basis it knows for an account (IBAN, BBAN, …), and
- * which one lands in the singular `identification_hash` can change between
- * sessions — so when BOTH sides expose hashes, a non-empty intersection is the
- * decisive signal. Otherwise (a legacy link with no hashes on either side) this
- * falls back to `linkIdentityKey` equality, i.e. exactly today's behavior.
+ * documents the primary `identification_hash` as an account's stable identity
+ * across sessions and users, but which basis is primary (IBAN, BBAN, …) can
+ * change between sessions. So one side's primary must be among the other's
+ * hashes. Any other overlap proves nothing: some of the hashes are weak, such as
+ * the one built from bank + country + account name, which is the same for every
+ * account of a customer whose bank names accounts after their holder.
+ *
+ * A link without hashes falls back to `linkIdentityKey` equality.
  */
 export function linksShareIdentity(
   a: Pick<BankAccountLink, 'id' | 'iban' | 'identificationHash' | 'identificationHashes'>,
@@ -54,8 +57,7 @@ export function linksShareIdentity(
   const ha = linkIdentityHashes(a);
   const hb = linkIdentityHashes(b);
   if (ha.length && hb.length) {
-    const set = new Set(hb);
-    return ha.some((h) => set.has(h));
+    return hb.includes(a.identificationHash ?? ha[0]) || ha.includes(b.identificationHash ?? hb[0]);
   }
   return linkIdentityKey(a) === linkIdentityKey(b);
 }

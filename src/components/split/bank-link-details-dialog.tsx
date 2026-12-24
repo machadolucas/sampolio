@@ -18,10 +18,10 @@ interface BankLinkDetailsDialogProps {
 }
 
 /**
- * Display-only "where did this come from" popup for a split expense created
- * via another member's "Split this" (bank/page.tsx). The viewer has no access
- * to that member's bank data, so this shows the denormalized `bankLink`
- * fields instead of deep-linking into /bank.
+ * Display-only "where did this come from" popup for a split expense whose bank
+ * transaction the viewer can't open: it is on another member's own account, or
+ * on one that was disconnected. It shows the denormalized `bankLink` fields
+ * instead of deep-linking into /bank.
  */
 export function BankLinkDetailsDialog({ visible, onHide, bankLink, memberName }: BankLinkDetailsDialogProps) {
   const row = (label: string, value: string) => (
