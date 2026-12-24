@@ -10,7 +10,7 @@ import {
 } from '@/lib/db/taxed-income';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
-import type { ApiResponse, TaxedIncome } from '@/types';
+import type { ApiResponse, TaxedIncome, Deleted } from '@/types';
 
 const createTaxedIncomeSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -175,7 +175,7 @@ export async function updateTaxedIncome(
 export async function deleteTaxedIncome(
   accountId: string,
   incomeId: string
-): Promise<ApiResponse<void>> {
+): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
@@ -187,9 +187,9 @@ export async function deleteTaxedIncome(
       return { success: false, error: 'Account not found' };
     }
 
-    await dbDeleteTaxedIncome(session.user.id, accountId, incomeId);
+    const undoId = await dbDeleteTaxedIncome(session.user.id, accountId, incomeId);
     updateTag(`user:${session.user.id}:account:${accountId}:taxed-income`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete taxed income error:', error);
     return { success: false, error: 'Failed to delete taxed income' };

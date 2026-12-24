@@ -6,6 +6,7 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { plannedItem } from './sqlite/schema';
 
 const scope = (userId: string, accountId: string) => ({
@@ -145,29 +146,21 @@ export async function deletePlannedItem(
   userId: string,
   accountId: string,
   itemId: string
-): Promise<boolean> {
+): Promise<string | null> {
+  return moveToTrash(userId, null, [{ table: plannedItem, where: key(userId, accountId, itemId) }]);
+}
+
+/** Delete without an Undo (history cleanup). */
+export async function purgePlannedItem(userId: string, accountId: string, itemId: string): Promise<void> {
   deleteRows(plannedItem, key(userId, accountId, itemId));
-  return true;
 }
 
 /**
- * Delete every occurrence override of a recurring item (planned items with
- * `isRecurringOverride` + `linkedRecurringItemId`). Called when the recurring
- * item itself is deleted so its overrides don't linger as orphans. Reads the
- * rows directly (uncached) and returns how many were removed.
+ * The occurrence overrides of a recurring series. They are deleted with it:
+ * otherwise they linger as orphans no screen can reach.
  */
-export async function deletePlannedOverridesForRecurringItem(
-  userId: string,
-  accountId: string,
-  recurringItemId: string
-): Promise<number> {
-  return inTx(() => {
-    const overrides = readPlannedItems(userId, accountId).filter(
-      item => item.isRecurringOverride && item.linkedRecurringItemId === recurringItemId
-    );
-    for (const override of overrides) {
-      deleteRows(plannedItem, key(userId, accountId, override.id));
-    }
-    return overrides.length;
-  });
+export function overrideSelections(userId: string, accountId: string, recurringItemId: string) {
+  return readPlannedItems(userId, accountId)
+    .filter((item) => item.isRecurringOverride && item.linkedRecurringItemId === recurringItemId)
+    .map((item) => ({ table: plannedItem, where: key(userId, accountId, item.id) }));
 }

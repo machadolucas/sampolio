@@ -17,6 +17,7 @@ import {
   removeSplitGroupMember as dbRemoveMember,
   updateSplitGroupMemberRole as dbUpdateMemberRole,
   addExpense as dbAddExpense,
+  isBankTransactionLinked as dbIsBankTransactionLinked,
   updateExpense as dbUpdateExpense,
   getExpenseById as dbGetExpenseById,
   locateExpense as dbLocateExpense,
@@ -46,6 +47,7 @@ import {
 } from '@/lib/db/cached';
 import { getBankTransactions } from '@/lib/db/bank-transactions';
 import { getBankConnections } from '@/lib/db/bank-connections';
+import { discardTrashEntry, getTrashEntry, rememberSplitExpense } from '@/lib/db/trash';
 import { txDisplayDate } from '@/lib/bank-utils';
 import {
   resolveSplit,
@@ -98,6 +100,7 @@ import type {
   BankTransaction,
   SplitPaymentBankLink,
   BankRepaymentReview,
+  Deleted,
 } from '@/types';
 
 /** Today in the server's local time zone (the app runs on Helsinki time), not UTC. */
@@ -885,22 +888,61 @@ export async function updateSplitExpense(
   }
 }
 
-export async function deleteSplitExpense(groupId: string, expenseId: string): Promise<ApiResponse<void>> {
+export async function deleteSplitExpense(groupId: string, expenseId: string): Promise<ApiResponse<Deleted>> {
   const loaded = await loadGroupForMember(groupId);
   if (!loaded.ok) return { success: false, error: loaded.error };
   // One locate under the lock; the removed row doubles as the notification
   // snapshot (title/amount). Payment rows are deleted through this same
   // action and deliberately notify nothing.
-  const removed = await withGroupLock(groupId, async () => {
+  const deleted = await withGroupLock(groupId, async () => {
     const loc = await dbLocateExpense(groupId, expenseId);
-    return loc ? dbDeleteLocatedExpense(groupId, loc) : null;
+    if (!loc) return null;
+    const row = await dbDeleteLocatedExpense(groupId, loc);
+    return { row, undoId: rememberSplitExpense(loaded.userId, row.kind === 'expense' ? row.title : 'Payment', groupId, row) };
   });
-  if (!removed) return { success: false, error: 'Expense not found' };
+  if (!deleted) return { success: false, error: 'Expense not found' };
+  const removed = deleted.row;
   invalidateGroup(loaded.group, { months: [ymOf(removed.date)] });
   if (removed.kind === 'expense') {
     notifySplitActivity({ event: 'expense.deleted', group: loaded.group, authorUserId: loaded.userId, expense: removed });
   }
-  return { success: true };
+  return { success: true, data: { undoId: deleted.undoId } };
+}
+
+/** Undo of `deleteSplitExpense`, for whoever deleted the row (see `undoDelete`). */
+export async function restoreSplitExpense(undoId: string): Promise<ApiResponse<void>> {
+  const session = await auth();
+  if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+  const entry = isSafeId(undoId) ? getTrashEntry(session.user.id, undoId) : null;
+  if (!entry?.splitExpense) return { success: false, error: 'It can no longer be brought back' };
+  const { groupId, row } = entry.splitExpense;
+  const loaded = await loadGroupForMember(groupId);
+  if (!loaded.ok) return { success: false, error: loaded.error };
+  try {
+    const members = new Set(loaded.group.members.map((m) => m.userId));
+    if (Object.entries(row.netByUserId).some(([id, cents]) => cents !== 0 && !members.has(id))) {
+      return { success: false, error: 'Someone in it has left the group since' };
+    }
+    const problem = await withGroupLock(groupId, async () => {
+      if (await dbLocateExpense(groupId, row.id)) return null; // already back
+      if (row.bankLink && (await dbIsBankTransactionLinked(row.bankLink))) {
+        return 'Its bank transaction is already in another Split entry';
+      }
+      await dbAddExpense(groupId, row);
+      return null;
+    });
+    if (problem) return { success: false, error: problem };
+    discardTrashEntry(loaded.userId, undoId);
+    invalidateGroup(loaded.group, { months: [ymOf(row.date)] });
+    // The others were told it was deleted; tell them it is back.
+    if (row.kind === 'expense') {
+      notifySplitActivity({ event: 'expense.created', group: loaded.group, authorUserId: loaded.userId, expense: row });
+    }
+    return { success: true };
+  } catch (error) {
+    console.error('Restore split expense error:', error);
+    return { success: false, error: 'Failed to bring it back' };
+  }
 }
 
 export async function recordSettleUp(

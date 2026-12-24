@@ -52,6 +52,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { EMPTY_SPLIT_HISTORY_FILTERS, filterSplitHistory, hasSplitHistoryFilters } from "@/lib/split-history-search";
 import { formatCents, formatYearMonth, formatDayMonth } from "@/lib/constants";
 import { useToast } from "@/components/providers/toast-provider";
+import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 import { useCelebration } from "@/components/providers/celebration-provider";
 import { useDwellSeen } from "@/lib/hooks/use-dwell-seen";
 import {
@@ -92,6 +93,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
   // displayed money updates immediately without remounting drafts or details.
   useAppContext();
   const router = useRouter();
+  const announceDeleted = useUndoToast();
   const { data: session } = useSession();
   const myId = session?.user?.id ?? "";
   const myIdRef = useRef(myId);
@@ -669,7 +671,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
       // response was in flight. Refresh the authoritative balances and summary
       // instead of subtracting a second time.
       setActivity((current) => current?.filter((event) => event.id !== row.id) ?? null);
-      toast.success("Deleted");
+      announceDeleted(row.kind === "expense" ? row.title : "Payment", res.data?.undoId);
       notifyDataChanged();
       return true;
     } catch (error) {

@@ -6,6 +6,7 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { trip as tripTable } from './sqlite/schema';
 
 // A trip is stored as a single document (day list + rate snapshot
@@ -80,7 +81,8 @@ export async function updateTrip(
   });
 }
 
-export async function deleteTrip(userId: string, tripId: string): Promise<boolean> {
-  deleteRows(tripTable, tripKey(userId, tripId));
-  return true;
+export async function deleteTrip(userId: string, tripId: string): Promise<string | null> {
+  return moveToTrash(userId, null, [
+    { table: tripTable, where: tripKey(userId, tripId) },
+  ]);
 }

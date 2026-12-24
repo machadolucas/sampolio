@@ -14,6 +14,7 @@ import { updateTrip, deleteTrip } from '@/lib/actions/trips';
 import { TripCard } from '@/components/trips/trip-card';
 import { TripDialog } from '@/components/trips/trip-dialog';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
+import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 import type { Budget, FinancialAccount, Trip, TripStatus } from '@/types';
 
 interface TripsSectionProps {
@@ -33,6 +34,7 @@ interface TripsSectionProps {
  */
 export function TripsSection({ trips, accounts, budgets, onChanged }: TripsSectionProps) {
   const toast = useToast();
+  const announceDeleted = useUndoToast();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingTrip, setEditingTrip] = useState<Trip | null>(null);
   const [showReimbursed, setShowReimbursed] = useState(false);
@@ -68,8 +70,8 @@ export function TripsSection({ trips, accounts, budgets, onChanged }: TripsSecti
     const fundsBudget = tripToBudgetName[trip.id];
     confirmDialog({
       message: fundsBudget
-        ? `Delete "${trip.name}"? This trip funds “${fundsBudget}” — that budget will keep the trip's last computed amount. This cannot be undone.`
-        : `Delete "${trip.name}"? This cannot be undone.`,
+        ? `Delete “${trip.name}”? It funds “${fundsBudget}”, which will keep the trip's last amount. You can undo it for 24 hours.`
+        : `Delete “${trip.name}”? You can undo it for 24 hours.`,
       header: 'Delete trip',
       icon: <Trash2 size={16} />,
       acceptLabel: 'Delete',
@@ -77,7 +79,7 @@ export function TripsSection({ trips, accounts, budgets, onChanged }: TripsSecti
       accept: async () => {
         const res = await deleteTrip(trip.id);
         if (res.success) {
-          toast.success('Trip deleted', trip.name);
+          announceDeleted(trip.name, res.data?.undoId);
           notifyDataChanged();
         } else {
           toast.error('Error', res.error || 'Failed to delete trip');

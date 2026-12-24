@@ -17,7 +17,7 @@ import {
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import { idSchema } from '@/lib/schemas/id.schema';
-import type { ApiResponse, Goal, GoalMilestone } from '@/types';
+import type { ApiResponse, Goal, GoalMilestone, Deleted } from '@/types';
 
 // Server-side defense mirroring the client's `goalSchema` (`src/lib/schemas/goal.schema.ts`):
 // injectIntoCashflow requires a spend goal, an account-balance target, and a target date.
@@ -150,16 +150,16 @@ export async function updateGoal(
   }
 }
 
-export async function deleteGoal(goalId: string): Promise<ApiResponse<void>> {
+export async function deleteGoal(goalId: string): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteGoal(session.user.id, goalId);
+    const undoId = await dbDeleteGoal(session.user.id, goalId);
     updateTag(`user:${session.user.id}:goals`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete goal error:', error);
     return { success: false, error: 'Failed to delete goal' };

@@ -7,6 +7,7 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { taxedIncome } from './sqlite/schema';
 import { readSalaryConfigs } from './salary-configs';
 import { calculateTaxedIncomeNet } from '@/lib/taxed-income-utils';
@@ -175,9 +176,10 @@ export async function deleteTaxedIncome(
   userId: string,
   accountId: string,
   incomeId: string
-): Promise<boolean> {
-  deleteRows(taxedIncome, key(userId, accountId, incomeId));
-  return true;
+): Promise<string | null> {
+  return moveToTrash(userId, null, [
+    { table: taxedIncome, where: key(userId, accountId, incomeId) },
+  ]);
 }
 
 /**

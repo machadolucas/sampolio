@@ -12,7 +12,7 @@ import { cachedGetAccounts, cachedGetAccountById, cachedGetLatestSnapshotsByEnti
 import { describeCashBalance, type CashBalance } from '@/lib/wealth-assembly';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
-import type { ApiResponse, FinancialAccount } from '@/types';
+import type { ApiResponse, FinancialAccount, Deleted } from '@/types';
 
 const createAccountSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -137,16 +137,16 @@ export async function updateAccount(
   }
 }
 
-export async function deleteAccount(accountId: string): Promise<ApiResponse<null>> {
+export async function deleteAccount(accountId: string): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteAccount(session.user.id, accountId);
+    const undoId = await dbDeleteAccount(session.user.id, accountId);
     updateTag(`user:${session.user.id}:accounts`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete account error:', error);
     return { success: false, error: 'Failed to delete account' };

@@ -24,6 +24,7 @@ import { useAppContext } from '@/components/layout/app-layout';
 import { HelpTip, MonthPicker, ItemCard, SubEntityList } from '@/components/ui/form-primitives';
 import { useToast } from '@/components/providers/toast-provider';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import {
     getAccounts, getCashBalances,
@@ -783,6 +784,7 @@ function cashSubtitle(account: FinancialAccount, balance: CashBalance | undefine
 export function EntityListDrawer({ visible, category, onClose, onRefresh, editEntityId }: EntityListDrawerProps) {
     const config = categoryConfig[category];
     const toast = useToast();
+    const announceDeleted = useUndoToast();
     // Simple mode frames debts as progress ("X% paid off", payoff date)
     // instead of raw principal/type figures.
     const isSimple = useAppContext()?.displayMode === 'simple';
@@ -957,7 +959,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
         }
     };
 
-    const runDelete = async (id: string) => {
+    const runDelete = async (id: string, name: string) => {
         try {
             let result;
             switch (category) {
@@ -967,7 +969,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                 case 'debts': result = await deleteDebtAction(id); break;
             }
             if (result?.success) {
-                toast.success('Deleted successfully');
+                announceDeleted(name, result.data?.undoId);
                 await fetchData();
                 onRefresh?.();
             } else {
@@ -981,13 +983,13 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
 
     const handleDelete = (id: string, name: string) => {
         confirmDialog({
-            header: 'Delete permanently?',
-            message: `Delete “${name}”? This cannot be undone. Archive it instead if you only want to hide it.`,
+            header: `Delete ${name}?`,
+            message: 'You can undo it for 24 hours. To only hide it, archive it instead.',
             icon: <UiWarningIcon size={16}/>,
             acceptLabel: 'Delete',
             rejectLabel: 'Cancel',
             severity: 'danger',
-            accept: () => { void runDelete(id); },
+            accept: () => { void runDelete(id, name); },
         });
     };
 
@@ -1001,7 +1003,8 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                 case 'extraPayment': result = await deleteExtraPaymentAction(parentId, subId); break;
             }
             if (result?.success) {
-                toast.success('Deleted successfully');
+                const label = SUB_ENTITY_LABELS[subType];
+                announceDeleted(label[0].toUpperCase() + label.slice(1), result.data?.undoId);
                 await fetchData();
                 onRefresh?.();
             } else {
@@ -1023,7 +1026,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     const handleDeleteSubEntity = (parentId: string, subId: string, subType: 'contribution' | 'repayment' | 'referenceRate' | 'extraPayment') => {
         confirmDialog({
             header: `Delete this ${SUB_ENTITY_LABELS[subType]}?`,
-            message: 'This cannot be undone.',
+            message: 'You can undo it for 24 hours.',
             icon: <UiWarningIcon size={16}/>,
             acceptLabel: 'Delete',
             rejectLabel: 'Cancel',

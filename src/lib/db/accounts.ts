@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type { FinancialAccount, CreateAccountRequest, UpdateAccountRequest } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { finAccount } from './sqlite/schema';
 
 const key = (userId: string, accountId: string) => ({
@@ -79,7 +80,8 @@ export async function unarchiveAccount(userId: string, accountId: string): Promi
 
 // Deletes the account row only; its recurring/planned/salary/taxed-income rows
 // stay (as the file layout's subdirectories did).
-export async function deleteAccount(userId: string, accountId: string): Promise<boolean> {
-  deleteRows(finAccount, key(userId, accountId));
-  return true;
+export async function deleteAccount(userId: string, accountId: string): Promise<string | null> {
+  return moveToTrash(userId, null, [
+    { table: finAccount, where: key(userId, accountId) },
+  ]);
 }

@@ -33,6 +33,7 @@ import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import { useToast } from '@/components/providers/toast-provider';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 import {
   formatCurrency,
   FREQUENCIES,
@@ -87,6 +88,8 @@ import {
   MdCheck,
 } from 'react-icons/md';
 import type {
+  ApiResponse,
+  Deleted,
   ItemPrefill,
   FinancialAccount,
   RecurringItem,
@@ -278,6 +281,7 @@ export function CashflowItemModal({
 }: CashflowItemModalProps) {
   const uid = useId();
   const toast = useToast();
+  const announceDeleted = useUndoToast();
   const [isSaving, setIsSaving] = useState(false);
   const [regularMobileSort, setRegularMobileSort] =
     useState<MobileSortKey>('monthly');
@@ -974,7 +978,7 @@ export function CashflowItemModal({
   const performDelete = async (item: UnifiedItem) => {
     setIsDeleting(true);
     try {
-      let res: { success: boolean; error?: string } = {
+      let res: ApiResponse<Deleted> = {
         success: false,
         error: 'Unsupported item',
       };
@@ -993,7 +997,7 @@ export function CashflowItemModal({
       }
       await fetchAll({ silent: true });
       onDataChange?.();
-      toast.success('Item deleted');
+      announceDeleted(item.name, res.data?.undoId);
       return true;
     } catch (err) {
       console.error('Failed to delete:', err);

@@ -61,12 +61,13 @@ function store(userId: string, entry: Omit<TrashEntry, 'id' | 'deletedAt'>): str
 
 /**
  * Delete rows, keeping a copy for Undo. Each selection is one table plus the
- * keys to match (always including the owner). Returns the undo id, or null when
- * nothing matched.
+ * keys to match (always including the owner); put the row that gives the entry
+ * its name first, or pass a `label`. Returns the undo id, or null when nothing
+ * matched. Call it inside `inTx` with any other change the delete makes.
  */
 export function moveToTrash(
   userId: string,
-  label: string,
+  label: string | null,
   selections: { table: SQLiteTable; where: Keys }[]
 ): string | null {
   const owner = assertSafeId(userId, 'userId');
@@ -79,7 +80,9 @@ export function moveToTrash(
       for (const { keys, doc } of listRows(table, scope)) rows.push({ table: name, keys, doc });
       deleteRows(table, scope);
     }
-    return rows.length > 0 ? store(owner, { label, rows }) : null;
+    if (rows.length === 0) return null;
+    const { name } = rows[0].doc as { name?: string };
+    return store(owner, { label: label ?? name ?? 'Item', rows });
   });
 }
 

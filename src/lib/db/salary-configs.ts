@@ -6,8 +6,9 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { salaryConfig } from './sqlite/schema';
-import { insertRecurringItem, patchRecurringItem, removeRecurringItem } from './recurring-items';
+import { insertRecurringItem, patchRecurringItem, recurringItemSelections } from './recurring-items';
 import { calculateNetSalary } from '../salary-utils';
 
 export { calculateNetSalary };
@@ -165,16 +166,13 @@ export async function deleteSalaryConfig(
   userId: string,
   accountId: string,
   configId: string
-): Promise<boolean> {
+): Promise<string | null> {
   return inTx(() => {
     const config = getDoc<SalaryConfig>(salaryConfig, key(userId, accountId, configId));
-
-    // Delete linked recurring item if it exists
-    if (config?.linkedRecurringItemId) {
-      removeRecurringItem(userId, accountId, config.linkedRecurringItemId);
-    }
-
-    deleteRows(salaryConfig, key(userId, accountId, configId));
-    return true;
+    // Its monthly "Salary:" item and that item's changed months go with it.
+    return moveToTrash(userId, null, [
+      { table: salaryConfig, where: key(userId, accountId, configId) },
+      ...(config?.linkedRecurringItemId ? recurringItemSelections(userId, accountId, config.linkedRecurringItemId) : []),
+    ]);
   });
 }

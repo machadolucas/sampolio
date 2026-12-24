@@ -6,6 +6,8 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
+import { overrideSelections } from './planned-items';
 import { recurringItem } from './sqlite/schema';
 
 const scope = (userId: string, accountId: string) => ({
@@ -100,8 +102,12 @@ export function patchRecurringItem(
   });
 }
 
-export function removeRecurringItem(userId: string, accountId: string, itemId: string): void {
-  deleteRows(recurringItem, key(userId, accountId, itemId));
+/** A series and its occurrence overrides, to delete together. */
+export function recurringItemSelections(userId: string, accountId: string, itemId: string) {
+  return [
+    { table: recurringItem, where: key(userId, accountId, itemId) },
+    ...overrideSelections(userId, accountId, itemId),
+  ];
 }
 
 export async function createRecurringItem(
@@ -139,7 +145,6 @@ export async function deleteRecurringItem(
   userId: string,
   accountId: string,
   itemId: string
-): Promise<boolean> {
-  removeRecurringItem(userId, accountId, itemId);
-  return true;
+): Promise<string | null> {
+  return inTx(() => moveToTrash(userId, null, recurringItemSelections(userId, accountId, itemId)));
 }

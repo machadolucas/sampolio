@@ -385,6 +385,24 @@ export async function getSplitPaymentsBetween(groupId: string, fromUserId: strin
   return readPaymentsBetween(groupId, fromUserId, toUserId);
 }
 
+type LinkedTransaction = { ownerUserId: string; linkedAccountId: string; txId: string };
+
+/** Deliberately not limited to the viewer's groups: an old link must still
+ * prevent reuse after leaving or archiving its group. */
+function bankTransactionInUse(link: LinkedTransaction): boolean {
+  return getSqlite().prepare(
+    `SELECT 1 FROM "split_expense" WHERE ` +
+    `json_extract("data", '$.bankLink.ownerUserId') = ? AND ` +
+    `json_extract("data", '$.bankLink.linkedAccountId') = ? AND ` +
+    `(json_extract("data", '$.bankLink.txId') = ? OR json_extract("data", '$.bankLink.previousTxId') = ?) LIMIT 1`,
+  ).get(link.ownerUserId, link.linkedAccountId, link.txId, link.txId) !== undefined;
+}
+
+/** Whether any Split entry, in any group, already uses this bank transaction. */
+export async function isBankTransactionLinked(link: LinkedTransaction): Promise<boolean> {
+  return bankTransactionInUse(link);
+}
+
 /**
  * A repayment link is unique across every group, including archived groups.
  * The decision callback sees fresh group/row state in the same synchronous
@@ -404,15 +422,7 @@ export async function saveBankRepayment(
   return inTx(() => {
     const group = readGroup(groupId);
     if (!group) throw new Error('Group not found');
-    // Deliberately do not scope by the viewer's membership list: an old link
-    // must still prevent reuse after leaving or archiving its group.
-    const duplicate = getSqlite().prepare(
-      `SELECT 1 FROM "split_expense" WHERE ` +
-      `json_extract("data", '$.bankLink.ownerUserId') = ? AND ` +
-      `json_extract("data", '$.bankLink.linkedAccountId') = ? AND ` +
-      `(json_extract("data", '$.bankLink.txId') = ? OR json_extract("data", '$.bankLink.previousTxId') = ?) LIMIT 1`,
-    ).get(bankLink.ownerUserId, bankLink.linkedAccountId, bankLink.txId, bankLink.txId);
-    if (duplicate) throw new Error('This bank transaction is already linked to a Split entry');
+    if (bankTransactionInUse(bankLink)) throw new Error('This bank transaction is already linked to a Split entry');
     const rows = readPaymentsBetween(groupId, fromUserId, bankLink.ownerUserId);
     const decision = decide(group, rows);
     const payment = decision.payment;

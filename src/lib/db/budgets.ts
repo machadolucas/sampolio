@@ -16,6 +16,7 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { budget as budgetTable } from './sqlite/schema';
 
 // A budget is stored as a single document with its lines, funding
@@ -96,9 +97,10 @@ export async function updateBudget(
   });
 }
 
-export async function deleteBudget(userId: string, budgetId: string): Promise<boolean> {
-  deleteRows(budgetTable, budgetKey(userId, budgetId));
-  return true;
+export async function deleteBudget(userId: string, budgetId: string): Promise<string | null> {
+  return moveToTrash(userId, null, [
+    { table: budgetTable, where: budgetKey(userId, budgetId) },
+  ]);
 }
 
 /** Status changes only flow through here (confirm/unconfirm actions). */

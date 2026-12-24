@@ -7,6 +7,7 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { goal as goalTable } from './sqlite/schema';
 
 const goalKey = (userId: string, goalId: string) => ({
@@ -107,7 +108,8 @@ export async function recordGoalMilestone(userId: string, goalId: string, milest
   });
 }
 
-export async function deleteGoal(userId: string, goalId: string): Promise<boolean> {
-  deleteRows(goalTable, goalKey(userId, goalId));
-  return true;
+export async function deleteGoal(userId: string, goalId: string): Promise<string | null> {
+  return moveToTrash(userId, null, [
+    { table: goalTable, where: goalKey(userId, goalId) },
+  ]);
 }

@@ -13,6 +13,7 @@ vi.mock('next/headers', () => ({ headers: async () => mocks.headers.current }));
 vi.mock('next/cache', () => ({ updateTag: vi.fn(), cacheTag: vi.fn(), cacheLife: vi.fn() }));
 vi.mock('@/lib/auth', () => ({ auth: mocks.auth }));
 vi.mock('@/lib/db/bank-connections', () => ({
+  getBankConnections: vi.fn(),
   getBankConnectionById: mocks.getConnection,
   updateBankConnection: vi.fn(),
 }));

@@ -48,6 +48,7 @@ import type { MoneyAlertKind, TaxDefaults, SplitNotifyEvent } from '@/types';
 import { MdDownload, MdUpload, MdAccountBalanceWallet, MdAdd, MdCheck, MdGroup, MdCached, MdStorage, MdDeleteSweep } from 'react-icons/md';
 import { FaGithub } from 'react-icons/fa';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { RecentlyDeleted } from '@/components/settings/recently-deleted';
 
 /** Split push-notification events, in the order the Settings block lists them. */
 const SPLIT_NOTIFY_TOGGLES: { key: SplitNotifyEvent; label: string }[] = [
@@ -1052,6 +1053,7 @@ function SettingsPageInner() {
                     <div className="space-y-6">
                         {categoriesCard}
                         {taxCard}
+                        <RecentlyDeleted />
                     </div>
                 </TabPanel>
 

@@ -14,7 +14,7 @@ import {
 import { tripSchema, updateTripSchema } from '@/lib/schemas/trip.schema';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
-import type { ApiResponse, Trip } from '@/types';
+import type { ApiResponse, Trip, Deleted } from '@/types';
 
 // ============================================================
 // TRIPS ACTIONS
@@ -105,16 +105,16 @@ export async function updateTrip(
   }
 }
 
-export async function deleteTrip(tripId: string): Promise<ApiResponse<void>> {
+export async function deleteTrip(tripId: string): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteTrip(session.user.id, tripId);
+    const undoId = await dbDeleteTrip(session.user.id, tripId);
     updateTag(`user:${session.user.id}:trips`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete trip error:', error);
     return { success: false, error: 'Failed to delete trip' };

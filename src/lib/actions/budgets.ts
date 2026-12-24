@@ -30,7 +30,7 @@ import {
 import { calcPerDiemTotal, hydrateBudgetFundingFromTrips } from '@/lib/budget-utils';
 import { calculatePerDiem } from '@/lib/per-diem-utils';
 import { updateTag } from '@/lib/cache-tags';
-import type { ApiResponse, Budget } from '@/types';
+import type { ApiResponse, Budget, Deleted } from '@/types';
 
 const yearMonth = z.string().regex(/^\d{4}-\d{2}$/, 'Use the YYYY-MM format');
 
@@ -280,14 +280,14 @@ export async function updateBudget(
   }
 }
 
-export async function deleteBudget(budgetId: string): Promise<ApiResponse<void>> {
+export async function deleteBudget(budgetId: string): Promise<ApiResponse<Deleted>> {
   try {
     const loaded = await loadOwnBudget(budgetId);
     if (!loaded.ok) return { success: false, error: loaded.error };
 
-    await dbDeleteBudget(loaded.userId, budgetId);
+    const undoId = await dbDeleteBudget(loaded.userId, budgetId);
     updateTag(`user:${loaded.userId}:budgets`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete budget error:', error);
     return { success: false, error: 'Failed to delete budget' };

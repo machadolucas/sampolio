@@ -17,7 +17,7 @@ import {
   cachedGetContributions,
 } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
-import type { ApiResponse, InvestmentAccount, InvestmentContribution } from '@/types';
+import type { ApiResponse, InvestmentAccount, InvestmentContribution, Deleted } from '@/types';
 
 const createInvestmentSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -138,16 +138,16 @@ export async function updateInvestmentAccount(
   }
 }
 
-export async function deleteInvestmentAccount(investmentId: string): Promise<ApiResponse<void>> {
+export async function deleteInvestmentAccount(investmentId: string): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteInvestmentAccount(session.user.id, investmentId);
+    const undoId = await dbDeleteInvestmentAccount(session.user.id, investmentId);
     updateTag(`user:${session.user.id}:investments`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete investment account error:', error);
     return { success: false, error: 'Failed to delete investment account' };
@@ -240,18 +240,18 @@ export async function updateContribution(
 export async function deleteContribution(
   investmentId: string,
   contributionId: string
-): Promise<ApiResponse<void>> {
+): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteContribution(session.user.id, investmentId, contributionId);
+    const undoId = await dbDeleteContribution(session.user.id, investmentId, contributionId);
     updateTag(`user:${session.user.id}:investment:${investmentId}:contributions`);
     // Parent tag too: aggregate reads (cachedGetWealthData → backups) embed these rows.
     updateTag(`user:${session.user.id}:investments`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete contribution error:', error);
     return { success: false, error: 'Failed to delete contribution' };

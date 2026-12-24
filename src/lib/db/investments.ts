@@ -9,6 +9,7 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { investment as investmentTable, investmentContribution } from './sqlite/schema';
 
 const investmentKey = (userId: string, investmentId: string) => ({
@@ -89,13 +90,11 @@ export async function updateInvestmentAccount(
   });
 }
 
-export async function deleteInvestmentAccount(userId: string, investmentId: string): Promise<boolean> {
-  inTx(() => {
-    // Delete all contributions first
-    deleteRows(investmentContribution, contributionScope(userId, investmentId));
-    deleteRows(investmentTable, investmentKey(userId, investmentId));
-  });
-  return true;
+export async function deleteInvestmentAccount(userId: string, investmentId: string): Promise<string | null> {
+  return moveToTrash(userId, null, [
+    { table: investmentTable, where: investmentKey(userId, investmentId) },
+    { table: investmentContribution, where: contributionScope(userId, investmentId) },
+  ]);
 }
 
 // ============================================================
@@ -179,7 +178,8 @@ export async function deleteContribution(
   userId: string,
   investmentId: string,
   contributionId: string
-): Promise<boolean> {
-  deleteRows(investmentContribution, contributionKey(userId, investmentId, contributionId));
-  return true;
+): Promise<string | null> {
+  return moveToTrash(userId, 'Contribution', [
+    { table: investmentContribution, where: contributionKey(userId, investmentId, contributionId) },
+  ]);
 }

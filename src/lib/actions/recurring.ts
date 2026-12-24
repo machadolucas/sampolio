@@ -8,11 +8,12 @@ import {
   updateRecurringItem as dbUpdateRecurringItem,
   deleteRecurringItem as dbDeleteRecurringItem,
 } from '@/lib/db/recurring-items';
-import { deletePlannedOverridesForRecurringItem } from '@/lib/db/planned-items';
 import { cachedGetRecurringItems, cachedGetRecurringItemById } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
+import { getTrashEntry } from '@/lib/db/trash';
+import { trashEntryTags } from '@/lib/trash-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
-import type { ApiResponse, RecurringItem } from '@/types';
+import type { ApiResponse, RecurringItem, Deleted } from '@/types';
 
 const dueDaySchema = z.number().int().min(1).max(31);
 
@@ -159,32 +160,18 @@ export async function updateRecurringItem(
 export async function deleteRecurringItem(
   accountId: string,
   itemId: string
-): Promise<ApiResponse<null>> {
+): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteRecurringItem(session.user.id, accountId, itemId);
-    updateTag(`user:${session.user.id}:account:${accountId}:recurring`);
-
-    // The series' occurrence overrides (planned items) go with it — otherwise
-    // they linger as orphans no screen can reach. The item itself is already
-    // gone, so a cleanup failure is logged rather than failing the delete.
-    try {
-      const removedOverrides = await deletePlannedOverridesForRecurringItem(
-        session.user.id,
-        accountId,
-        itemId
-      );
-      if (removedOverrides > 0) {
-        updateTag(`user:${session.user.id}:account:${accountId}:planned`);
-      }
-    } catch (cleanupError) {
-      console.error('Delete recurring item overrides cleanup error:', cleanupError);
-    }
-    return { success: true };
+    const undoId = await dbDeleteRecurringItem(session.user.id, accountId, itemId);
+    // Its changed or skipped months are planned items and went with it.
+    const entry = undoId ? getTrashEntry(session.user.id, undoId) : null;
+    for (const tag of entry ? trashEntryTags(entry) : []) updateTag(tag);
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete recurring item error:', error);
     return { success: false, error: 'Failed to delete recurring item' };

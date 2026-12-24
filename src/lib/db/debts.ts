@@ -8,6 +8,7 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { debt as debtTable, debtExtraPayment, debtReferenceRate } from './sqlite/schema';
 
 const debtKey = (userId: string, debtId: string) => ({
@@ -99,13 +100,12 @@ export async function updateDebt(
   });
 }
 
-export async function deleteDebt(userId: string, debtId: string): Promise<boolean> {
-  inTx(() => {
-    deleteRows(debtReferenceRate, childScope(userId, debtId));
-    deleteRows(debtExtraPayment, childScope(userId, debtId));
-    deleteRows(debtTable, debtKey(userId, debtId));
-  });
-  return true;
+export async function deleteDebt(userId: string, debtId: string): Promise<string | null> {
+  return moveToTrash(userId, null, [
+    { table: debtTable, where: debtKey(userId, debtId) },
+    { table: debtReferenceRate, where: childScope(userId, debtId) },
+    { table: debtExtraPayment, where: childScope(userId, debtId) },
+  ]);
 }
 
 // ============================================================
@@ -154,9 +154,10 @@ export async function deleteReferenceRate(
   userId: string,
   debtId: string,
   rateId: string
-): Promise<boolean> {
-  deleteRows(debtReferenceRate, childKey(userId, debtId, rateId));
-  return true;
+): Promise<string | null> {
+  return moveToTrash(userId, 'Interest rate', [
+    { table: debtReferenceRate, where: childKey(userId, debtId, rateId) },
+  ]);
 }
 
 // ============================================================
@@ -197,7 +198,8 @@ export async function deleteExtraPayment(
   userId: string,
   debtId: string,
   paymentId: string
-): Promise<boolean> {
-  deleteRows(debtExtraPayment, childKey(userId, debtId, paymentId));
-  return true;
+): Promise<string | null> {
+  return moveToTrash(userId, 'Extra payment', [
+    { table: debtExtraPayment, where: childKey(userId, debtId, paymentId) },
+  ]);
 }

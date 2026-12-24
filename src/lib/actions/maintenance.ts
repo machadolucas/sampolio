@@ -11,7 +11,7 @@ import {
   deleteSessionsByIds,
 } from '@/lib/db/reconciliation';
 import { getAccounts } from '@/lib/db/accounts';
-import { getPlannedItems, deletePlannedItem } from '@/lib/db/planned-items';
+import { getPlannedItems, purgePlannedItem } from '@/lib/db/planned-items';
 import { computeCompactionPlan } from '@/lib/maintenance-utils';
 import type { ApiResponse } from '@/types';
 
@@ -76,7 +76,7 @@ export async function compactHistory(): Promise<ApiResponse<HistoryCompactionSta
     }
     const touchedAccounts = new Set<string>();
     for (const { accountId, itemId } of plan.overrides) {
-      await deletePlannedItem(userId, accountId, itemId);
+      await purgePlannedItem(userId, accountId, itemId);
       touchedAccounts.add(accountId);
     }
     for (const accountId of touchedAccounts) {

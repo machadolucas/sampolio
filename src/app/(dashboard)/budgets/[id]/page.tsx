@@ -31,6 +31,7 @@ import { BudgetExportDialog } from '@/components/budgets/budget-export-dialog';
 import { statusTag } from '@/components/budgets/budget-card';
 import type { Budget, Trip } from '@/types';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 
 // Chart.js loads with the chart, not with the page.
 const BudgetMonthChart = dynamic(
@@ -41,6 +42,7 @@ const BudgetMonthChart = dynamic(
 export default function BudgetDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
+  const announceDeleted = useUndoToast();
   const appContext = useAppContext();
   const isSimple = appContext?.displayMode === 'simple';
   const accounts = useMemo(() => appContext?.accounts ?? [], [appContext?.accounts]);
@@ -209,15 +211,16 @@ export default function BudgetDetailPage() {
 
   const handleDelete = () =>
     confirmDialog({
-      message: 'Delete this budget and everything in it — costs, funding and the spending log? This cannot be undone.',
+      message: `Delete “${budget.name}” with its costs, funding and spending log? You can undo it for 24 hours.`,
       header: 'Delete budget',
-      acceptLabel: 'Delete forever',
+      acceptLabel: 'Delete',
       rejectLabel: 'Keep it',
       severity: 'danger',
       accept: async () => {
         const res = await deleteBudget(budget.id);
         if (res.success) {
           notifyDataChanged();
+          announceDeleted(budget.name, res.data?.undoId);
           router.push('/budgets');
         } else toast(res.error ?? 'Something went wrong', 'error');
       },

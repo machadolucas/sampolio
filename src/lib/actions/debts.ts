@@ -19,7 +19,7 @@ import {
   cachedGetExtraPayments,
 } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
-import type { ApiResponse, Debt, DebtReferenceRate, DebtExtraPayment } from '@/types';
+import type { ApiResponse, Debt, DebtReferenceRate, DebtExtraPayment, Deleted } from '@/types';
 
 const createDebtSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -135,16 +135,16 @@ export async function updateDebt(
   }
 }
 
-export async function deleteDebt(debtId: string): Promise<ApiResponse<void>> {
+export async function deleteDebt(debtId: string): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteDebt(session.user.id, debtId);
+    const undoId = await dbDeleteDebt(session.user.id, debtId);
     updateTag(`user:${session.user.id}:debts`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete debt error:', error);
     return { success: false, error: 'Failed to delete debt' };
@@ -195,18 +195,18 @@ export async function setReferenceRate(
 export async function deleteReferenceRate(
   debtId: string,
   rateId: string
-): Promise<ApiResponse<void>> {
+): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteReferenceRate(session.user.id, debtId, rateId);
+    const undoId = await dbDeleteReferenceRate(session.user.id, debtId, rateId);
     updateTag(`user:${session.user.id}:debt:${debtId}:rates`);
     // Parent tag too: aggregate reads (cachedGetWealthData → backups) embed these rows.
     updateTag(`user:${session.user.id}:debts`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete reference rate error:', error);
     return { success: false, error: 'Failed to delete reference rate' };
@@ -256,18 +256,18 @@ export async function createExtraPayment(
 export async function deleteExtraPayment(
   debtId: string,
   paymentId: string
-): Promise<ApiResponse<void>> {
+): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteExtraPayment(session.user.id, debtId, paymentId);
+    const undoId = await dbDeleteExtraPayment(session.user.id, debtId, paymentId);
     updateTag(`user:${session.user.id}:debt:${debtId}:payments`);
     // Parent tag too: aggregate reads (cachedGetWealthData → backups) embed these rows.
     updateTag(`user:${session.user.id}:debts`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete extra payment error:', error);
     return { success: false, error: 'Failed to delete extra payment' };

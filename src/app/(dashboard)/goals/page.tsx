@@ -21,6 +21,7 @@ import { useHighlightParam } from '@/lib/hooks/use-highlight-param';
 import { GoalDialog } from '@/components/goals/goal-dialog';
 import type { FinancialAccount, Goal, MonthlyProjection, WealthProjectionMonth } from '@/types';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 
 /** `useSearchParams` (exact links to a goal) needs a Suspense boundary. */
 export default function GoalsPage() {
@@ -36,6 +37,7 @@ function GoalsPageInner() {
   // displayed money updates immediately without remounting drafts or details.
   useAppContext();
   const toast = useToast();
+  const announceDeleted = useUndoToast();
 
   const [isLoading, setIsLoading] = useState(true);
   const [goals, setGoals] = useState<Goal[]>([]);
@@ -140,7 +142,7 @@ function GoalsPageInner() {
 
   const handleDelete = (goal: Goal) => {
     confirmDialog({
-      message: `Delete "${goal.name}"? This cannot be undone.`,
+      message: `Delete “${goal.name}”? You can undo it for 24 hours.`,
       header: 'Delete goal',
       icon: <UiTrashIcon size={16}/>,
       acceptLabel: 'Delete',
@@ -148,7 +150,7 @@ function GoalsPageInner() {
       accept: async () => {
         const res = await deleteGoal(goal.id);
         if (res.success) {
-          toast.success('Goal deleted', goal.name);
+          announceDeleted(goal.name, res.data?.undoId);
           notifyDataChanged();
         } else {
           toast.error('Error', res.error || 'Failed to delete goal');

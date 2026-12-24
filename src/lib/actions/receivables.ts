@@ -16,7 +16,7 @@ import {
   cachedGetRepayments,
 } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
-import type { ApiResponse, Receivable, ReceivableRepayment } from '@/types';
+import type { ApiResponse, Receivable, ReceivableRepayment, Deleted } from '@/types';
 
 const createReceivableSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -131,16 +131,16 @@ export async function updateReceivable(
   }
 }
 
-export async function deleteReceivable(receivableId: string): Promise<ApiResponse<void>> {
+export async function deleteReceivable(receivableId: string): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteReceivable(session.user.id, receivableId);
+    const undoId = await dbDeleteReceivable(session.user.id, receivableId);
     updateTag(`user:${session.user.id}:receivables`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete receivable error:', error);
     return { success: false, error: 'Failed to delete receivable' };
@@ -196,17 +196,17 @@ export async function createRepayment(
 export async function deleteRepayment(
   receivableId: string,
   repaymentId: string
-): Promise<ApiResponse<void>> {
+): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeleteRepayment(session.user.id, receivableId, repaymentId);
+    const undoId = await dbDeleteRepayment(session.user.id, receivableId, repaymentId);
     updateTag(`user:${session.user.id}:receivable:${receivableId}:repayments`);
     updateTag(`user:${session.user.id}:receivables`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete repayment error:', error);
     return { success: false, error: 'Failed to delete repayment' };

@@ -42,6 +42,7 @@ vi.mock('@/lib/db/cached', () => ({
   cachedGetSplitGroupSummary: vi.fn(async () => clone(state.summary)),
   cachedGetSplitGroupsForUser: vi.fn(async () => [clone(state.group)]),
 }));
+vi.mock('@/lib/db/trash', () => ({ rememberSplitExpense: () => 'undo-1', getTrashEntry: vi.fn(), discardTrashEntry: vi.fn() }));
 vi.mock('@/lib/db/users', () => ({
   findUserByEmail: vi.fn(async (email: string) => state.users.get(email) ?? null),
 }));

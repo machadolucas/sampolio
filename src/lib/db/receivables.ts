@@ -8,6 +8,7 @@ import type {
 } from '@/types';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { moveToTrash } from './trash';
 import { receivable as receivableTable, receivableRepayment } from './sqlite/schema';
 
 const receivableKey = (userId: string, receivableId: string) => ({
@@ -111,13 +112,11 @@ export async function updateReceivable(
   });
 }
 
-export async function deleteReceivable(userId: string, receivableId: string): Promise<boolean> {
-  inTx(() => {
-    // Delete all repayments first
-    deleteRows(receivableRepayment, repaymentScope(userId, receivableId));
-    deleteRows(receivableTable, receivableKey(userId, receivableId));
-  });
-  return true;
+export async function deleteReceivable(userId: string, receivableId: string): Promise<string | null> {
+  return moveToTrash(userId, null, [
+    { table: receivableTable, where: receivableKey(userId, receivableId) },
+    { table: receivableRepayment, where: repaymentScope(userId, receivableId) },
+  ]);
 }
 
 // ============================================================
@@ -155,7 +154,8 @@ export async function deleteRepayment(
   userId: string,
   receivableId: string,
   repaymentId: string
-): Promise<boolean> {
-  deleteRows(receivableRepayment, repaymentKey(userId, receivableId, repaymentId));
-  return true;
+): Promise<string | null> {
+  return moveToTrash(userId, 'Repayment', [
+    { table: receivableRepayment, where: repaymentKey(userId, receivableId, repaymentId) },
+  ]);
 }

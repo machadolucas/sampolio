@@ -13,7 +13,7 @@ import { resolveAnchor, compareYearMonths } from '@/lib/projection';
 import { expiredOverrideCutoff } from '@/lib/maintenance-utils';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
-import type { ApiResponse, PlannedItem, YearMonth } from '@/types';
+import type { ApiResponse, PlannedItem, YearMonth, Deleted } from '@/types';
 
 const dueDaySchema = z.number().int().min(1).max(31);
 
@@ -187,16 +187,16 @@ export async function updatePlannedItem(
 export async function deletePlannedItem(
   accountId: string,
   itemId: string
-): Promise<ApiResponse<null>> {
+): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    await dbDeletePlannedItem(session.user.id, accountId, itemId);
+    const undoId = await dbDeletePlannedItem(session.user.id, accountId, itemId);
     updateTag(`user:${session.user.id}:account:${accountId}:planned`);
-    return { success: true };
+    return { success: true, data: { undoId } };
   } catch (error) {
     console.error('Delete planned item error:', error);
     return { success: false, error: 'Failed to delete planned item' };

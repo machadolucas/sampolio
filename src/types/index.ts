@@ -1978,6 +1978,11 @@ export type SplitNotifyEvent =
   | 'payment.recorded'
   | 'expense.generated';
 
+/** Answer of a delete: pass `undoId` to `undoDelete` within a day to get everything back. */
+export interface Deleted {
+  undoId: string | null;
+}
+
 /** Phone alerts about the user's own money (`UserPreferences.moneyAlertPrefs`; opt-in). */
 export type MoneyAlertKind = 'below-zero' | 'connection' | 'unusual-charge';
 
