@@ -269,6 +269,8 @@ export interface ProjectionLineItem {
   spendingCategory?: string;
   /** Known day the money moves ('YYYY-MM-DD'): an item's due day, a card bill's due date or the mortgage debit. */
   dueDate?: string;
+  /** Card cycle identity. Two statements can share one due date after February clamping. */
+  cardStatementCloseDate?: string;
   /** Current (anchor) month only, bank-linked accounts: the part of this line still expected to hit the balance. Absent ⇒ equals `amount`. */
   remainingAmount?: number;
   /** Current month only: exact-matched to a booked bank transaction — already inside the live anchor balance. Implies remainingAmount === 0. */
@@ -1366,6 +1368,19 @@ export type UpdateBudgetExpenseEntryRequest = Partial<CreateBudgetExpenseEntryRe
 // WEALTH PROJECTION TYPES
 // ============================================================
 
+/** Current card debt and the part attributable to each identifiable cycle. Derived, never stored. */
+export interface CardLiability {
+  linkId: string;
+  name: string;
+  currency: Currency;
+  payerAccountId?: string;
+  outstanding: number;
+  isEstimated: boolean;
+  billShares: { statementCloseDate: string; dueDate: string; amount: number }[];
+  availableCredit?: number;
+  creditLimit?: number;
+}
+
 export interface WealthProjectionMonth {
   yearMonth: YearMonth;
   year: number;
@@ -1389,9 +1404,7 @@ export interface WealthProjectionMonth {
   mortgageLiabilityTotal?: number;
   mortgageStakeTotal?: number;
   mortgagesBreakdown?: { mortgageId: string; name: string; stake: number; liability: number; equity: number }[];
-  // Linked credit cards — the outstanding owed but not yet paid as of this month
-  // (drops to 0 once the bill is paid via the injected cashflow line, so there's
-  // no double count). Optional / back-compatible.
+  // Current card balances less the share covered by projected cash payments through this month.
   cardLiabilitiesTotal?: number;
   cardLiabilitiesBreakdown?: { linkId: string; name: string; outstanding: number }[];
   // Signed share of Split balances, in currency units. Excluded from liquid net worth.

@@ -74,6 +74,7 @@ test('Overview keeps the mortgage sign attached and masks the entire balance in 
   const projection = page.getByRole('img', { name: 'Net worth projection' });
   await expect(projection).toHaveAccessibleDescription(/€✱✱✱,✱✱/);
   await expect(projection).not.toHaveAccessibleDescription(/\d,\d{2}/);
+  await expect(page.getByText('Projected payments leave €✱✱✱,✱✱ of today’s card debt unpaid.')).toBeVisible();
   await page.evaluate(() => localStorage.removeItem('demo-mode'));
   await page.reload();
   await expect(balance).toHaveText(original!);
@@ -88,6 +89,8 @@ test('Overview uses the same five-year endpoint and Liquid scope in both charts 
   await page.getByRole('button', { name: '5Y', exact: true }).click();
   await expect(page.getByText(`End of ${end} (5Y)`)).toBeVisible();
   const card = page.locator('[data-slot="card"]').filter({ has: page.getByText(`End of ${end} (5Y)`) });
+  // The synthetic card has a bank balance and no configured paying account.
+  await expect(card).toContainText('Projected payments leave €54,65 of today’s card debt unpaid.');
   const worth = card.locator('[data-slot="projected-worth"]');
   const total = await worth.textContent();
   await expect(page.getByRole('img', { name: 'Net worth projection' })).toHaveAccessibleDescription(new RegExp(end));
@@ -102,6 +105,8 @@ test('Overview uses the same five-year endpoint and Liquid scope in both charts 
   await check(page, 'liquid-projection');
   await page.getByRole('button', { name: 'Total', exact: true }).click();
   await expect(worth).toHaveText(total!);
+  await card.getByRole('button', { name: 'Review card settings' }).click();
+  await expect(page).toHaveURL(/\/settings\?tab=banking/);
 });
 
 test('Plan Check shows uncategorized bank spending without a positive verdict', async ({ page }) => {

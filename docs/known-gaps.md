@@ -44,6 +44,7 @@ tradeoff) live in `AGENTS.md` §Safety, testing, and operations; forward-looking
 | 30 | **A restored Split entry is announced as new.** Undo sends the "added" notification, since the webhook contract has no event for "brought back". | `src/lib/actions/split-groups.ts` `restoreSplitExpense` |
 | 31 | **After a disconnect, Split links are only suggestions.** A link stores no bank reference, so once its account is disconnected and added again the purchase shows "split?" until confirmed, matched by amount, shop and date; of two identical purchases on one day either may be picked. Another member's copy that has the row under the same id keeps its label. | `src/lib/bank-split-match.ts`, `src/lib/bank/ledger-copies.ts` |
 | 32 | **An account left out of a consent stops counting, past included.** Its stored ledger is kept for a later consent, but until then its purchases are missing from Spending, the recap and past months. | `BankConnection.formerAccounts`, `src/lib/bank/connect.ts` |
+| 33 | **Card payment allocation is estimated.** The bank may report a balance without telling which statements remain unpaid. The forecast assumes the oldest spending was paid first. Without a balance, cycle spend can still include a settled statement. Partial or early payments may leave the full cash bill projected. | `computeCardLiability` in `src/lib/bank/card-billing.ts`, `cardPaymentsByMonth` in `src/lib/wealth-projection.ts` |
 
 ## Housekeeping
 

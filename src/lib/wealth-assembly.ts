@@ -16,11 +16,11 @@ import { isEuriborUpdateDue } from '@/lib/mortgage-utils';
 import { addMonths, compareYearMonths } from '@/lib/projection';
 import { computeActualsRollup } from '@/lib/budget-utils';
 import { snapshotEntityKey } from '@/lib/latest-snapshots';
-import type { CardLiability } from '@/lib/actions/bank';
 import type { MortgageProjectionInputsResult } from '@/lib/actions/shared-mortgages';
 import type {
   BalanceSnapshot,
   Budget,
+  CardLiability,
   Debt,
   DebtExtraPayment,
   DebtReferenceRate,
@@ -182,7 +182,7 @@ export function describeCashBalance(
 }
 
 /** Card outstanding total + available-of-limit (only cards with a known limit count toward the ratio). */
-export function summarizeCardCredit(cards: CardLiability[]): {
+export function summarizeCardCredit(cards: Pick<CardLiability, 'linkId' | 'name' | 'outstanding' | 'creditLimit' | 'availableCredit'>[]): {
   outstandingTotal: number;
   credit: { available: number; limit: number } | null;
 } {

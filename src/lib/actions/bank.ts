@@ -11,6 +11,7 @@ import type {
   BankConnection,
   BankSyncRun,
   BankTransaction,
+  CardLiability,
   Currency,
   FinancialAccount,
 } from '@/types';
@@ -35,7 +36,7 @@ import { runSync } from '@/lib/bank/sync';
 import { redactBankError } from '@/lib/bank/client';
 import { psuContextFrom } from '@/lib/bank/psu-context';
 import { getAspspDetailsCached } from '@/lib/bank/aspsp-info';
-import { computeCardBilling, statementCloseOnOrBefore, transactionsForCycle, toCardTxn, isCardCycleSpend } from '@/lib/bank/card-billing';
+import { computeCardBilling, computeCardLiability, statementCloseOnOrBefore, transactionsForCycle, toCardTxn, isCardCycleSpend } from '@/lib/bank/card-billing';
 import { isBankFeatureConfigured, MIN_MANUAL_REFRESH_INTERVAL_MS } from '@/lib/bank/constants';
 import {
   getConsentExpiryInfo,
@@ -338,15 +339,6 @@ export async function getBankConnectionsNeedingAttention(): Promise<
   }
 }
 
-export interface CardLiability {
-  linkId: string;
-  name: string;
-  outstanding: number;
-  billYearMonth?: string;
-  availableCredit?: number; // live available-to-spend (EB ITAV), when the bank exposes it
-  creditLimit?: number; // total limit, when known
-}
-
 /** Current credit-card outstandings for the net-worth liability band. */
 export async function getCardLiabilities(): Promise<ApiResponse<CardLiability[]>> {
   try {
@@ -363,7 +355,7 @@ export async function getCardLiabilities(): Promise<ApiResponse<CardLiability[]>
         // limit): a card with just a negative lastBalance still contributes its
         // outstanding to net worth, and a manual limit yields available credit.
         const eff = effectiveCardNumbers(link);
-        const result = computeCardBilling({
+        const result = computeCardLiability({
           statementDay: link.statementDay,
           statementCloseOverrides: link.statementCloseOverrides,
           paymentDueDay: link.paymentDueDay,
@@ -375,8 +367,9 @@ export async function getCardLiabilities(): Promise<ApiResponse<CardLiability[]>
           out.push({
             linkId: link.id,
             name: link.customName || link.name || `${conn.aspspName} card`,
-            outstanding: result.outstanding,
-            billYearMonth: result.currentBillYearMonth,
+            currency: link.currency,
+            payerAccountId: link.linkedFinancialAccountId,
+            ...result,
             availableCredit: eff.availableCredit,
             creditLimit: eff.creditLimit,
           });

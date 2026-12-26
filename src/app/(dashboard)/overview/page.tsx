@@ -164,6 +164,7 @@ export default function OverviewPage() {
         () => summarizeCardCredit(wealth?.cardLiabilities ?? []),
         [wealth]
     );
+    const hasEstimatedCard = wealth?.cardLiabilities.some((card) => card.isEstimated);
     const splitNetTotal = (wealth?.splitNetCents ?? 0) / 100;
     const mortgageSummary = snapshot?.assembly.mortgageSlice ?? null;
     const euriborDue = snapshot?.assembly.euriborDue ?? null;
@@ -444,9 +445,10 @@ export default function OverviewPage() {
                                 help={helpText('creditCards')}
                                 value={-kpiValues.cardLiabilitiesTotal}
                                 currency={displayCurrency}
-                                subline={cardCredit
-                                    ? `${formatCurrency(cardCredit.available, displayCurrency)} available of ${formatCurrency(cardCredit.limit, displayCurrency)} limit`
-                                    : undefined}
+                                subline={(cardCredit || hasEstimatedCard) && <>
+                                    {hasEstimatedCard && <span className="block">Includes estimated debt</span>}
+                                    {cardCredit && `${formatCurrency(cardCredit.available, displayCurrency)} available of ${formatCurrency(cardCredit.limit, displayCurrency)} limit`}
+                                </>}
                                 progress={cardUtilization ?? undefined}
                                 progressSeverity={cardUtilization === null ? undefined : cardUtilization >= 0.8 ? 'danger' : cardUtilization >= 0.5 ? 'warning' : 'success'}
                                 icon={<MdCreditCard />}
@@ -591,6 +593,14 @@ export default function OverviewPage() {
                             )}
                         </div>
                     </div>
+                    {!!endMonth.cardLiabilitiesTotal && (
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 border-t border-border pt-3">
+                            <p className="text-sm text-muted-foreground">
+                                Projected payments leave {formatCurrency(endMonth.cardLiabilitiesTotal, displayCurrency)} of today’s card debt unpaid.
+                            </p>
+                            <Button label="Review card settings" text onClick={() => router.push('/settings?tab=banking')} />
+                        </div>
+                    )}
                 </Card>
             )}
 

@@ -25,6 +25,7 @@ import type {
   MonthlyProjection,
   Frequency,
   BalanceSnapshot,
+  CardLiability,
   MortgageProjectionMonth,
 } from '@/types';
 import {
@@ -396,7 +397,7 @@ export interface WealthProjectionData {
   currentUserId?: string;
   // Linked credit-card outstandings (from the bank sync). Each reduces net worth
   // until its bill is paid via the cashflow line. Optional / back-compatible.
-  cardLiabilities?: { linkId: string; name: string; outstanding: number; billYearMonth?: YearMonth }[];
+  cardLiabilities?: CardLiability[];
   // Logged-in user's net split balance (Splitwise replacement), in the display
   // currency: positive = owed to them (a receivable), negative = they owe (a
   // debt). Folded flat into net worth. Optional / back-compatible.
@@ -425,6 +426,31 @@ function indexSchedule<Row extends { yearMonth: YearMonth }>(
   };
 }
 
+/** Only the part of an included cash payment attributable to today's debt
+ * reduces that liability. A forecast buffer is future spending. */
+function cardPaymentsByMonth(card: CardLiability, payer?: Map<YearMonth, MonthlyProjection>) {
+  const cents = new Map<YearMonth, number>();
+  if (!payer) return cents;
+  for (const share of card.billShares) {
+    const month = share.dueDate.slice(0, 7);
+    const line = payer.get(month)?.expenseBreakdown.find((item) =>
+      item.source === 'credit-card' && item.itemId === card.linkId &&
+      item.cardStatementCloseDate === share.statementCloseDate && item.dueDate === share.dueDate
+    );
+    if (!line) continue;
+
+    // A bank balance already reflects settlements. The ledger-only estimate
+    // sums gross cycle spend, so also retire an exact payment already matched
+    // to the current cash ledger when no bank balance was available.
+    const covered = line.isPaid
+      ? (card.isEstimated && line.matchedTxId ? line.amount : 0)
+      : (line.remainingAmount ?? line.amount);
+    const paid = Math.round(Math.min(share.amount, covered) * 100);
+    if (paid > 0) cents.set(month, (cents.get(month) ?? 0) + paid);
+  }
+  return cents;
+}
+
 /**
  * Calculate unified wealth projection across all asset types
  */
@@ -438,6 +464,16 @@ export function calculateWealthProjection(
   const cash = data.cashAccounts.map((account) => {
     const rows = data.cashProjections.get(account.id) ?? [];
     return { account, byMonth: indexMonths(rows), last: rows.at(-1) };
+  });
+  const cards = (data.cardLiabilities ?? []).map((card) => {
+    const payer = cash.find(({ account }) =>
+      account.id === card.payerAccountId && !account.isArchived && account.currency === card.currency
+    );
+    return {
+      card,
+      remainingCents: Math.round(card.outstanding * 100),
+      payments: cardPaymentsByMonth(card, payer?.byMonth),
+    };
   });
   const investments = data.investments.map((inv) => ({
     inv,
@@ -557,25 +593,23 @@ export function calculateWealthProjection(
       });
     }
 
-    // Credit-card liabilities — the outstanding owed but not yet paid as of this
-    // month. Once the bill's payment month arrives, the cashflow line has already
-    // reduced cash, so the liability drops to 0 here (no double count) and net
-    // worth stays continuous across the boundary.
+    // Only retire debt in months covered by the paying account's forecast.
+    // Unidentified balances and bills past the cash horizon remain outstanding.
     let cardLiabilitiesTotal: number | undefined;
     let cardLiabilitiesBreakdown: WealthProjectionMonth['cardLiabilitiesBreakdown'];
-    if (data.cardLiabilities && data.cardLiabilities.length > 0) {
-      cardLiabilitiesTotal = 0;
+    if (cards.length > 0) {
+      let totalCents = 0;
       cardLiabilitiesBreakdown = [];
-      for (const card of data.cardLiabilities) {
-        const stillOwed =
-          !card.billYearMonth || compareYearMonths(currentDate, card.billYearMonth) < 0
-            ? card.outstanding
-            : 0;
-        if (stillOwed > 0) {
-          cardLiabilitiesTotal += stillOwed;
-          cardLiabilitiesBreakdown.push({ linkId: card.linkId, name: card.name, outstanding: stillOwed });
+      for (const state of cards) {
+        state.remainingCents = Math.max(0, state.remainingCents - (state.payments.get(currentDate) ?? 0));
+        if (state.remainingCents > 0) {
+          totalCents += state.remainingCents;
+          cardLiabilitiesBreakdown.push({
+            linkId: state.card.linkId, name: state.card.name, outstanding: state.remainingCents / 100,
+          });
         }
       }
+      cardLiabilitiesTotal = totalCents / 100;
     }
 
     // Net worth = assets - liabilities (+ member's home equity, if any)

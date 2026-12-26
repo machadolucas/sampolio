@@ -263,7 +263,7 @@ decode each ledger at most once.
 |---|---|---|---|
 | `MortgageTransfer` | `getMortgageTransfersForAccount` | `Mortgage: {name}`, category `Housing`, `source: 'mortgage-payment'`, `itemId` = mortgageId | `/mortgage` |
 | `BudgetTransfer` | `getBudgetTransfersForAccount` | `Budget: {name}` (expense) / `Budget: {name} (funding)` (income), `source: 'budget'`, `itemId` = budgetId | `/budgets/{id}` |
-| `CardBillTransfer` | `getCardBillTransfersForAccount` | `Card: {name}` (+ ` (estimate)`), category `Credit cards`, `source: 'credit-card'`, `itemId` = bank-link id | `/bank` |
+| `CardBillTransfer` | `computeCardBillTransfersForAccount` | `Card: {name}` (+ ` (estimate)`), category `Credit cards`, `source: 'credit-card'`, `itemId` = bank-link id | `/bank` |
 | `GoalTransfer` | `getGoalTransfersForAccount` | `Goal: {name}` (expense), category `Goals`, `source: 'goal'`, `itemId` = goalId | `/goals` |
 | `TripTransfer` | `getTripTransfersForAccount` | `Per diem: {name}` (income), `source: 'trip'`, `itemId` = tripId | `/budgets#trips` |
 
@@ -489,7 +489,7 @@ precomputed `cashProjections` (from `computeAccountProjection`, via
 receivables + repayments, debts + reference rates + extra payments, per-entity snapshot
 maps (`investmentSnapshots`/`receivableSnapshots`/`debtSnapshots`), optional
 `mortgageProjections` (+ parallel `mortgageNames`) and `currentUserId`, optional
-`cardLiabilities` (`{ linkId, name, outstanding, billYearMonth? }[]`), and optional
+`cardLiabilities` (`CardLiability[]` from `src/types/index.ts`), and optional
 `splitNetTotal` (a scalar — positive = owed to the user).
 
 `indexMonths` builds one lookup per series before walking the forecast. Each source
@@ -523,17 +523,28 @@ plus the optional `mortgageEquityTotal`, `mortgageLiabilityTotal`, `mortgageStak
 ```
 netWorth = cash + investments + receivables − debts
          + (mortgageEquityTotal ?? 0)          // guarded: only when data.mortgageProjections && data.currentUserId
-         − (cardLiabilitiesTotal ?? 0)          // a card's outstanding drops to 0 at/after its billYearMonth
+         − (cardLiabilitiesTotal ?? 0)          // current card debt less covered payments
          + (splitNetTotal ?? 0)                 // signed member balance, constant in the forecast
 ```
 
 Mortgage equity is the current member's `equity` (= `stake − liability`) from each
 `MortgageProjectionMonth.members` row. `assembleWealthProjection` derives the current
 mortgage slice from the first aggregate month. A future mortgage contributes zero
-until its first projected row. The card-liability drop at `billYearMonth`
-prevents double counting with the injected cashflow bill line: once the bill month
-arrives the cash projection has paid it, so the liability leaves net worth in the same
-month. `splitNetTotal` folds in flat (constant across months).
+until its first projected row. `splitNetTotal` is constant across the forecast.
+
+`cardPaymentsByMonth` matches each share of current card debt (see
+[bank-sync.md](bank-sync.md) §10) to the active, same-currency payer's cash projection.
+The expense must have `source: 'credit-card'`, the card link as `itemId`, the same
+`dueDate` and the same `cardStatementCloseDate`. Two cycles can be due on one day
+after a short February. `computeCardBillTransfersForAccount` passes the statement
+close through `CardBillTransfer.statementCloseDate` for real cycles only.
+
+A payment reduces debt in integer cents by at most its cycle's share and the remaining
+cash debit. A booked payment already reflected in a reported card balance cannot
+reduce it again. For a ledger-only estimate, an exact cash match with `matchedTxId`
+also covers that share because cycle spend excludes settlements. Any uncovered
+balance stays in the forecast, including when a payer is missing or its cash projection
+ends early. No projected buffer or future-only bill can retire extra debt.
 
 When months fall outside an entity's projection rows, the source matters.
 

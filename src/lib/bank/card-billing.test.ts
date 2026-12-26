@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   computeCardBilling,
+  computeCardLiability,
   getOpenCycleMonths,
   isCardPayment,
   statementCloseOnOrBefore,
@@ -522,5 +523,118 @@ describe('computeCardBilling', () => {
     // close 2026-12-20, due 2027-01-10
     expect(res.bills[0]).toMatchObject({ billYearMonth: '2027-01', amount: 200 });
     expect(res.bills[0].dueDate).toBe('2027-01-10');
+  });
+});
+
+describe('computeCardLiability', () => {
+  it('attributes the booked outstanding to the open cycle after a statement is settled', () => {
+    expect(computeCardLiability({
+      statementDay: 13,
+      paymentDueDay: 1,
+      now: new Date('2026-07-03T12:00:00'),
+      outstanding: 100,
+      openCycleForecast: 900,
+      transactions: [
+        { bookingDate: '2026-06-01', amount: -840 },
+        { bookingDate: '2026-06-20', amount: -125 },
+        { bookingDate: '2026-07-01', amount: 840, bankTransactionCode: 'Suoritus' },
+        { bookingDate: '2026-07-02', amount: 25, counterpartyName: 'Store' },
+      ],
+    })).toEqual({
+      outstanding: 100,
+      isEstimated: false,
+      billShares: [{ statementCloseDate: '2026-07-13', dueDate: '2026-08-01', amount: 100 }],
+    });
+  });
+
+  it('allocates across three cycles newest first, keeping the override and partial cents', () => {
+    expect(computeCardLiability({
+      statementDay: 13,
+      paymentDueDay: 1,
+      statementCloseOverrides: { '2026-07': '2026-07-16' },
+      now: new Date('2026-07-22T12:00:00'),
+      outstanding: 365.07,
+      transactions: [
+        { bookingDate: '2026-05-20', amount: -500 },
+        { bookingDate: '2026-07-15', amount: -300 },
+        { bookingDate: '2026-07-17', amount: -50 },
+      ],
+    }).billShares).toEqual([
+      { statementCloseDate: '2026-08-13', dueDate: '2026-09-01', amount: 50 },
+      { statementCloseDate: '2026-07-16', dueDate: '2026-08-01', amount: 300 },
+      { statementCloseDate: '2026-06-13', dueDate: '2026-07-01', amount: 15.07 },
+    ]);
+  });
+
+  it('allocates pending spend only for the ledger estimate and honors a reported zero', () => {
+    const config = {
+      statementDay: 20,
+      paymentDueDay: 10,
+      openCycleForecast: 500,
+      now,
+      transactions: [
+        { bookingDate: '2026-06-05', amount: -30 },
+        { bookingDate: '2026-06-23', amount: -7.89, status: 'pending' as const },
+        { bookingDate: '2026-06-24', amount: -12.34, status: 'booked' as const },
+      ],
+    };
+    const closedShare = { statementCloseDate: '2026-06-20', dueDate: '2026-07-10', amount: 30 };
+    const openShare = { statementCloseDate: '2026-07-20', dueDate: '2026-08-10' };
+
+    expect(computeCardLiability({ ...config, outstanding: 42.34 })).toEqual({
+      outstanding: 42.34,
+      isEstimated: false,
+      billShares: [{ ...openShare, amount: 12.34 }, closedShare],
+    });
+    expect(computeCardLiability(config)).toEqual({
+      outstanding: 50.23,
+      isEstimated: true,
+      billShares: [{ ...openShare, amount: 20.23 }, closedShare],
+    });
+    expect(computeCardLiability({ ...config, outstanding: 0 })).toEqual({
+      outstanding: 0,
+      isEstimated: false,
+      billShares: [],
+    });
+  });
+
+  it('caps the closed share at the explicit statement balance and leaves residual debt unallocated', () => {
+    expect(computeCardLiability({
+      statementDay: 20,
+      paymentDueDay: 10,
+      now,
+      outstanding: 150,
+      lastStatementBalance: 90,
+      openCycleForecast: 500,
+      transactions: [{ bookingDate: '2026-06-05', amount: -100 }],
+    })).toEqual({
+      outstanding: 150,
+      isEstimated: false,
+      billShares: [{ statementCloseDate: '2026-06-20', dueDate: '2026-07-10', amount: 90 }],
+    });
+  });
+
+  it('keeps the balance but allocates no shares when cycle dates are unconfigured', () => {
+    expect(computeCardLiability({ outstanding: 75.43, transactions: [], now })).toEqual({
+      outstanding: 75.43,
+      isEstimated: false,
+      billShares: [],
+    });
+  });
+
+  it('allocates by close date when February clamping gives two cycles the same due date', () => {
+    expect(computeCardLiability({
+      statementDay: 30,
+      paymentDueDay: 31,
+      now: new Date('2026-03-30T12:00:00'),
+      outstanding: 30,
+      transactions: [
+        { bookingDate: '2026-02-20', amount: -25 },
+        { bookingDate: '2026-03-20', amount: -20 },
+      ],
+    }).billShares).toEqual([
+      { statementCloseDate: '2026-03-30', dueDate: '2026-03-31', amount: 20 },
+      { statementCloseDate: '2026-02-28', dueDate: '2026-03-31', amount: 10 },
+    ]);
   });
 });

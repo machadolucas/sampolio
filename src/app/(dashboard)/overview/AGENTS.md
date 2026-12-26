@@ -27,7 +27,7 @@ groups. Tile semantics:
 - **Investments**: Total investment valuations
 - **Receivables**: Money owed to the user
 - **Debts**: Outstanding liabilities (shown as negative)
-- **Credit cards**: Total outstanding across synced credit cards (shown as negative; from `getCardLiabilities`), with an "available of limit" subline + utilization bar when the bank exposes limits. The bar's fill still tracks utilization, but its color reads health rather than the tile's own (liability) severity: green below 50%, yellow 50–80%, red at/above 80%, via `KpiTile`'s `progressSeverity` prop (independent of `severity`, which stays `"danger"` for the icon/value). Never also enter a card as a Debt.
+- **Credit cards**: Total outstanding across synced credit cards (shown as negative; from `getCardLiabilities`), with an "available of limit" subline + utilization bar when the bank exposes limits. The bar's fill still tracks utilization, but its color reads health rather than the tile's own (liability) severity: green below 50%, yellow 50–80%, red at/above 80%, via `KpiTile`'s `progressSeverity` prop (independent of `severity`, which stays `"danger"` for the icon/value). The tile flags estimated balances. The projected summary shows any current debt left uncovered at the horizon and links to Banking settings. Never also enter a card as a Debt.
 
 The reminder banners all render through `BannerStack` (`src/components/overview/banner-stack.tsx`, built on the shared `AlertBanner`); the header "Monthly check-in" button hides while the check-in banner shows (`isCheckInBannerVisible`) so the banner is the single entry point.
 

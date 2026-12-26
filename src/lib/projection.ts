@@ -51,6 +51,7 @@ export interface CardBillTransfer {
    * Optional for safety; missing falls back to isEstimate-driven labeling. */
   basis?: 'statement' | 'open-cycle' | 'forecast';
   dueDate?: string;
+  statementCloseDate?: string;
 }
 
 /** A spend-goal's target amount for its target month, injected into the
@@ -704,6 +705,7 @@ export function calculateProjection(
           category: 'Credit cards',
           source: 'credit-card',
           ...(b.dueDate ? { dueDate: b.dueDate } : {}),
+          ...(b.statementCloseDate ? { cardStatementCloseDate: b.statementCloseDate } : {}),
         };
         expenseBreakdown.push(lineItem);
         // Only a closed statement is firm enough to exact-match against a

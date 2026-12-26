@@ -15,7 +15,8 @@ import {
   createMockMortgageRate,
 } from '@/test/mocks';
 import { calculateMortgageProjection } from './mortgage-projection';
-import { MAX_MONTH_ITERATIONS } from './projection';
+import { calculateProjection, MAX_MONTH_ITERATIONS, type CardBillTransfer } from './projection';
+import type { CardLiability, MonthlyProjection } from '@/types';
 
 function buildWealthData(overrides?: Partial<WealthProjectionData>): WealthProjectionData {
   return {
@@ -477,6 +478,69 @@ describe('calculateWealthProjection', () => {
 
       const result = calculateWealthProjection(data, '2026-06', '2026-07');
       expect(result[0].investmentsTotal).toBe(10000); // genesis, snapshot ignored
+    });
+  });
+
+  describe('card liabilities and the actual paying account', () => {
+    const payer = createMockAccount({ id: 'cash', startingDate: '2026-07', startingBalance: 1000, planningHorizonMonths: 3 });
+    const closed = { statementCloseDate: '2026-07-13', dueDate: '2026-08-01', amount: 100 };
+    const open = { statementCloseDate: '2026-08-13', dueDate: '2026-09-01', amount: 200 };
+    const card: CardLiability = {
+      linkId: 'visa', name: 'Visa', currency: 'EUR', payerAccountId: payer.id,
+      outstanding: 300, billShares: [closed, open], isEstimated: false,
+    };
+    const bill = (share: typeof closed, overrides: Partial<CardBillTransfer> = {}): CardBillTransfer => ({
+      ...share, yearMonth: share.dueDate.slice(0, 7), linkId: card.linkId,
+      cardName: card.name, basis: 'statement', isEstimate: false, ...overrides,
+    });
+    const cash = (...bills: CardBillTransfer[]) =>
+      calculateProjection(payer, [], [], [], undefined, null, [], [], bills);
+    const project = (rows: MonthlyProjection[], cards = [card], accounts = [payer]) =>
+      calculateWealthProjection(buildWealthData({
+        cashAccounts: accounts, cashProjections: new Map([[payer.id, rows]]), cardLiabilities: cards,
+      }), '2026-07', '2026-10');
+    const owed = (rows: MonthlyProjection[], cards = [card], accounts = [payer]) =>
+      project(rows, cards, accounts).map((m) => m.cardLiabilitiesTotal);
+
+    it('leaves wealth unchanged as existing debt is paid over two bills', () => {
+      const months = project(cash(bill(closed), bill(open, { basis: 'open-cycle', isEstimate: true })));
+      expect(months.map((m) => m.cardLiabilitiesTotal)).toEqual([300, 200, 0, 0]);
+      expect(months.map((m) => m.netWorth)).toEqual([700, 700, 700, 700]);
+      expect(months[1].cardLiabilitiesBreakdown).toEqual([{ linkId: 'visa', name: 'Visa', outstanding: 200 }]);
+    });
+
+    it('leaves unallocated debt outstanding even if the forecast contains extra spending', () => {
+      const rows = cash(bill(closed), bill(open, { basis: 'open-cycle', isEstimate: true, amount: 280 }));
+      const months = project(rows, [{ ...card, outstanding: 350.42 }]);
+      expect(months.map((m) => m.cardLiabilitiesTotal)).toEqual([350.42, 250.42, 50.42, 50.42]);
+      expect(months[2].netWorth).toBeCloseTo(569.58, 2);
+      expect(owed(rows.slice(0, 2))).toEqual([300, 200, 200, 200]);
+    });
+
+    it('requires the correct active payer, card, currency, due day and closing date', () => {
+      const rows = cash(bill(closed));
+      const unchanged = [300, 300, 300, 300];
+      expect(owed(rows, [{ ...card, payerAccountId: undefined }])).toEqual(unchanged);
+      expect(owed(rows, [{ ...card, payerAccountId: 'other' }])).toEqual(unchanged);
+      expect(owed(rows, [card], [])).toEqual(unchanged);
+      expect(owed(rows, [card], [{ ...payer, isArchived: true }])).toEqual(unchanged);
+      expect(owed(rows, [{ ...card, currency: 'USD' }])).toEqual(unchanged);
+      expect(owed(cash(bill(closed, { statementCloseDate: '2026-07-12' })))).toEqual(unchanged);
+      expect(owed(cash(bill(closed, { dueDate: '2026-08-02' })))).toEqual(unchanged);
+      expect(owed(cash(bill(closed, { basis: 'forecast', statementCloseDate: undefined })))).toEqual(unchanged);
+      expect(owed(rows, [card, { ...card, linkId: 'other' }])).toEqual([600, 500, 500, 500]);
+    });
+
+    it('distinguishes cycles on the same due date and caps release at the remaining cash debit', () => {
+      const newer = { ...open, dueDate: closed.dueDate };
+      const rows = cash(bill(closed), bill(newer));
+      const [paid, partial] = rows[1].expenseBreakdown;
+      Object.assign(paid, { remainingAmount: 0, isPaid: true, matchedTxId: 'paid' });
+      partial.remainingAmount = 72.12;
+      const sameDue = { ...card, billShares: [newer, closed] };
+      expect(owed(rows, [sameDue])).toEqual([300, 227.88, 227.88, 227.88]);
+      // The ledger-only estimate includes gross spend even after a settlement.
+      expect(owed(rows, [{ ...sameDue, isEstimated: true }])).toEqual([300, 127.88, 127.88, 127.88]);
     });
   });
 

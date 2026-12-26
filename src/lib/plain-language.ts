@@ -61,7 +61,7 @@ export const PLAIN_TERMS = {
     creditCards: {
         term: 'Credit cards',
         plain: 'Credit card debt',
-        help: 'What you currently owe on your credit cards. It is paid off with each card bill.',
+        help: 'What you owe on your cards. If the bank gives no balance, Sampolio estimates it from recent statements and purchases. The forecast reduces this debt as planned bills cover it.',
     },
     investments: {
         term: 'Investments',

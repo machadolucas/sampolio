@@ -528,6 +528,7 @@ export async function computeCardBillTransfersForAccount(
             isEstimate: bill.isEstimate,
             basis: bill.basis,
             dueDate: bill.dueDate,
+            statementCloseDate: bill.statementCloseDate,
           });
           if (compareYearMonths(bill.billYearMonth, lastCoveredDue) > 0) lastCoveredDue = bill.billYearMonth;
         }

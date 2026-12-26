@@ -14,7 +14,7 @@
  *     far, plus the caller-supplied cycle forecast pro-rated over the days of
  *     the cycle still ahead — but only up to the forecast (once actuals reach
  *     the expected total, no extra estimate is piled on top),
- *   - the current outstanding + the month it's due (for the net-worth liability),
+ *   - the current outstanding and the latest closed statement's due month,
  *   - the "best day to shop" = the day after the statement closes (max float).
  *
  * Cycle spend counts PURCHASES net of merchant refunds, but NEVER card
@@ -25,7 +25,7 @@
  */
 
 import { addDays } from 'date-fns';
-import type { BankTransactionStatus, YearMonth } from '@/types';
+import type { BankTransactionStatus, CardLiability, YearMonth } from '@/types';
 
 export interface CardTxn {
   bookingDate: string; // 'YYYY-MM-DD'
@@ -115,7 +115,7 @@ export interface CardBill {
 export interface CardBillingResult {
   bills: CardBill[];
   outstanding: number; // current total owed (positive)
-  currentBillYearMonth?: YearMonth; // when the current outstanding is due
+  currentBillYearMonth?: YearMonth; // due month of the latest closed statement
   bestShopDay?: number; // day-of-month that maximizes interest-free float
   nextStatementCloseDate?: string;
 }
@@ -371,4 +371,34 @@ export function computeCardBilling(input: CardBillingInput): CardBillingResult {
     bestShopDay: addDays(thisMonthClose, 1).getDate(),
     nextStatementCloseDate: ymd(nextClose),
   };
+}
+
+/**
+ * Attribute the current balance to real billing cycles, newest first. This
+ * assumes repayments cover the oldest purchases first. Any balance beyond the
+ * known cycles stays outstanding without a scheduled release.
+ */
+export function computeCardLiability(
+  input: CardBillingInput,
+): Pick<CardLiability, 'outstanding' | 'billShares' | 'isEstimated'> {
+  const isEstimated = input.outstanding == null;
+  const { outstanding, bills } = computeCardBilling({
+    ...input,
+    transactions: isEstimated ? input.transactions : input.transactions.filter((tx) => tx.status !== 'pending'),
+    openCycleForecast: 0,
+  });
+  const outstandingCents = Math.round(outstanding * 100);
+  let unallocatedCents = outstandingCents;
+  const billShares: CardLiability['billShares'] = [];
+
+  // Billing emits cycles in close-date order. Two closes can share a due date
+  // after month-end clamping, so use cycle order for allocation.
+  for (let index = bills.length - 1; index >= 0 && unallocatedCents > 0; index--) {
+    const { statementCloseDate, dueDate, amount } = bills[index];
+    const shareCents = Math.min(unallocatedCents, Math.round(amount * 100));
+    billShares.push({ statementCloseDate, dueDate, amount: shareCents / 100 });
+    unallocatedCents -= shareCents;
+  }
+
+  return { outstanding: outstandingCents / 100, billShares, isEstimated };
 }

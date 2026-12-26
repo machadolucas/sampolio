@@ -79,7 +79,9 @@ beforeEach(() => {
   vi.mocked(computeAccountProjection).mockImplementation(async (_u, id, opts) =>
     projectionFor(id, !!opts?.withRetrospective) as never
   );
-  vi.mocked(getCardLiabilities).mockResolvedValue({ success: true, data: [{ linkId: 'card', name: 'Card', outstanding: 120 }] });
+  vi.mocked(getCardLiabilities).mockResolvedValue({
+    success: true, data: [{ linkId: 'card', name: 'Card', currency: 'EUR', outstanding: 120, isEstimated: false, billShares: [] }],
+  });
   vi.mocked(getMySplitNetBalance).mockResolvedValue({ success: true, data: { netCents: -500 } });
 });
 

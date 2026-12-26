@@ -265,7 +265,15 @@ Display and net worth go through **`effectiveCardNumbers(link)`** (`src/lib/bank
 Where bills flow (details in [projections-and-reconciliation.md](projections-and-reconciliation.md)):
 
 - **Cashflow**: `computeCardBillTransfersForAccount` (`src/lib/projection-inputs.ts`) injects statement + open-cycle + forecast bills as read-only `credit-card` expense lines into the paying account's projection (`CardBillTransfer`, 9th param of `calculateProjection`); expenses tagged `paidByCardLinkId` are moved out of direct cash into the bill.
-- **Net worth**: `getCardLiabilities` (`src/lib/actions/bank.ts`) feeds the wealth projection's card-liability fold-in and the Overview "Credit cards" KPI. Never also enter a synced card as a `Debt` (double counting).
+- **Net worth** — `getCardLiabilities` (`src/lib/actions/bank.ts`) returns the current
+  debt and its shares by cycle for each non-excluded card with an outstanding balance.
+  `computeCardLiability` in `card-billing.ts` runs the billing engine without forecast
+  spend. For a reported balance, only booked purchases and refunds count. The fallback
+  estimate includes pending open-cycle spending. It assigns cents to the newest cycles
+  first, assuming older purchases are repaid first. Unknown balances beyond the known
+  cycles remain unallocated. See [projections-and-reconciliation.md](projections-and-reconciliation.md)
+  §8 for how projected payments reduce the liability. Entering the same card as a Debt
+  counts it twice.
 
 - **Retrospective drill-down (past months)**: the retrospective collapses a month's opaque cash-side bill-payment debit into one `source: 'credit-card'` "Card: X" line (`itemId` = the card link id) by matching the account's cash debits against the card's booked settlement credits (`bookedCardPaymentCredits`) — same currency, exact cents and booking dates within ±4 days (`matchCardPayments`, `src/lib/bank/card-payment-match.ts`, pure; credit sources gathered by `getCardPaymentSourcesForAccount` in `projection-inputs.ts`). `getCardStatementBreakdownForAccount` has a matching **past-month fallback**: when no `computeCardBilling` bill lands in the requested month, it reruns the same cash-debit matcher for that month (the card-side credit often books 1–2 days later, possibly in the next month, so it never buckets by credit month), and returns the purchases and refunds of the cycle the latest matched payment settled — so the Sankey/treemap expand past-month card payments exactly like forecast bills. Both paths use `matchCardPaymentsWithFingerprints`: exact matches act as SEEDS that teach the card's cash-side fingerprint (currency + normalized counterparty + first remittance line — stable per e-invoicing agreement; seeds must be ≥ €50 and a fingerprint learned for two cards is dropped), and older debits with the same fingerprint are tagged even when the bank no longer serves their settlement credits (Nordea serves only ~1–2 months of card history). Seeds are gathered from ALL booked cash debits including the current/anchor month. Hard limit: a billing identity that changed (new counterparty/reference) before the card's served history begins can never seed, so those months stay unattributed; a fingerprint-tagged month whose card ledger lacks the cycle's purchases gets the collapsed line but no drill-down (the breakdown action emits nothing empty).
 
