@@ -159,7 +159,7 @@ describe('runSync pagination persistence', () => {
       expect(updateBankConnection).toHaveBeenCalledWith('alex', 'primary', expect.objectContaining({
         linkedAccounts: primary.linkedAccounts,
         nextSyncDueAt: new Date(now + TRANSIENT_BACKOFF_MS).toISOString(),
-      }));
+      }), primary);
       expect(vi.mocked(getAccountTransactions).mock.calls).toHaveLength(failure === 'limit' ? 50 : 2);
     }
   );

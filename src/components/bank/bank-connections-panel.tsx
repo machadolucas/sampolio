@@ -12,6 +12,7 @@ import { SavedNumber } from "@/components/ui/saved-number";
 import { InputText } from "@/components/ui/input-text";
 import { Tag } from "@/components/ui/tag";
 import { Message } from "@/components/ui/message";
+import { LoadError } from "@/components/ui/load-error";
 import { AlertBanner } from "@/components/ui/alert-banner";
 import { canBillCard } from "@/lib/bank/card-assignment";
 import { Dialog } from "@/components/ui/dialog";
@@ -51,7 +52,6 @@ import {
   getConsentExpiryInfo,
   effectiveCardNumbers,
 } from "@/lib/bank-utils";
-import { suggestStatementDay } from "@/lib/bank/card-billing";
 import { bankConnectionFeedback } from "@/lib/bank/connection-feedback";
 import { describeBankAccountSync, isReferenceReviewRequired, missedBalance, MISSING_BALANCE_MESSAGE, REFERENCE_REVIEW_MESSAGE } from "@/lib/bank-sync-display";
 import { STATEMENT_GRACE_DAYS } from "@/lib/bank/constants";
@@ -98,9 +98,10 @@ export function BankConnectionsPanel() {
   const loadGeneration = useRef(0);
 
   const [loading, setLoading] = useState(true);
+  const [loadProblems, setLoadProblems] = useState<string[]>([]);
   const [configured, setConfigured] = useState(false);
   const [connections, setConnections] = useState<BankConnection[]>([]);
-  const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
+  const [accounts, setAccounts] = useState<FinancialAccount[] | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Connect dialog
@@ -126,11 +127,17 @@ export function BankConnectionsPanel() {
         getAccounts(),
       ]);
       if (generation !== loadGeneration.current) return;
-      setConfigured(status.status === "fulfilled" && status.value.success && !!status.value.data?.configured);
+      const failures = [];
+      if (status.status === "fulfilled" && status.value.success && status.value.data)
+        setConfigured(status.value.data.configured);
+      else failures.push("bank sync status");
       if (connRes.status === "fulfilled" && connRes.value.success && connRes.value.data)
         setConnections(connRes.value.data);
+      else failures.push("bank connections");
       if (acctRes.status === "fulfilled" && acctRes.value.success && acctRes.value.data)
-        setAccounts(acctRes.value.data.filter((a) => !a.isArchived));
+        setAccounts(acctRes.value.data);
+      else failures.push("cash accounts");
+      setLoadProblems(failures);
     } finally {
       if (generation === loadGeneration.current) {
         hasLoadedOnce.current = true;
@@ -231,20 +238,32 @@ export function BankConnectionsPanel() {
       },
     });
 
+  const acceptConnectionUpdate = (updated: BankConnection) => {
+    loadGeneration.current++;
+    setConnections((prev) => prev.map((conn) =>
+      conn.id === updated.id && (!conn.updatedAt || updated.updatedAt >= conn.updatedAt)
+        ? updated
+        : conn,
+    ));
+    notifyDataChanged();
+  };
+
   const patchLink = async (
     connectionId: string,
     linkId: string,
     data: Parameters<typeof updateBankAccountLink>[2],
   ): Promise<boolean> => {
-    const res = await updateBankAccountLink(connectionId, linkId, data);
-    if (res.success && res.data) {
-      setConnections((prev) =>
-        prev.map((c) => (c.id === connectionId ? res.data! : c)),
-      );
-      notifyDataChanged();
-      return true;
+    try {
+      const res = await updateBankAccountLink(connectionId, linkId, data);
+      if (res.success && res.data) {
+        acceptConnectionUpdate(res.data);
+        return true;
+      }
+      toast(res.error ?? "Could not save bank account settings. Try again.", "error");
+    } catch {
+      toast("Could not save bank account settings. Try again.", "error");
     }
-    toast(res.error ?? "Update failed", "error");
+    void load();
     return false;
   };
 
@@ -257,11 +276,8 @@ export function BankConnectionsPanel() {
     try {
       const res = await setCardStatementCloseOverride(connectionId, linkId, data);
       if (res.success && res.data) {
-        const updated = res.data;
-        loadGeneration.current++;
-        setConnections((prev) => prev.map((conn) => conn.id === connectionId ? updated : conn));
+        acceptConnectionUpdate(res.data);
         toast(data.closeDate === null ? "Using the usual closing day" : "Statement closing date saved");
-        notifyDataChanged();
         return true;
       }
       toast(res.error ?? failure, "error");
@@ -308,7 +324,11 @@ export function BankConnectionsPanel() {
         )}
       </div>
 
-      {!configured && (
+      {loadProblems.length > 0 && (
+        <LoadError what={loadProblems.join(", ")} onRetry={load} stale={connections.length > 0} className="mb-3" />
+      )}
+
+      {!configured && !loadProblems.length && (
         <Message
           severity="info"
           className="mb-3 w-full"
@@ -318,7 +338,7 @@ export function BankConnectionsPanel() {
         />
       )}
 
-      {configured && connections.length === 0 && (
+      {configured && !loadProblems.length && connections.length === 0 && (
         <div
           className={`flex flex-col items-center text-center gap-2 py-6 ${subtle}`}
         >
@@ -433,6 +453,7 @@ export function BankConnectionsPanel() {
                     accounts={accounts}
                     isDark={isDark}
                     onPatch={(data) => patchLink(conn.id, link.id, data)}
+                    onSaved={() => toast("Bank account settings saved")}
                     onSaveClosingDate={(data) => saveClosingDate(conn.id, link.id, data)}
                   />
                 ))}
@@ -476,7 +497,7 @@ const TIPS = {
     "A friendly name for this account, shown everywhere in Sampolio (cashflow lines, overview, the ledger). Cards often arrive unnamed from the bank — e.g. name it “Nordea Platinum”. Leave blank to use the bank’s name.",
   type: "How Sampolio uses this account. Cash and savings: every update sets the balance your forecast starts from. Credit card: its bill shows up in the account that pays it, and what you owe counts as debt. Other: only for looking at.",
   anchors:
-    "The cash account in Sampolio that follows this bank account. Its forecast then always starts from the real balance. Leave it empty to only collect transactions.",
+    "Choose a cash account in the same currency. Its forecast uses the next usable bank balance. Leave this empty to collect transactions without updating a cash account.",
   paidFrom:
     "The Sampolio cash account that pays this card. The latest statement balance is injected as a future expense on the payment-due day, and the current outstanding is subtracted from your net worth as a liability.",
   statementDay:
@@ -488,10 +509,17 @@ const TIPS = {
   expectedSpend:
     "Forecast buffer for untracked card spend. Future card bills = your expenses tagged “paid by this card” that month + this amount. For the current, still-open cycle only the share of the days still ahead is added on top of the real synced transactions — so as the cycle progresses, actuals take over from the estimate. Set it to roughly your typical untracked monthly card spend; it replaces a manual lump “credit card” expense.",
   exclude:
-    "Ignore this account completely — no balance, no transactions, no forecast or net-worth impact. Use it for accounts you don’t want Sampolio to track.",
+    "Stop refreshing this bank account and using its transactions in forecasts. Previously recorded balances stay in your history.",
 };
 
-type SaveState = "idle" | "saving" | "saved" | "error";
+type LinkPatch = Parameters<typeof updateBankAccountLink>[2];
+type LinkSetting = keyof LinkPatch;
+type LinkSave = { data: LinkPatch; status: "saving" | "error" };
+const settingNames: Record<LinkSetting, string> = {
+  customName: "display name", accountRole: "account type", linkedFinancialAccountId: "linked cash account",
+  isExcluded: "sync preference", statementDay: "closing day", paymentDueDay: "payment due day",
+  creditLimit: "credit limit", manualCreditLimit: "credit limit", expectedMonthlySpend: "expected monthly spend",
+};
 
 // The HelpHint sits beside (not inside) the <label> so the input's accessible
 // name is just the caption, not the caption plus the help button and text.
@@ -519,6 +547,7 @@ function ToggleField({
   label,
   tip,
   checked,
+  disabled,
   onChange,
   isDark,
   inputId,
@@ -526,6 +555,7 @@ function ToggleField({
   label: string;
   tip: string;
   checked: boolean;
+  disabled: boolean;
   onChange: (v: boolean) => void;
   isDark: boolean;
   inputId: string;
@@ -543,28 +573,11 @@ function ToggleField({
       <InputSwitch
         inputId={inputId}
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(!!e.value)}
       />
     </div>
   );
-}
-
-function SaveIndicator({ state }: { state: SaveState }) {
-  if (state === "saving")
-    return (
-      <span className="text-xs text-muted-foreground flex items-center gap-1">
-        <LoaderCircle size={12} className="animate-spin" aria-hidden /> Saving…
-      </span>
-    );
-  if (state === "saved")
-    return (
-      <span className="text-xs text-green-600 flex items-center gap-1">
-        <MdCheck /> Saved
-      </span>
-    );
-  if (state === "error")
-    return <span className="text-xs text-red-500">Save failed — retry</span>;
-  return null;
 }
 
 function AccountLinkRow({
@@ -572,50 +585,90 @@ function AccountLinkRow({
   accounts,
   isDark,
   onPatch,
+  onSaved,
   onSaveClosingDate,
 }: {
   link: BankAccountLink;
-  accounts: FinancialAccount[];
+  accounts: FinancialAccount[] | null;
   isDark: boolean;
-  onPatch: (
-    data: Parameters<typeof updateBankAccountLink>[2],
-  ) => Promise<boolean>;
+  onPatch: (data: LinkPatch) => Promise<boolean>;
+  onSaved: () => void;
   onSaveClosingDate: (data: CardStatementCloseOverrideInput) => Promise<boolean>;
 }) {
   const subtle = `text-xs text-muted-foreground`;
   const fieldId = useId();
-  const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [nameDraft, setNameDraft] = useState(link.customName ?? "");
-  const nameDirty = useRef(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const nameDraftRef = useRef<string | null>(null);
+  const [edits, setEdits] = useState<Partial<Record<LinkSetting, LinkSave>>>({});
+  const editsRef = useRef(edits);
+  const saveQueue = useRef(Promise.resolve());
 
   useEffect(() => {
-    if (!nameDirty.current) setNameDraft(link.customName ?? "");
-  }, [link.customName]);
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), 1800);
+    return () => clearTimeout(timer);
+  }, [saved]);
 
-  // Clear the "Saved" auto-hide timer if the row unmounts mid-flight.
-  useEffect(
-    () => () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  const patch = async (data: Parameters<typeof updateBankAccountLink>[2]) => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    setSaveState("saving");
-    const ok = await onPatch(data);
-    setSaveState(ok ? "saved" : "error");
-    if (ok && "customName" in data) nameDirty.current = false;
-    if (ok) timerRef.current = setTimeout(() => setSaveState("idle"), 1800);
+  const changeNameDraft = (value: string | null) => {
+    nameDraftRef.current = value;
+    setNameDraft(value);
+    if (value !== null) setSaved(false);
   };
 
+  const queueSave = (field: LinkSetting, data: LinkPatch) => {
+    const edit = { data, status: "saving" } as const;
+    editsRef.current = { ...editsRef.current, [field]: edit };
+    setEdits(editsRef.current);
+    setSaved(false);
+    saveQueue.current = saveQueue.current.then(async () => {
+      const ok = await onPatch(data);
+      if (editsRef.current[field] !== edit) return;
+      const next = { ...editsRef.current };
+      if (ok) {
+        delete next[field];
+        if (field === "customName" && nameDraftRef.current?.trim() === (data.customName ?? "")) {
+          changeNameDraft(null);
+        }
+      } else {
+        next[field] = { data, status: "error" };
+      }
+      editsRef.current = next;
+      setEdits(next);
+      if (ok && Object.keys(next).length === 0 && nameDraftRef.current === null) {
+        setSaved(true);
+        onSaved();
+      }
+    });
+  };
+
+  const patch = <Field extends LinkSetting>(field: Field, value: LinkPatch[Field]) =>
+    queueSave(field, { [field]: value });
+  const isSaving = (field: LinkSetting) => edits[field]?.status === "saving";
+  const saving = Object.values(edits).some((edit) => edit.status === "saving");
+  const failed = Object.entries(edits).filter((entry) => entry[1].status === "error") as [LinkSetting, LinkSave][];
+  const retryFailed = () => {
+    for (const [field, edit] of failed) {
+      if (editsRef.current[field] !== edit) continue;
+      const draft = nameDraftRef.current;
+      if (field === "customName" && draft !== null) patch(field, draft.trim() || null);
+      else queueSave(field, edit.data);
+    }
+  };
+
+  const target = accounts?.find((account) => account.id === link.linkedFinancialAccountId);
+  const targetProblem = !accounts || !link.linkedFinancialAccountId ? null
+    : !target ? "The linked cash account is unavailable."
+    : target.isArchived ? `${target.name} (${target.currency}) is archived.`
+    : target.currency !== link.currency ? `${target.name} uses ${target.currency}. This bank account uses ${link.currency}.`
+    : null;
   const accountOptions = [
-    { label: "— not linked —", value: null as string | null },
-    ...accounts.map((a) => ({ label: a.name, value: a.id })),
+    { label: "— not linked —", value: null },
+    ...(accounts ?? [])
+      .filter((account) => !account.isArchived && account.currency === link.currency)
+      .map((account) => ({ label: `${account.name} (${account.currency})`, value: account.id })),
   ];
   const isCard = link.accountRole === "credit-card";
-  const payer = accounts.find(account => account.id === link.linkedFinancialAccountId);
   const roleIcon = isCard ? (
     <MdCreditCard />
   ) : link.accountRole === "savings" ? (
@@ -663,11 +716,38 @@ function AccountLinkRow({
             <div className={subtle}>{describeBankAccountSync(link)}</div>
           </div>
         </div>
-        <div className="shrink-0 min-h-[1rem]">
-          <SaveIndicator state={saveState} />
+        <div className="shrink-0 text-right">
+          <div role="status" className="min-h-4 text-xs">
+            {saving ? (
+              <span className="flex items-center gap-1 text-muted-foreground">
+                <LoaderCircle size={12} className="animate-spin" aria-hidden /> Saving…
+              </span>
+            ) : failed.length > 0 ? (
+              <span className="text-destructive">Save failed</span>
+            ) : saved ? (
+              <span className="flex items-center gap-1 text-foreground">
+                <MdCheck aria-hidden /> Saved
+              </span>
+            ) : null}
+          </div>
+          {!saving && failed.length > 0 && (
+            <Button
+              text
+              size="small"
+              label="Retry"
+              className="min-h-11"
+              aria-label={`Retry saving changes for ${displayName}`}
+              onClick={retryFailed}
+            />
+          )}
         </div>
       </div>
 
+      {failed.length > 0 && (
+        <p className="mb-3 text-xs text-destructive" role="alert">
+          Couldn’t save {failed.map(([field]) => settingNames[field]).join(", ")}.
+        </p>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
         <div className="sm:col-span-2">
           <FieldLabel
@@ -678,16 +758,16 @@ function AccountLinkRow({
           />
           <InputText
             id={`${fieldId}-name`}
-            value={nameDraft}
-            onChange={(e) => {
-              nameDirty.current = true;
-              setNameDraft(e.target.value);
-            }}
+            value={nameDraft ?? link.customName ?? ""}
+            onChange={(e) => changeNameDraft(e.target.value)}
             onBlur={() => {
-              const next = nameDraft.trim();
-              if (next !== (link.customName ?? ""))
-                patch({ customName: next || null });
-              else nameDirty.current = false;
+              const draft = nameDraftRef.current;
+              if (draft === null) return;
+              const pending = editsRef.current.customName;
+              const expected = pending?.status === "saving" ? pending.data.customName : link.customName;
+              const next = draft.trim();
+              if (next !== (expected ?? "") || pending?.status === "error") patch("customName", next || null);
+              else if (!pending) changeNameDraft(null);
             }}
             placeholder={
               link.name?.trim() ||
@@ -709,8 +789,9 @@ function AccountLinkRow({
             inputId={`${fieldId}-role`}
             value={link.accountRole}
             options={ROLE_OPTIONS}
+            disabled={isSaving("accountRole")}
             onChange={(e) => {
-              if (e.value !== null) patch({ accountRole: e.value });
+              if (e.value !== null) patch("accountRole", e.value);
             }}
             className="w-full"
           />
@@ -727,17 +808,31 @@ function AccountLinkRow({
             inputId={`${fieldId}-linked`}
             value={link.linkedFinancialAccountId ?? null}
             options={accountOptions}
+            disabled={!accounts || isSaving("linkedFinancialAccountId")}
+            aria-describedby={targetProblem ? `${fieldId}-mapping-problem` : undefined}
             // Keep the unlinked sentinel normalized at the action boundary.
             onChange={(e) =>
-              patch({
-                linkedFinancialAccountId:
-                  typeof e.value === "string" ? e.value : null,
-              })
+              patch("linkedFinancialAccountId", typeof e.value === "string" ? e.value : null)
             }
             className="w-full"
-            placeholder="Choose account"
+            placeholder={accounts ? "Choose account" : "Accounts unavailable"}
           />
         </div>
+        {targetProblem && (
+          <AlertBanner severity="warn" className="sm:col-span-2">
+            <span id={`${fieldId}-mapping-problem`} className="wrap-anywhere">
+              {targetProblem} Choose an active {link.currency} account or unlink it.
+            </span>
+            <Button
+              text
+              size="small"
+              className="ml-1 min-h-11"
+              label="Unlink account"
+              disabled={isSaving("linkedFinancialAccountId")}
+              onClick={() => patch("linkedFinancialAccountId", null)}
+            />
+          </AlertBanner>
+        )}
 
         {isCard && (
           <>
@@ -751,7 +846,8 @@ function AccountLinkRow({
               <SavedNumber
                 inputId={`${fieldId}-statement`}
                 value={link.statementDay ?? null}
-                onSave={(value) => patch({ statementDay: value })}
+                onSave={(value) => patch("statementDay", value)}
+                disabled={isSaving("statementDay")}
                 min={1}
                 max={31}
                 useGrouping={false}
@@ -770,21 +866,8 @@ function AccountLinkRow({
               <SavedNumber
                 inputId={`${fieldId}-due`}
                 value={link.paymentDueDay ?? null}
-                onSave={(due) => {
-                  // Convenience: when the close day isn't set yet, infer it from
-                  // the due day (typical grace period). The user can adjust it.
-                  if (due != null && link.statementDay == null) {
-                    patch({
-                      paymentDueDay: due,
-                      statementDay: suggestStatementDay(
-                        due,
-                        STATEMENT_GRACE_DAYS,
-                      ),
-                    });
-                  } else {
-                    patch({ paymentDueDay: due });
-                  }
-                }}
+                onSave={(value) => patch("paymentDueDay", value)}
+                disabled={isSaving("paymentDueDay")}
                 min={1}
                 max={31}
                 useGrouping={false}
@@ -803,7 +886,8 @@ function AccountLinkRow({
               <SavedNumber
                 inputId={`${fieldId}-limit`}
                 value={link.manualCreditLimit ?? null}
-                onSave={(value) => patch({ manualCreditLimit: value })}
+                onSave={(value) => patch("manualCreditLimit", value)}
+                disabled={isSaving("manualCreditLimit")}
                 mode="currency"
                 currency={link.currency}
                 locale="fi-FI"
@@ -823,7 +907,8 @@ function AccountLinkRow({
               <SavedNumber
                 inputId={`${fieldId}-spend`}
                 value={link.expectedMonthlySpend ?? null}
-                onSave={(value) => patch({ expectedMonthlySpend: value })}
+                onSave={(value) => patch("expectedMonthlySpend", value)}
+                disabled={isSaving("expectedMonthlySpend")}
                 mode="currency"
                 currency={link.currency}
                 locale="fi-FI"
@@ -836,12 +921,9 @@ function AccountLinkRow({
             <p
               className="sm:col-span-2 text-xs text-muted-foreground"
             >
-              Tip: enter the payment-due day and Sampolio fills in a likely
-              statement-closing day for you (≈{STATEMENT_GRACE_DAYS} days
-              earlier) — adjust it to match your statement. The card&apos;s
-              amount owed and available credit are read live from the bank; if
-              your bank doesn&apos;t report a credit limit, set one above so
-              Sampolio can show available credit.
+              If the closing day is blank, entering a due day suggests a closing
+              day about {STATEMENT_GRACE_DAYS} days earlier. Check it against your
+              statement. Enter a credit limit only if your bank leaves it out.
             </p>
             <div className="min-w-0 sm:col-span-2">
               <CardStatementCloseSettings overrides={link.statementCloseOverrides} onSave={onSaveClosingDate} />
@@ -853,23 +935,22 @@ function AccountLinkRow({
           label="Exclude from sync"
           tip={TIPS.exclude}
           checked={!!link.isExcluded}
-          onChange={(v) => patch({ isExcluded: v })}
+          disabled={isSaving("isExcluded")}
+          onChange={(value) => patch("isExcluded", value)}
           isDark={isDark}
           inputId={`${fieldId}-exclude`}
         />
       </div>
 
-      {isCard && !link.isExcluded && (
+      {isCard && !link.isExcluded && !targetProblem && (
         <Message
           severity="warn"
           className="w-full mt-3"
-          text={canBillCard(link, payer)
+          text={canBillCard(link, target)
             ? "Card bills appear automatically in the paying account. Check for manual payments that would count the bill twice."
-            : !payer || payer.isArchived
+            : !target
               ? "Choose an active payment account to include this card in Cashflow."
-              : payer.currency !== link.currency
-                ? "The card and payment account use different currencies. Cashflow does not convert amounts."
-                : "Set both the statement day and payment due day to include this card in Cashflow."}
+              : "Set both the statement day and payment due day to include this card in Cashflow."}
         />
       )}
     </div>

@@ -14,10 +14,16 @@ import type {
   BankAccountLink,
   BankConnectionStatus,
   BankSessionSecret,
+  FinancialAccount,
 } from '@/types';
+import { suggestStatementDay } from '@/lib/bank/card-billing';
+import { STATEMENT_GRACE_DAYS } from '@/lib/bank/constants';
+import { mergeSyncLinks } from '@/lib/bank/merge-sync-links';
+import { isReferenceReviewRequired } from '@/lib/bank-sync-display';
+import type { UpdateBankAccountLinkInput } from '@/lib/schemas/bank.schema';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
-import { bankConnection, bankSessionSecret } from './sqlite/schema';
+import { bankConnection, bankSessionSecret, finAccount } from './sqlite/schema';
 
 const connectionKey = (userId: string, connectionId: string) => ({
   userId: assertSafeId(userId, 'userId'),
@@ -75,15 +81,72 @@ export async function createBankConnection(
   return connection;
 }
 
+export class BankLinkEditError extends Error {}
+
+/** Edit the stored link in place. A refresh or a second tab may have changed other fields. */
+export async function patchBankAccountLink(
+  userId: string,
+  connectionId: string,
+  linkId: string,
+  patch: UpdateBankAccountLinkInput,
+): Promise<{ connection: BankConnection; accountChanged: boolean }> {
+  const key = connectionKey(userId, connectionId);
+  assertSafeId(linkId, 'linkId');
+  return inTx(() => {
+    const connection = getDoc<BankConnection>(bankConnection, key);
+    if (!connection) throw new BankLinkEditError('Connection not found.');
+    const link = connection.linkedAccounts.find(candidate => candidate.id === linkId);
+    if (!link) throw new BankLinkEditError('Account link not found. Reload your bank settings.');
+    const now = new Date().toISOString();
+    const roleChanged = patch.accountRole !== undefined && patch.accountRole !== link.accountRole;
+    const enabling = patch.isExcluded === false && link.isExcluded;
+    if (patch.accountRole !== undefined) link.accountRole = patch.accountRole;
+    if (patch.customName !== undefined) link.customName = patch.customName?.trim() || undefined;
+    if (patch.isExcluded !== undefined) link.isExcluded = patch.isExcluded;
+    if (patch.linkedFinancialAccountId !== undefined) link.linkedFinancialAccountId = patch.linkedFinancialAccountId ?? undefined;
+
+    const cardFields = ['statementDay', 'paymentDueDay', 'creditLimit', 'manualCreditLimit', 'expectedMonthlySpend'] as const;
+    for (const field of cardFields) {
+      if (patch[field] === undefined) continue;
+      if (link.accountRole !== 'credit-card') {
+        throw new BankLinkEditError('This account is no longer a credit card. Check its type before editing card settings.');
+      }
+      link[field] = patch[field] ?? undefined;
+    }
+    if (patch.paymentDueDay != null && patch.statementDay === undefined && link.statementDay == null) {
+      link.statementDay = suggestStatementDay(patch.paymentDueDay, STATEMENT_GRACE_DAYS);
+    }
+
+    let accountChanged = false;
+    // Older links may already need repair. Keep renaming, excluding and detaching them possible.
+    if (link.linkedFinancialAccountId && (patch.linkedFinancialAccountId !== undefined || enabling || roleChanged)) {
+      const target = { userId: key.userId, id: assertSafeId(link.linkedFinancialAccountId, 'accountId') };
+      const account = getDoc<FinancialAccount>(finAccount, target);
+      if (!account || account.isArchived || account.currency !== link.currency) {
+        throw new BankLinkEditError(`Choose an active cash account in ${link.currency} or unlink this account.`);
+      }
+      if (!link.isExcluded && !account.bankSyncEnabled && (link.accountRole === 'cash' || link.accountRole === 'savings')) {
+        putDoc(finAccount, target, { ...account, bankSyncEnabled: true, updatedAt: now });
+        accountChanged = true;
+      }
+    }
+    connection.updatedAt = now;
+    putDoc(bankConnection, key, connection);
+    return { connection, accountChanged };
+  });
+}
+
 export async function updateBankConnection(
   userId: string,
   connectionId: string,
-  updates: Partial<Omit<BankConnection, 'id' | 'userId' | 'createdAt'>>
+  updates: Partial<Omit<BankConnection, 'id' | 'userId' | 'createdAt'>>,
+  syncFrom?: BankConnection,
 ): Promise<BankConnection | null> {
   return inTx(() => {
     const key = connectionKey(userId, connectionId);
     const existing = getDoc<BankConnection>(bankConnection, key);
     if (!existing) return null;
+    if (syncFrom && (existing.id !== syncFrom.id || existing.consentGrantedAt !== syncFrom.consentGrantedAt)) return null;
     const updated: BankConnection = {
       ...existing,
       ...updates,
@@ -93,8 +156,16 @@ export async function updateBankConnection(
       updatedAt: new Date().toISOString(),
     };
 
-    // Sync, fan-out and re-consent can supply a link snapshot read before a
-    // settings edit. Keep the date overrides from the current stored link.
+    if (syncFrom) {
+      if (updates.linkedAccounts) {
+        updated.linkedAccounts = mergeSyncLinks(existing.linkedAccounts, syncFrom.linkedAccounts, updates.linkedAccounts);
+      }
+      if (isReferenceReviewRequired(existing.lastError)) updated.lastError = existing.lastError;
+      putDoc(bankConnection, key, updated);
+      return updated;
+    }
+
+    // A re-consent can supply a link snapshot read before a settings edit.
     const overridesById = new Map([...existing.linkedAccounts, ...(existing.formerAccounts ?? [])].map((link) => [
       link.id, link.statementCloseOverrides,
     ]));

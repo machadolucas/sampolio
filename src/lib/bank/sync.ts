@@ -294,7 +294,7 @@ async function doRunSync(
         await updateBankConnection(userId, connectionId, {
           status: terminal,
           nextSyncDueAt: undefined,
-        });
+        }, connection);
         await appendBankSyncRun(userId, connectionId, run);
         safeUpdateTags([
           `user:${userId}:bank-connections`,
@@ -465,15 +465,12 @@ async function doRunSync(
       }
 
       try {
-        await updateBankConnection(siblingUserId, siblingConn.id, {
+        const written = await updateBankConnection(siblingUserId, siblingConn.id, {
           linkedAccounts: updatedSiblingLinks,
           ...(referenceReviewRequired ? { lastError: 'TRANSACTION_REFERENCE_CHANGED' } : {}),
-        });
-        // Keep the memoized scan current: a later account in this same run can
-        // fan out to another link on this SAME sibling connection, and its
-        // read-modify-write must build on these updates, not the stale scan
-        // snapshot (which would clobber them on disk).
-        siblingConn.linkedAccounts = updatedSiblingLinks;
+        }, siblingConn);
+        // Keep later matches on this scan aligned with edits that landed during the fetch.
+        if (written) siblingConn.linkedAccounts = written.linkedAccounts;
         siblingTags.add(`user:${siblingUserId}:bank-connections`);
         siblingTags.add(`user:${siblingUserId}:bank-connection:${siblingConn.id}`);
         safeUpdateTags([...siblingTags]);
@@ -768,7 +765,7 @@ async function doRunSync(
   };
   if (anyExpired) connUpdate.status = 'expired';
 
-  await updateBankConnection(userId, connectionId, connUpdate);
+  await updateBankConnection(userId, connectionId, connUpdate, connection);
   await appendBankSyncRun(userId, connectionId, run);
 
   touchedTags.add(`user:${userId}:bank-connections`);

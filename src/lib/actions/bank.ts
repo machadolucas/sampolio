@@ -13,14 +13,13 @@ import type {
   BankTransaction,
   CardLiability,
   Currency,
-  FinancialAccount,
 } from '@/types';
 import {
   getBankConnectionById as dbGetConnection,
   setCardStatementCloseOverride as dbSetCardStatementCloseOverride,
-  updateBankConnection as dbUpdateConnection,
+  BankLinkEditError,
+  patchBankAccountLink,
 } from '@/lib/db/bank-connections';
-import { getAccountById as dbGetAccount, updateAccount as dbUpdateAccount } from '@/lib/db/accounts';
 import { teardownBankConnection } from '@/lib/bank/teardown';
 import {
   cachedGetBankConnections,
@@ -211,56 +210,15 @@ export async function updateBankAccountLink(
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const parsed = updateBankAccountLinkSchema.parse(data);
-
-    const connection = await dbGetConnection(session.user.id, connectionId);
-    if (!connection) return { success: false, error: 'Connection not found' };
-    const idx = connection.linkedAccounts.findIndex((l) => l.id === linkId);
-    if (idx < 0) return { success: false, error: 'Account link not found' };
-
-    const link = connection.linkedAccounts[idx];
-    const next = { ...link };
-    if (parsed.accountRole !== undefined) next.accountRole = parsed.accountRole;
-    if (parsed.customName !== undefined) {
-      const trimmed = parsed.customName?.trim();
-      next.customName = trimmed ? trimmed : undefined;
-    }
-    if (parsed.linkedFinancialAccountId !== undefined)
-      next.linkedFinancialAccountId = parsed.linkedFinancialAccountId ?? undefined;
-    if (parsed.isExcluded !== undefined) next.isExcluded = parsed.isExcluded;
-    if (parsed.statementDay !== undefined) next.statementDay = parsed.statementDay ?? undefined;
-    if (parsed.paymentDueDay !== undefined) next.paymentDueDay = parsed.paymentDueDay ?? undefined;
-    if (parsed.creditLimit !== undefined) next.creditLimit = parsed.creditLimit ?? undefined;
-    if (parsed.manualCreditLimit !== undefined)
-      next.manualCreditLimit = parsed.manualCreditLimit ?? undefined;
-    if (parsed.expectedMonthlySpend !== undefined)
-      next.expectedMonthlySpend = parsed.expectedMonthlySpend ?? undefined;
-
-    connection.linkedAccounts[idx] = next;
-    const updated = await dbUpdateConnection(session.user.id, connectionId, {
-      linkedAccounts: connection.linkedAccounts,
-    });
-
-    // Mark the linked cash/savings account as bank-synced so its UI reflects it.
-    if (
-      next.linkedFinancialAccountId &&
-      (next.accountRole === 'cash' || next.accountRole === 'savings')
-    ) {
-      const acct = await dbGetAccount(session.user.id, next.linkedFinancialAccountId);
-      if (acct && !acct.bankSyncEnabled) {
-        await dbUpdateAccount(session.user.id, next.linkedFinancialAccountId, {
-          bankSyncEnabled: true,
-        } as Partial<FinancialAccount>);
-        updateTag(`user:${session.user.id}:accounts`);
-      }
-    }
-
+    const { connection, accountChanged } = await patchBankAccountLink(
+      session.user.id, idSchema.parse(connectionId), idSchema.parse(linkId), updateBankAccountLinkSchema.parse(data),
+    );
+    if (accountChanged) updateTag(`user:${session.user.id}:accounts`);
     updateTag(`user:${session.user.id}:bank-connections`);
     updateTag(`user:${session.user.id}:bank-connection:${connectionId}`);
-    return updated
-      ? { success: true, data: updated }
-      : { success: false, error: 'Update failed' };
+    return { success: true, data: connection };
   } catch (error) {
+    if (error instanceof BankLinkEditError) return { success: false, error: error.message };
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }

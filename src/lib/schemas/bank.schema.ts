@@ -7,7 +7,7 @@
  */
 
 import { z } from 'zod';
-import { yearMonthSchema } from './id.schema';
+import { idSchema, yearMonthSchema } from './id.schema';
 
 // ---------- Action inputs ----------
 export const startBankConnectionSchema = z.object({
@@ -24,7 +24,7 @@ const dayOfMonth = z.number().int().min(1).max(31);
 export const updateBankAccountLinkSchema = z.object({
   accountRole: z.enum(['cash', 'credit-card', 'savings', 'other']).optional(),
   customName: z.string().max(60).nullable().optional(),
-  linkedFinancialAccountId: z.string().nullable().optional(),
+  linkedFinancialAccountId: idSchema.nullable().optional(),
   isExcluded: z.boolean().optional(),
   statementDay: dayOfMonth.nullable().optional(),
   paymentDueDay: dayOfMonth.nullable().optional(),

@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDemoMask } from "@/lib/demo-mode";
-import type { BankConnection } from "@/types";
+import { getAccounts } from "@/lib/actions/accounts";
+import { getBankConnections, updateBankAccountLink } from "@/lib/actions/bank";
+import { notifyRemoteDataChanged } from "@/lib/hooks/use-data-refresh";
+import type { ApiResponse, BankConnection, FinancialAccount } from "@/types";
 import { BankConnectionsPanel } from "./bank-connections-panel";
 
 const device = vi.hoisted(() => ({
@@ -106,6 +110,169 @@ describe("populated bank configuration material and privacy", () => {
     toggle(false);
     expect(card.textContent).not.toContain("✱✱✱");
     expect(card.textContent).toMatch(/2\s?400,00/);
+  });
+});
+
+describe("bank account settings", () => {
+  const readConnections = vi.mocked(getBankConnections);
+  const originalReadConnections = readConnections.getMockImplementation()!;
+  const readAccounts = vi.mocked(getAccounts);
+  const originalReadAccounts = readAccounts.getMockImplementation()!;
+  const save = vi.mocked(updateBankAccountLink);
+  let connection: BankConnection;
+
+  beforeEach(async () => {
+    const original = await originalReadConnections();
+    [connection] = original.data!;
+    connection.updatedAt = connection.createdAt;
+    readConnections.mockImplementation(async () => ({ success: true, data: [structuredClone(connection)] }));
+  });
+
+  afterEach(() => {
+    readConnections.mockImplementation(originalReadConnections);
+    readAccounts.mockImplementation(originalReadAccounts);
+    save.mockReset();
+  });
+
+  function applyUpdate(data: Parameters<typeof updateBankAccountLink>[2]): ApiResponse<BankConnection> {
+    const { customName, linkedFinancialAccountId, isExcluded, paymentDueDay } = data;
+    Object.assign(connection.linkedAccounts[0], {
+      ...(customName !== undefined && { customName: customName ?? undefined }),
+      ...(linkedFinancialAccountId !== undefined && { linkedFinancialAccountId: linkedFinancialAccountId ?? undefined }),
+      ...(isExcluded !== undefined && { isExcluded }),
+      ...(paymentDueDay !== undefined && { paymentDueDay: paymentDueDay ?? undefined }),
+    });
+    return { success: true, data: structuredClone(connection) };
+  }
+
+  it("distinguishes a failed read from an empty bank list and retries", async () => {
+    readConnections.mockRejectedValueOnce(new Error("network detail"));
+    render(<BankConnectionsPanel />);
+    expect(await screen.findByText(/Couldn't load bank connections/)).toBeInTheDocument();
+    expect(screen.queryByText(/No banks connected/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("Synthetic current account");
+    expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a name draft during a failed account reload", async () => {
+    render(<BankConnectionsPanel />);
+    const name = await screen.findByRole("textbox", { name: "Display name" });
+    fireEvent.change(name, { target: { value: "In progress" } });
+    readAccounts.mockResolvedValueOnce({ success: false, error: "network detail" });
+    act(() => notifyRemoteDataChanged());
+    await screen.findByText(/Couldn't load cash accounts/);
+    expect(name).toHaveValue("In progress");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument());
+    expect(name).toHaveValue("In progress");
+  });
+
+  it("keeps a failed change retryable after another setting saves", async () => {
+    save.mockRejectedValueOnce(new Error("network detail"));
+    save.mockImplementation(async (_connectionId, _linkId, data) => applyUpdate(data));
+    render(<BankConnectionsPanel />);
+    const exclude = await screen.findByRole("switch", { name: "Exclude from sync" });
+    fireEvent.click(exclude);
+    expect(await screen.findByText("Save failed")).toBeInTheDocument();
+    expect(screen.getByText("Couldn’t save sync preference.")).toBeInTheDocument();
+    expect(exclude).not.toBeChecked();
+    expect(toast.error).toHaveBeenCalledWith("Error", "Could not save bank account settings. Try again.");
+
+    const name = screen.getByRole("textbox", { name: "Display name" });
+    fireEvent.change(name, { target: { value: "Daily cash" } });
+    fireEvent.blur(name);
+    await screen.findByText("Daily cash");
+    const retry = await screen.findByRole("button", { name: "Retry saving changes for Daily cash" });
+    expect(toast.success).not.toHaveBeenCalled();
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(exclude).toBeChecked());
+    expect(save).toHaveBeenLastCalledWith("synthetic-bank", "synthetic-link", { isExcluded: true });
+    expect(screen.queryByText("Save failed")).not.toBeInTheDocument();
+  });
+
+  it("protects the newer name draft from an earlier save and a remote refresh", async () => {
+    const first = Promise.withResolvers<ApiResponse<BankConnection>>();
+    save.mockReturnValueOnce(first.promise);
+    save.mockImplementation(async (_connectionId, _linkId, data) => applyUpdate(data));
+    render(<BankConnectionsPanel />);
+    const name = await screen.findByRole("textbox", { name: "Display name" });
+    fireEvent.change(name, { target: { value: "First name" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    fireEvent.change(name, { target: { value: "Second name" } });
+    await act(async () => first.resolve(applyUpdate({ customName: "First name" })));
+    await screen.findByText("First name");
+    await act(async () => {
+      connection.linkedAccounts[0].customName = "Name from another tab";
+      notifyRemoteDataChanged();
+    });
+    await screen.findByText("Name from another tab");
+    expect(name).toHaveValue("Second name");
+    expect(screen.queryByText("Saved")).not.toBeInTheDocument();
+    fireEvent.blur(name);
+    await screen.findByText("Second name");
+    expect(save).toHaveBeenLastCalledWith("synthetic-bank", "synthetic-link", { customName: "Second name" });
+  });
+
+  it("reports saving until two queued edits have both completed", async () => {
+    const first = Promise.withResolvers<ApiResponse<BankConnection>>();
+    const second = Promise.withResolvers<ApiResponse<BankConnection>>();
+    save.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(<BankConnectionsPanel />);
+    const name = await screen.findByRole("textbox", { name: "Display name" });
+    const exclude = screen.getByRole("switch", { name: "Exclude from sync" });
+    fireEvent.change(name, { target: { value: "Daily cash" } });
+    fireEvent.blur(name);
+    fireEvent.click(exclude);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    await act(async () => first.resolve(applyUpdate({ customName: "Daily cash" })));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Saving…")).toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+    await act(async () => second.resolve(applyUpdate({ isExcluded: true })));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(exclude).toBeChecked();
+    expect(screen.getByText("Daily cash")).toBeInTheDocument();
+  });
+
+  it("saves the due day without a client-generated closing day", async () => {
+    connection.linkedAccounts[0].accountRole = "credit-card";
+    save.mockImplementation(async (_connectionId, _linkId, data) => applyUpdate(data));
+    render(<BankConnectionsPanel />);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Payment due (day)"), "15{Enter}");
+    await waitFor(() => expect(save).toHaveBeenCalledWith("synthetic-bank", "synthetic-link", { paymentDueDay: 15 }));
+  });
+
+  it.each([
+    ["foreign", "Travel cash uses USD. This bank account uses EUR."],
+    ["archived", "Old cash (EUR) is archived."],
+    ["missing", "The linked cash account is unavailable."],
+  ])("shows a clear warning and lets the user unlink a %s target", async (target, warning) => {
+    connection.linkedAccounts[0].linkedFinancialAccountId = target;
+    const makeAccount = (id: string, name: string, currency: FinancialAccount["currency"], isArchived = false): FinancialAccount => ({
+      id, name, currency, isArchived, userId: "user-alex", startingBalance: 0,
+      startingDate: "2026-01", planningHorizonMonths: 12, createdAt: connection.createdAt, updatedAt: connection.createdAt,
+    });
+    readAccounts.mockResolvedValue({ success: true, data: [
+      makeAccount("daily", "Daily cash", "EUR"),
+      makeAccount("foreign", "Travel cash", "USD"),
+      makeAccount("archived", "Old cash", "EUR", true),
+    ] });
+    save.mockImplementation(async (_connectionId, _linkId, data) => applyUpdate(data));
+    render(<BankConnectionsPanel />);
+    expect(await screen.findByText(`${warning} Choose an active EUR account or unlink it.`)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Keeps up to date"));
+    expect(await screen.findByRole("option", { name: "Daily cash (EUR)" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Travel cash (USD)" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Old cash (EUR)" })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Unlink account" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Unlink account" })).not.toBeInTheDocument());
+    expect(save).toHaveBeenCalledWith("synthetic-bank", "synthetic-link", { linkedFinancialAccountId: null });
   });
 });
 

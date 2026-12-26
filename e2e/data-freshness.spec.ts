@@ -267,6 +267,50 @@ test('check-in notifications distinguish the saved choice from this browser perm
   }
 });
 
+test('bank card edits in two tabs keep both dates and a name draft', async ({ page }) => {
+  const second = await page.context().newPage();
+  const card = (tab: Page) => tab.locator('[data-slot="bank-account-config"]').filter({ hasText: 'Payment due (day)' });
+  const name = (tab: Page) => card(tab).getByLabel('Display name', { exact: true });
+  const closeDay = (tab: Page) => card(tab).getByLabel('Statement closes (day)', { exact: true });
+  const dueDay = (tab: Page) => card(tab).getByLabel('Payment due (day)', { exact: true });
+  const draft = 'Shared card ' + test.info().project.name;
+  const settings = '/settings?tab=banking';
+  try {
+    await Promise.all([page.goto(settings), second.goto(settings)]);
+    await expect(closeDay(page)).toHaveValue('');
+    await expect(dueDay(second)).toHaveValue('');
+    await name(second).fill(draft);
+    await closeDay(page).fill('25');
+    await closeDay(page).press('Enter');
+    await expect(closeDay(second)).toHaveValue('25');
+    await expect(name(second)).toHaveValue(draft);
+    await dueDay(second).fill('4');
+    await dueDay(second).press('Enter');
+    await expect(name(page)).toHaveValue(draft);
+    await expect(dueDay(page)).toHaveValue('4');
+    await page.reload();
+    await expect(name(page)).toHaveValue(draft);
+    await expect(closeDay(page)).toHaveValue('25');
+    await expect(dueDay(page)).toHaveValue('4');
+    await card(page).getByLabel('Paid from account', { exact: true }).click();
+    await expect(page.getByRole('option', { name: 'Everyday account (EUR)' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expectNoHorizontalOverflow(page);
+    await card(page).screenshot({ path: test.info().outputPath('bank-card-edits.png') });
+    await dueDay(page).fill('');
+    await dueDay(page).press('Enter');
+    await expect(dueDay(second)).toHaveValue('');
+    await closeDay(page).fill('');
+    await closeDay(page).press('Enter');
+    await expect(closeDay(second)).toHaveValue('');
+    await name(page).fill('');
+    await name(page).blur();
+    await expect(name(second)).toHaveValue('');
+  } finally {
+    await second.close();
+  }
+});
+
 test('bank page and settings distinguish an older balance from a new sync', async ({ page }) => {
   test.skip(test.info().project.name === 'tablet', 'Run freshness coverage at desktop and mobile widths');
   const data = fixture();

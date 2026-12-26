@@ -240,6 +240,24 @@ Each DB write is one transaction, but a sync reads, calls the bank and then writ
 
 One link per real bank account, embedded in its connection. `id` is Sampolio's uuid and stays stable across re-consent. Settings autosaves the ordinary link fields through `updateBankAccountLink`. The statement closing-date editor has its own Save and clear actions.
 
+Each bank account queues its own edits. `AccountLinkRow` keeps a newer name draft during
+refresh and offers Retry for failed fields. The picker lists active cash accounts in
+the bank account’s currency. A linked account that disappeared, was archived or uses
+another currency can be unlinked or replaced. A failed read offers Retry and leaves
+the previous data on screen.
+
+`patchBankAccountLink` checks the current link and applies only submitted fields in
+one transaction. New targets, role changes with a target and re-enabled mappings
+require an owned, active cash account in the same currency. For cards, saving the
+due day suggests a closing day via `suggestStatementDay` only when the stored day
+is blank and the patch omits it. Explicit clears still work.
+
+The sync worker supplies its starting connection to `updateBankConnection`. A changed
+consent grant time prevents that update. `mergeSyncLinks` applies bank observations and
+cursor changes to matching links in the current list, preserving user settings and
+ignoring excluded links. Older observations cannot replace a newer balance. See
+[known-gaps.md](known-gaps.md) for limits on overlapping operations.
+
 | Field | Meaning |
 |---|---|
 | `accountRole` | `cash` \| `credit-card` \| `savings` \| `other` — initially inferred from the bank's `cash_account_type`/product (`inferAccountRole` in `mappers.ts`) |
@@ -252,7 +270,7 @@ One link per real bank account, embedded in its connection. `id` is Sampolio's u
 | `creditLimit` | Editable, but auto-derived on sync when the bank exposes both card balances |
 | `manualCreditLimit` | User-entered fallback limit ("Credit limit" in the panel) for banks that never report one (OP); feeds `effectiveCardNumbers` |
 
-Sync-maintained fields: `lastBalance`/`lastBalanceType`/`lastBalanceAt`, `outstanding`, `availableCredit`, `syncCursor { lastBookingDate, lastSeenEntryRefs, backfilledThrough }`, and the account's Enable Banking identity — `accountUid` plus `identificationHash` (the primary) and `identificationHashes` (every basis the bank hashes; absent on links predating the capture, backfilled on the next sync — see sections 5 and 6). Setting `linkedFinancialAccountId` on a cash/savings link also flips the target account's `bankSyncEnabled` flag (in `updateBankAccountLink`).
+Sync-maintained fields: `lastBalance`/`lastBalanceType`/`lastBalanceAt`, `outstanding`, `availableCredit`, `syncCursor { lastBookingDate, lastSeenEntryRefs, backfilledThrough }`, and the account's Enable Banking identity — `accountUid` plus `identificationHash` (the primary) and `identificationHashes` (every basis the bank hashes; absent on links predating the capture, backfilled on the next sync — see sections 5 and 6). An enabled cash/savings mapping sets the target account’s `bankSyncEnabled` flag in the same transaction. Actual sync selection uses the link.
 
 ## 10. Credit cards
 
