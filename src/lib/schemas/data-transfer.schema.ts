@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CURRENCY_VALUES } from '@/lib/constants';
 import { findReconciliationConflict } from '@/lib/data-transfer-utils';
 import { idSchema, yearMonthSchema } from './id.schema';
 import type {
@@ -112,7 +113,48 @@ const tripRow = entityRow
   }, { message: `Trip must end after it starts and last at most ${MAX_IMPORT_TRIP_DAYS} days`, path: ['endDateTime'] });
 
 const investmentRow = entityRow.extend({ contributions: rows(entityRow) });
-const debtRow = entityRow.extend({ referenceRates: rows(entityRow), extraPayments: rows(entityRow) });
+const debtDate = z.union([yearMonthSchema, z.iso.date()]);
+const debtCurrency = z.enum(CURRENCY_VALUES);
+const debtRow = entityRow.extend({
+  referenceRates: rows(entityRow.extend({ yearMonth: yearMonthSchema, rate: z.number() })),
+  extraPayments: rows(entityRow.extend({ date: debtDate, amount: z.number().positive() })),
+});
+const debtsSchema = rows(debtRow).superRefine((debts, ctx) => {
+  const debtIds = new Set<string>();
+  for (const [index, debt] of debts.entries()) {
+    if (debtIds.has(debt.id)) {
+      ctx.addIssue({ code: 'custom', path: [index, 'id'], message: 'A debt ID appears twice in this backup.' });
+    }
+    debtIds.add(debt.id);
+
+    const rateIds = new Set<string>();
+    const rateMonths = new Set<string>();
+    for (const [rateIndex, rate] of debt.referenceRates.entries()) {
+      if (rateIds.has(rate.id)) {
+        ctx.addIssue({ code: 'custom', path: [index, 'referenceRates', rateIndex, 'id'], message: 'A reference rate ID appears twice for this debt.' });
+      }
+      if (rateMonths.has(rate.yearMonth)) {
+        ctx.addIssue({ code: 'custom', path: [index, 'referenceRates', rateIndex, 'yearMonth'], message: 'More than one reference rate covers this debt and month.' });
+      }
+      rateIds.add(rate.id);
+      rateMonths.add(rate.yearMonth);
+    }
+
+    const paymentIds = new Set<string>();
+    for (const [paymentIndex, payment] of debt.extraPayments.entries()) {
+      if (paymentIds.has(payment.id)) {
+        ctx.addIssue({ code: 'custom', path: [index, 'extraPayments', paymentIndex, 'id'], message: 'A payment ID appears twice for this debt.' });
+      }
+      paymentIds.add(payment.id);
+    }
+    if (paymentIds.size && !debtCurrency.safeParse(debt.currency).success) {
+      ctx.addIssue({ code: 'custom', path: [index, 'currency'], message: 'Debt payments need a supported currency.' });
+    }
+    if (paymentIds.size && !yearMonthSchema.safeParse(debt.startDate).success) {
+      ctx.addIssue({ code: 'custom', path: [index, 'startDate'], message: 'Debt payments need a valid debt start month (YYYY-MM).' });
+    }
+  }
+});
 const receivableRow = entityRow.extend({ repayments: rows(entityRow) });
 
 const merchantRuleRow = entityRow.extend({ merchantKey: z.string().min(1).max(200), category: z.string().min(1).max(100) });
@@ -193,7 +235,7 @@ export const dataExportSchema = z.object({
   entities: z.object({
     accounts: rows(accountRow),
     investments: rows(investmentRow),
-    debts: rows(debtRow),
+    debts: debtsSchema,
     receivables: rows(receivableRow),
     goals: rows(entityRow),
     budgets: rows(budgetRow),

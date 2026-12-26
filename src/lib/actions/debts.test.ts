@@ -3,10 +3,10 @@ import { useTempDataDir } from '@/test/temp-data-dir';
 import { closeDb } from '@/lib/db/sqlite/client';
 import { putDoc } from '@/lib/db/sqlite/docs';
 import { debt } from '@/lib/db/sqlite/schema';
-import { getDebtById, getDebts } from '@/lib/db/debts';
+import { getDebtById, getDebts, getExtraPayments, getReferenceRates } from '@/lib/db/debts';
 import { saveMonthlyCheckIn } from '@/lib/db/reconciliation';
 import { createMockDebt } from '@/test/mocks';
-import { createDebt, updateDebt } from './debts';
+import { createDebt, createExtraPayment, deleteDebt, deleteExtraPayment, deleteReferenceRate, setReferenceRate, updateDebt } from './debts';
 
 const h = vi.hoisted(() => ({ auth: vi.fn(), tag: vi.fn() }));
 vi.mock('@/lib/auth', () => ({ auth: h.auth }));
@@ -22,6 +22,78 @@ beforeEach(() => {
 });
 
 const loan = { name: 'Car', currency: 'EUR', initialPrincipal: 1200, startDate: '2026-01', debtType: 'amortized' } as const;
+const variableLoan = { ...loan, monthlyPayment: 100, interestModelType: 'variable' } as const;
+const payment = { date: '2026-03', amount: 25, currency: 'EUR', description: 'Extra' } as const;
+
+it('replaces only the reviewed monthly rate, including zero and negative values', async () => {
+  const { id } = (await createDebt(variableLoan)).data!;
+  const month = '2025-12';
+  const first = (await setReferenceRate(id, month, 3.706)).data!;
+  expect(h.tag).toHaveBeenCalledWith(`user:alex:debt:${id}:rates`);
+  const zero = (await setReferenceRate(id, month, 0, first)).data!;
+  expect(zero).toEqual({ ...first, rate: 0 });
+  h.tag.mockClear();
+  expect((await setReferenceRate(id, month, 2)).error).toMatch(/changed/);
+  expect((await setReferenceRate(id, month, 2, first)).error).toMatch(/changed/);
+  expect((await setReferenceRate(id, month, 2, { ...zero, id: 'old' })).error).toMatch(/changed/);
+  expect((await setReferenceRate(id, '2026-13', 3)).success).toBe(false);
+  expect((await setReferenceRate(id, '2026-01', Infinity)).success).toBe(false);
+  expect(h.tag).not.toHaveBeenCalled();
+  expect(await getReferenceRates('alex', id)).toEqual([zero]);
+  expect((await setReferenceRate(id, month, -0.125, zero)).data).toEqual({ ...first, rate: -0.125 });
+  expect((await deleteReferenceRate(id, first.id)).success).toBe(true);
+  h.tag.mockClear();
+  expect((await deleteReferenceRate(id, first.id)).success).toBe(false);
+  expect((await setReferenceRate(id, month, 1, { ...first, rate: -0.125 })).success).toBe(false);
+  expect(h.tag).not.toHaveBeenCalled();
+  expect(await getReferenceRates('alex', id)).toEqual([]);
+});
+
+it('respects the live loan currency and dates in both directions', async () => {
+  const { id } = (await createDebt(variableLoan)).data!;
+  h.tag.mockClear();
+  for (const patch of [{ date: '2025-12' }, { date: '2026-13' }, { amount: 0 }, { amount: -1 }, { amount: Infinity }]) {
+    expect((await createExtraPayment(id, { ...payment, ...patch })).success).toBe(false);
+  }
+  expect((await createExtraPayment(id, { ...payment, currency: 'USD' })).error).toMatch(/currency/);
+  expect(h.tag).not.toHaveBeenCalled();
+  const paid = (await createExtraPayment(id, payment)).data!;
+  expect(paid).toMatchObject({ amount: 25, note: 'Extra', date: payment.date });
+  expect(h.tag).toHaveBeenCalledWith(`user:alex:debt:${id}:payments`);
+  expect(h.tag).toHaveBeenCalledWith('user:alex:debts');
+  expect((await updateDebt(id, { startDate: payment.date })).success).toBe(true);
+  h.tag.mockClear();
+  expect((await updateDebt(id, { currency: 'USD' })).error).toMatch(/extra payments/);
+  expect((await updateDebt(id, { startDate: '2026-04' })).error).toMatch(/first extra payment/);
+  expect((await deleteExtraPayment(id, 'missing')).success).toBe(false);
+  expect(h.tag).not.toHaveBeenCalled();
+  expect(await getExtraPayments('alex', id)).toEqual([paid]);
+});
+
+it('rechecks the signed-in owner, archive state and rate model before writing children', async () => {
+  const { id } = (await createDebt(variableLoan)).data!;
+  const rejectChildren = async () => {
+    h.tag.mockClear();
+    expect((await setReferenceRate(id, payment.date, 3)).success).toBe(false);
+    expect((await createExtraPayment(id, payment)).success).toBe(false);
+    expect(h.tag).not.toHaveBeenCalled();
+  };
+  h.auth.mockResolvedValue(null);
+  await rejectChildren();
+  h.auth.mockResolvedValue({ user: { id: 'sam' } });
+  await rejectChildren();
+  h.auth.mockResolvedValue({ user: { id: 'alex' } });
+  expect((await updateDebt(id, { interestModelType: 'fixed', fixedInterestRate: 1 })).success).toBe(true);
+  expect((await setReferenceRate(id, payment.date, 2)).success).toBe(false);
+  expect((await updateDebt(id, { interestModelType: 'variable', isArchived: true })).success).toBe(true);
+  await rejectChildren();
+  expect((await deleteDebt(id)).success).toBe(true);
+  await rejectChildren();
+  for (const owner of ['alex', 'sam']) {
+    expect(await getExtraPayments(owner, id)).toEqual([]);
+    expect(await getReferenceRates(owner, id)).toEqual([]);
+  }
+});
 
 it('rejects incomplete schedules and invalid months without announcing a change', async () => {
   const count = (await getDebts('alex')).length;

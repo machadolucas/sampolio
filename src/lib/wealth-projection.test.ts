@@ -144,6 +144,24 @@ describe('calculateWealthProjection', () => {
       expect(resultWithExtra[5].debtsTotal).toBeLessThan(resultNoExtra[5].debtsTotal);
     });
 
+    it('ignores malformed payments while summing valid payments in the same month', () => {
+      const debt = createMockDebt({
+        id: 'test-debt', debtType: 'amortized', initialPrincipal: 1000, interestModelType: 'none',
+        monthlyPayment: 100, startDate: '2026-01',
+      });
+      const payments = [
+        createMockExtraPayment({ date: '2026-02', amount: 100 }),
+        createMockExtraPayment({ date: '2026-02-28', amount: 200 }),
+        createMockExtraPayment({ date: '2026-02-29', amount: 500 }),
+        createMockExtraPayment({ date: '2026-02', amount: -50 }),
+        createMockExtraPayment({ date: '2026-02', amount: 0 }),
+        createMockExtraPayment({ date: '2026-02', amount: Number.POSITIVE_INFINITY }),
+      ];
+      const data = buildWealthData({ debts: [debt], debtExtraPayments: new Map([[debt.id, payments]]) });
+
+      expect(calculateWealthProjection(data, '2026-01', '2026-03').map(row => row.debtsTotal)).toEqual([900, 500, 400]);
+    });
+
     it('fixed-installment debt reduces without interest', () => {
       const debt = createMockDebt({
         debtType: 'fixed-installment',
@@ -196,6 +214,25 @@ describe('calculateWealthProjection', () => {
       // Principal paid: 1000 - 291.67 ≈ 708.33
       expect(result[0].debtsTotal).toBeGreaterThan(99200);
       expect(result[0].debtsTotal).toBeLessThan(99400);
+    });
+
+    it('keeps negative and zero reference rates and ignores malformed rates', () => {
+      const debt = createMockDebt({
+        id: 'test-debt', debtType: 'amortized', initialPrincipal: 12000, interestModelType: 'variable',
+        referenceRateMargin: 2, monthlyPayment: 100, startDate: '2026-01',
+      });
+      const rates = [
+        createMockReferenceRate({ yearMonth: '2026-01', rate: -0.5 }),
+        createMockReferenceRate({ yearMonth: '2026-02-15', rate: 9 }),
+        createMockReferenceRate({ yearMonth: '2026-02', rate: 0 }),
+        createMockReferenceRate({ yearMonth: '2026-03', rate: Number.NaN }),
+      ];
+      const data = buildWealthData({ debts: [debt], debtReferenceRates: new Map([[debt.id, rates]]) });
+
+      const [january, february, march] = calculateWealthProjection(data, '2026-01', '2026-03');
+      expect(january.debtsBreakdown[0].interestPaid).toBeCloseTo(15);
+      expect(february.debtsBreakdown[0].interestPaid).toBeCloseTo(11915 * (0.02 / 12));
+      expect(march.debtsBreakdown[0].interestPaid).toBeCloseTo(february.debtsTotal * (0.02 / 12));
     });
   });
 

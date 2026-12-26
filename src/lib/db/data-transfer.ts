@@ -1,6 +1,6 @@
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { assertSafeId } from './encryption';
-import { inTx, listDocs, putDoc, replaceSeqDocs, type Keys } from './sqlite/docs';
+import { inTx, listDocs, listRows, putDoc, replaceSeqDocs, type Keys } from './sqlite/docs';
 import {
   balanceSnapshot,
   budget,
@@ -39,7 +39,9 @@ import { getMerchantRules } from './spending';
 import { getUserPreferences } from './user-preferences';
 import { getBalanceSnapshots, getAllAdjustments, getReconciliationSessions } from './reconciliation';
 import { findReconciliationConflict, getFileCounts, mergeById } from '@/lib/data-transfer-utils';
-import type { ImportCounts } from '@/types';
+import { debtPaymentMonth } from '@/lib/debt-payment-month';
+import { isYearMonth } from '@/lib/safe-id';
+import type { Debt, DebtExtraPayment, DebtReferenceRate, ImportCounts } from '@/types';
 import type { DataExport } from '@/lib/schemas/data-transfer.schema';
 
 // Writes an export payload back as rows, in one transaction. Bypasses the db
@@ -160,6 +162,60 @@ export class ReconciliationImportConflict extends Error {
   override name = 'ReconciliationImportConflict';
 }
 
+export class DebtImportConflict extends Error {
+  override name = 'DebtImportConflict';
+}
+
+/** Merge keeps children omitted from the backup. Check those against the incoming terms and rates. */
+function assertDebtMerge(user: { userId: string }, incoming: DataExport['entities']['debts']): void {
+  if (!incoming.length) return;
+  const existingDebts = new Map(listRows<Debt>(debt, user).map(({ keys, doc }) => [keys.id, doc]));
+  const changedTerms = new Set(incoming.filter((row) => {
+    const stored = existingDebts.get(row.id);
+    return stored && (stored.currency !== row.currency || stored.startDate !== row.startDate);
+  }).map((row) => row.id));
+  const incomingRateParents = new Set(incoming.filter((row) => row.referenceRates.length).map((row) => row.id));
+
+  const paymentRows = changedTerms.size ? listRows<DebtExtraPayment>(debtExtraPayment, user) : [];
+  const rateRows = incomingRateParents.size ? listRows<DebtReferenceRate>(debtReferenceRate, user) : [];
+  const payments = Map.groupBy(paymentRows.filter(({ keys }) => changedTerms.has(String(keys.debtId))),
+    ({ keys }) => keys.debtId);
+  const rates = Map.groupBy(rateRows.filter(({ keys }) => incomingRateParents.has(String(keys.debtId))),
+    ({ keys }) => keys.debtId);
+
+  for (const [index, row] of incoming.entries()) {
+    const replacedRateIds = new Set(row.referenceRates.map((rate) => rate.id));
+    const retainedMonths = new Set((rates.get(row.id) ?? [])
+      .filter(({ keys }) => !replacedRateIds.has(String(keys.id)))
+      .map(({ doc }) => doc.yearMonth));
+    const collision = row.referenceRates.find((rate) => retainedMonths.has(rate.yearMonth));
+    if (collision) {
+      throw new DebtImportConflict(`Debt ${index + 1} already has a reference rate for ${collision.yearMonth} with a different ID. Resolve the duplicate rate before merging. Nothing was imported.`);
+    }
+
+    const stored = existingDebts.get(row.id);
+    if (!stored || !changedTerms.has(row.id)) continue;
+    const replacedPaymentIds = new Set(row.extraPayments.map((payment) => payment.id));
+    const retainedPayments = (payments.get(row.id) ?? []).filter(({ keys }) => !replacedPaymentIds.has(String(keys.id)));
+    if (!retainedPayments.length) continue;
+    if (stored.currency !== row.currency) {
+      throw new DebtImportConflict(`Debt ${index + 1} changes currency but leaves existing payments in ${stored.currency}. Review the debt and its payments before merging. Nothing was imported.`);
+    }
+
+    const oldStart = debtPaymentMonth(stored.startDate);
+    const newStart = row.startDate;
+    if (!isYearMonth(newStart)) {
+      throw new DebtImportConflict(`Debt ${index + 1} needs a valid start month (YYYY-MM) to keep existing payments. Nothing was imported.`);
+    }
+    if (retainedPayments.some(({ doc }) => {
+      const month = debtPaymentMonth(doc.date);
+      return month !== null && month < newStart && (oldStart === null || oldStart <= month);
+    })) {
+      throw new DebtImportConflict(`Debt ${index + 1} has an existing payment before the proposed start month. Keep the start month or review the payment before merging. Nothing was imported.`);
+    }
+  }
+}
+
 export type { ImportCounts } from '@/types';
 
 export async function writeUserDataFromExport(
@@ -186,6 +242,7 @@ export async function writeUserDataFromExport(
         `Reconciliation ${conflict.group} row ${conflict.index + 1}. ${conflict.message} Nothing was imported.`
       );
     }
+    if (merging) assertDebtMerge(user, e.debts);
 
     if (mode === 'replace') {
       const groups = [...EXPORTED_GROUPS];

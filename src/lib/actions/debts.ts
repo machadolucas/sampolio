@@ -162,7 +162,9 @@ export async function deleteDebt(debtId: string): Promise<ApiResponse<Deleted>> 
       return { success: false, error: 'Unauthorized' };
     }
 
+    if (!idSchema.safeParse(debtId).success) return { success: false, error: 'Invalid debt.' };
     const undoId = await dbDeleteDebt(session.user.id, debtId);
+    if (!undoId) return { success: false, error: 'Debt not found.' };
     updateTag(`user:${session.user.id}:debts`);
     return { success: true, data: { undoId } };
   } catch (error) {
@@ -175,10 +177,13 @@ export async function deleteDebt(debtId: string): Promise<ApiResponse<Deleted>> 
 // REFERENCE RATES ACTIONS
 // ============================================================
 
+const reviewedRateSchema = z.object({ id: idSchema, rate: z.number() }).nullable();
+
 export async function setReferenceRate(
   debtId: string,
   yearMonth: string,
-  rate: number
+  rate: number,
+  reviewed: z.infer<typeof reviewedRateSchema> = null,
 ): Promise<ApiResponse<DebtReferenceRate>> {
   try {
     const session = await auth();
@@ -186,12 +191,16 @@ export async function setReferenceRate(
       return { success: false, error: 'Unauthorized' };
     }
 
-    const referenceRate = await dbSetReferenceRate(session.user.id, debtId, yearMonth, rate);
+    const referenceRate = await dbSetReferenceRate(
+      session.user.id, idSchema.parse(debtId), yearMonthSchema.parse(yearMonth), z.number().parse(rate), reviewedRateSchema.parse(reviewed),
+    );
     updateTag(`user:${session.user.id}:debt:${debtId}:rates`);
     // Parent tag too: aggregate reads (cachedGetWealthData → backups) embed these rows.
     updateTag(`user:${session.user.id}:debts`);
     return { success: true, data: referenceRate };
   } catch (error) {
+    if (error instanceof z.ZodError) return { success: false, error: 'Check the loan, month and reference rate.' };
+    if (error instanceof EditHistoryConflictError) return { success: false, error: error.message };
     console.error('Set reference rate error:', error);
     return { success: false, error: 'Failed to set reference rate' };
   }
@@ -207,7 +216,9 @@ export async function deleteReferenceRate(
       return { success: false, error: 'Unauthorized' };
     }
 
+    if (!idSchema.safeParse(debtId).success || !idSchema.safeParse(rateId).success) return { success: false, error: 'Invalid reference rate.' };
     const undoId = await dbDeleteReferenceRate(session.user.id, debtId, rateId);
+    if (!undoId) return { success: false, error: 'Reference rate not found.' };
     updateTag(`user:${session.user.id}:debt:${debtId}:rates`);
     // Parent tag too: aggregate reads (cachedGetWealthData → backups) embed these rows.
     updateTag(`user:${session.user.id}:debts`);
@@ -222,9 +233,17 @@ export async function deleteReferenceRate(
 // EXTRA PAYMENTS ACTIONS
 // ============================================================
 
+const extraPaymentSchema = z.object({
+  date: yearMonthSchema,
+  amount: z.number().positive(),
+  currency: z.enum(CURRENCY_VALUES),
+  description: z.string().optional(),
+  note: z.string().optional(),
+});
+
 export async function createExtraPayment(
   debtId: string,
-  data: { date: string; amount: number; description?: string; note?: string }
+  data: z.infer<typeof extraPaymentSchema>,
 ): Promise<ApiResponse<DebtExtraPayment>> {
   try {
     const session = await auth();
@@ -232,12 +251,15 @@ export async function createExtraPayment(
       return { success: false, error: 'Unauthorized' };
     }
 
-    const payment = await dbCreateExtraPayment(session.user.id, debtId, data.date, data.amount, data.description || data.note);
+    const { date, amount, description, note, currency } = extraPaymentSchema.parse(data);
+    const payment = await dbCreateExtraPayment(session.user.id, idSchema.parse(debtId), date, amount, description || note, currency);
     updateTag(`user:${session.user.id}:debt:${debtId}:payments`);
     // Parent tag too: aggregate reads (cachedGetWealthData → backups) embed these rows.
     updateTag(`user:${session.user.id}:debts`);
     return { success: true, data: payment };
   } catch (error) {
+    if (error instanceof z.ZodError) return { success: false, error: 'Check the payment month, currency and amount.' };
+    if (error instanceof EditHistoryConflictError) return { success: false, error: error.message };
     console.error('Create extra payment error:', error);
     return { success: false, error: 'Failed to create extra payment' };
   }
@@ -253,7 +275,9 @@ export async function deleteExtraPayment(
       return { success: false, error: 'Unauthorized' };
     }
 
+    if (!idSchema.safeParse(debtId).success || !idSchema.safeParse(paymentId).success) return { success: false, error: 'Invalid payment.' };
     const undoId = await dbDeleteExtraPayment(session.user.id, debtId, paymentId);
+    if (!undoId) return { success: false, error: 'Payment not found.' };
     updateTag(`user:${session.user.id}:debt:${debtId}:payments`);
     // Parent tag too: aggregate reads (cachedGetWealthData → backups) embed these rows.
     updateTag(`user:${session.user.id}:debts`);

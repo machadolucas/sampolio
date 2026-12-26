@@ -9,7 +9,10 @@ vi.mock('@/lib/split-notify', async (original) => ({ ...(await original<object>(
 
 import { closeDb, getSqlite } from '@/lib/db/sqlite/client';
 import { createAccount } from '@/lib/db/accounts';
-import { createDebt, createExtraPayment, getDebts, getExtraPayments } from '@/lib/db/debts';
+import {
+  createDebt, createExtraPayment, deleteExtraPayment, deleteReferenceRate, getDebts, getExtraPayments,
+  getReferenceRates, setReferenceRate, updateDebt,
+} from '@/lib/db/debts';
 import { getPlannedItems } from '@/lib/db/planned-items';
 import { createRecurringItem, getRecurringItems } from '@/lib/db/recurring-items';
 import { addExpense, createSplitGroup, getAllExpenses, getSplitGroupSummary } from '@/lib/db/split-groups';
@@ -75,6 +78,46 @@ describe('undoDelete', () => {
     const { id } = await account();
     const gone = await deleteAccount(id);
     expect((await undoDelete(gone.data!.undoId!)).data?.label).toBe('Everyday');
+  });
+
+  it('keeps rate Undo available until the parent exists and its month is free', async () => {
+    const { id } = await createDebt('alex', {
+      name: 'Car', currency: 'EUR', debtType: 'amortized', initialPrincipal: 1200, monthlyPayment: 100,
+      interestModelType: 'variable', startDate: '2026-01',
+    });
+    const first = await setReferenceRate('alex', id, '2026-02', 3.706);
+    const undoId = (await deleteReferenceRate('alex', id, first.id))!;
+    const newer = await setReferenceRate('alex', id, first.yearMonth, 0);
+    const parent = await deleteDebt(id);
+    h.updateTag.mockClear();
+    expect((await undoDelete(undoId)).error).toMatch(/restore the debt first/i);
+    expect(h.updateTag).not.toHaveBeenCalled();
+    expect((await undoDelete(parent.data!.undoId!)).success).toBe(true);
+    h.updateTag.mockClear();
+    expect((await undoDelete(undoId)).error).toMatch(/already has a rate/);
+    expect(h.updateTag).not.toHaveBeenCalled();
+    expect(getTrashEntry('alex', undoId)).not.toBeNull();
+    expect(await getReferenceRates('alex', id)).toEqual([newer]);
+    await deleteReferenceRate('alex', id, newer.id);
+    expect((await undoDelete(undoId)).success).toBe(true);
+    expect(await getReferenceRates('alex', id)).toEqual([first]);
+  });
+
+  it('keeps an extra payment in the trash if the debt changed currency or moved past it', async () => {
+    const { id } = await createDebt('alex', {
+      name: 'Loan', currency: 'EUR', debtType: 'amortized', initialPrincipal: 900, monthlyPayment: 90, startDate: '2026-01',
+    });
+    const payment = await createExtraPayment('alex', id, '2026-03-01', 50);
+    const undoId = (await deleteExtraPayment('alex', id, payment.id))!;
+    await updateDebt('alex', id, { currency: 'USD' });
+    expect((await undoDelete(undoId)).error).toMatch(/currency/);
+    await updateDebt('alex', id, { currency: 'EUR', startDate: '2026-04' });
+    expect((await undoDelete(undoId)).error).toMatch(/start month/);
+    expect(await getExtraPayments('alex', id)).toEqual([]);
+    expect(getTrashEntry('alex', undoId)).not.toBeNull();
+    await updateDebt('alex', id, { startDate: '2026-03' });
+    expect((await undoDelete(undoId)).success).toBe(true);
+    expect(await getExtraPayments('alex', id)).toEqual([payment]);
   });
 
   it('never restores another person\'s things', async () => {

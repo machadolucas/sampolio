@@ -212,6 +212,7 @@ export function SubEntityList({
             text
             onClick={onAdd}
             tooltip={addLabel}
+            className="min-h-11 min-w-11"
             tooltipOptions={{ position: 'top' }}
             aria-label={addLabel}
           />
@@ -227,7 +228,7 @@ export function SubEntityList({
               className="flex items-center justify-between p-1.5 rounded text-xs surface-ground"
             >
               <div className="flex-1 min-w-0">
-                <span>{item.label}</span>
+                <span className="[overflow-wrap:anywhere]">{item.label}</span>
                 <span className="ml-2 text-muted-foreground [overflow-wrap:anywhere]">{item.detail}</span>
                 {item.inactive && (
                   <Tag
@@ -247,6 +248,7 @@ export function SubEntityList({
                     tooltip="Edit"
                     tooltipOptions={{ position: 'top' }}
                     aria-label={`Edit ${item.label} ${item.detail}`}
+                    className="min-h-11 min-w-11"
                     onClick={() => onEditItem(item.id)}
                   />
                 )}
@@ -258,6 +260,7 @@ export function SubEntityList({
                   tooltip="Delete"
                   tooltipOptions={{ position: 'top' }}
                   aria-label={`Delete ${item.label} ${item.detail}`}
+                  className="min-h-11 min-w-11"
                   onClick={() => onDeleteItem(item.id)}
                 />
               </div>

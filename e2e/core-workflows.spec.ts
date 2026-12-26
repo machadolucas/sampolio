@@ -726,6 +726,55 @@ test('debt details label projections and retain payment notes without overflowin
   await expect(list.getByText(title)).toHaveCount(0);
 });
 
+test('reference rates require a value and make replacing a monthly rate explicit', async ({ page }) => {
+  await page.goto('/overview');
+  const title = 'Variable loan ' + test.info().project.name;
+  const open = page.getByRole('button', { name: 'Debts: view details', exact: true });
+  await open.click();
+  const list = page.getByRole('dialog', { name: 'Debts', exact: true });
+  await list.getByRole('button', { name: 'Add', exact: true }).click();
+  const form = page.getByRole('dialog', { name: 'New Debt' });
+  await form.getByLabel('Name', { exact: true }).fill(title);
+  await form.getByLabel('Initial Principal', { exact: true }).fill('1000');
+  await form.getByLabel('Interest Model', { exact: true }).click();
+  await page.getByRole('option', { name: 'Variable Rate', exact: true }).click();
+  await form.getByLabel('Reference Rate Margin', { exact: true }).fill('0,5');
+  await form.getByLabel('Monthly Payment', { exact: true }).fill('100');
+  await form.getByRole('button', { name: 'Create Debt' }).click();
+  const expand = list.getByRole('button', { name: `Show Details for ${title}` });
+  await expand.click();
+  const add = list.getByRole('button', { name: 'Add Rate' });
+  await add.click();
+  const rate = page.getByRole('dialog', { name: 'Add Reference Rate' });
+  await rate.getByRole('button', { name: 'Add Rate' }).click();
+  await expect(rate.getByRole('alert')).toContainText('Enter a reference rate');
+  await rate.getByLabel('Rate', { exact: true }).fill('3,706');
+  await rate.getByRole('button', { name: 'Add Rate' }).click();
+  const edit = list.getByRole('button', { name: /Edit 3,706 %/ });
+  await expect(edit).toBeVisible();
+  await add.click();
+  await expect(rate.getByRole('status')).toContainText(/Replacing .*3,706 %/);
+  await rate.getByLabel('Rate', { exact: true }).fill('0');
+  await rate.getByRole('button', { name: 'Replace Rate' }).click();
+  await list.getByRole('button', { name: /Edit 0,00 %/ }).click();
+  const change = page.getByRole('dialog', { name: 'Edit Reference Rate' });
+  await change.getByLabel('Rate', { exact: true }).fill('-0,125');
+  await expectAccessibleModal(page);
+  await page.screenshot({ path: test.info().outputPath('edit-rate.png') });
+  await change.getByRole('button', { name: 'Replace Rate' }).click();
+  const negative = list.getByRole('button', { name: /Edit [−-]0,125 %/ });
+  await expect(negative).toBeVisible();
+  await page.reload();
+  await open.click();
+  await expand.click();
+  await expect(negative).toBeVisible();
+  await expect(list.getByRole('button', { name: /^Edit .*%/ })).toHaveCount(1);
+  expect(await list.locator('.ui-sheet-content').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await list.getByRole('button', { name: `Delete ${title}`, exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(list.getByText(title)).toHaveCount(0);
+});
+
 test('investment edits keep zero growth and custom contribution schedules', async ({ page }) => {
   await page.goto('/overview');
   const title = `Synthetic portfolio ${test.info().project.name}`;

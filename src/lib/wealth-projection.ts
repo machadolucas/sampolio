@@ -37,7 +37,9 @@ import {
   isYearMonthInRange,
   resolveAnchor,
 } from './projection';
+import { debtPaymentMonth } from './debt-payment-month';
 import { createMonthStepper } from './month-stepper';
+import { isYearMonth } from './safe-id';
 
 // ============================================================
 // INVESTMENT PROJECTION
@@ -295,13 +297,17 @@ function projectDebt(
   latestSnapshot?: BalanceSnapshot | null
 ) {
   const rows: DebtAmortizationRow[] = [];
-  const sortedRates = [...referenceRates].sort((a, b) => compareYearMonths(b.yearMonth, a.yearMonth));
+  const sortedRates = referenceRates
+    .filter((rate) => isYearMonth(rate?.yearMonth) && Number.isFinite(rate.rate))
+    .sort((a, b) => compareYearMonths(b.yearMonth, a.yearMonth));
 
   // Build extra payments map
   const extraPaymentsByMonth = new Map<YearMonth, number>();
   for (const payment of extraPayments) {
-    const existing = extraPaymentsByMonth.get(payment.date) || 0;
-    extraPaymentsByMonth.set(payment.date, existing + payment.amount);
+    const month = debtPaymentMonth(payment?.date);
+    if (month === null || !Number.isFinite(payment.amount) || payment.amount <= 0) continue;
+    const existing = extraPaymentsByMonth.get(month) ?? 0;
+    extraPaymentsByMonth.set(month, existing + payment.amount);
   }
 
   // Anchor on the latest reconciliation snapshot when available, else genesis.

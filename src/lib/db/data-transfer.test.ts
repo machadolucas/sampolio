@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as path from 'path';
 import * as fs from 'fs/promises';
-import { ReconciliationImportConflict, writeUserDataFromExport, readUserDataForExport } from './data-transfer';
+import { DebtImportConflict, ReconciliationImportConflict, writeUserDataFromExport, readUserDataForExport } from './data-transfer';
 import { getAccounts } from './accounts';
 import { getRecurringItems } from './recurring-items';
 import { getGoals } from './goals';
@@ -11,9 +11,9 @@ import { createBankConnection, getBankConnections } from './bank-connections';
 import { closeDb } from './sqlite/client';
 import { putDoc } from './sqlite/docs';
 import { goal as goalTable, trip as tripTable } from './sqlite/schema';
-import { dataExportSchema, MAX_IMPORT_ROWS_PER_ARRAY } from '@/lib/schemas/data-transfer.schema';
+import { dataExportSchema, MAX_IMPORT_ROWS_PER_ARRAY, parseBackup } from '@/lib/schemas/data-transfer.schema';
 import type { DataExport } from '@/lib/schemas/data-transfer.schema';
-import { createMockAccount, createMockRecurringItem, createMockPlannedItem } from '@/test/mocks';
+import { createMockAccount, createMockDebt, createMockExtraPayment, createMockRecurringItem, createMockPlannedItem, createMockReferenceRate } from '@/test/mocks';
 import { useTempDataDir } from '@/test/temp-data-dir';
 import type { BalanceSnapshot, Goal, ReconciliationAdjustment, ReconciliationSession, Trip } from '@/types';
 
@@ -258,6 +258,76 @@ describe('data-transfer db layer', () => {
         await expect(writeUserDataFromExport(owner, file, mode)).rejects.toThrow(ReconciliationImportConflict);
       }
       expect(await readUserDataForExport(owner)).toEqual(before);
+    });
+  });
+
+  describe('debt history', () => {
+    const debt = createMockDebt({ id: 'loan', startDate: '2026-01' });
+    const rate = createMockReferenceRate({ id: 'rate', debtId: debt.id, rate: -0.5 });
+    const payment = { ...createMockExtraPayment({ id: 'payment', debtId: debt.id, date: '2026-04-15' }), legacyField: 'retained' };
+    const history = { ...debt, referenceRates: [rate], extraPayments: [payment] };
+    const backup = (...debts: DataExport['entities']['debts']): DataExport => ({
+      ...payload, entities: { ...payload.entities, debts },
+    });
+
+    it.each([
+      { key: 'month', patch: { referenceRates: [{ ...rate, id: 'other-rate' }] }, message: /reference rate for 2026-01/ },
+      { key: 'currency', patch: { currency: 'USD' as const }, message: /leaves existing payments in EUR/ },
+      { key: 'start', patch: { startDate: '2026-05' }, message: /existing payment before the proposed start month/ },
+      { key: 'invalid-start', patch: { startDate: '2026-02-05' }, message: /start month/ },
+    ])('rolls back a debt $key merge conflict', async ({ key, patch, message }) => {
+      const owner = `debt-conflict-${key}`;
+      const initial = backup(history);
+      initial.entities.preferences = { hasCompletedOnboarding: true, updatedAt: debt.updatedAt };
+      await writeUserDataFromExport(owner, initial, 'replace');
+      const before = await readUserDataForExport(owner);
+      const file = backup({ ...debt, referenceRates: [], extraPayments: [], ...patch });
+      file.entities.goals = [{ ...goal, name: 'Conflicting import' }];
+
+      const attempt = writeUserDataFromExport(owner, file, 'merge');
+      await expect(attempt).rejects.toThrow(DebtImportConflict);
+      await expect(attempt).rejects.toThrow(message);
+      expect(await readUserDataForExport(owner)).toEqual(before);
+    });
+
+    it('round-trips full dates and signed rates, and replaces or merges by ID', async () => {
+      const owner = 'debt-roundtrip';
+      const initial = parseBackup(backup(history));
+      expect(initial.success).toBe(true);
+      if (!initial.success) throw new Error(initial.error);
+      await writeUserDataFromExport(owner, initial.data, 'replace');
+      const zeroRate = { ...rate, rate: 0 };
+      const negativeRate = { ...rate, id: 'next-rate', yearMonth: '2026-02', rate: -0.125 };
+      await writeUserDataFromExport(owner, backup({
+        ...debt, startDate: '2026-04', referenceRates: [zeroRate, negativeRate], extraPayments: [],
+      }), 'merge');
+
+      const merged = (await readUserDataForExport(owner)).debts[0];
+      expect(merged.referenceRates).toMatchObject([zeroRate, negativeRate]);
+      expect(merged.extraPayments).toMatchObject([payment]);
+      const final = parseBackup(backup({ ...merged, currency: 'USD', referenceRates: [{ ...zeroRate, id: 'replacement' }] }));
+      expect(final.success).toBe(true);
+      if (!final.success) throw new Error(final.error);
+      await writeUserDataFromExport(owner, final.data, 'replace');
+      expect((await readUserDataForExport(owner)).debts).toMatchObject([{
+        currency: 'USD', referenceRates: [{ ...zeroRate, id: 'replacement' }], extraPayments: [payment],
+      }]);
+    });
+
+    it('uses the incoming debt currency for incoming-only payments and keeps other debt scopes separate', async () => {
+      const owner = 'debt-payment-currency';
+      const other = {
+        ...history,
+        id: 'other-loan',
+        referenceRates: [{ ...rate, debtId: 'other-loan' }],
+        extraPayments: [{ ...payment, debtId: 'other-loan' }],
+      };
+      await writeUserDataFromExport(owner, backup({ ...debt, currency: 'USD', referenceRates: [], extraPayments: [] }, other), 'replace');
+      await writeUserDataFromExport(owner, backup(history), 'merge');
+
+      const debts = new Map((await readUserDataForExport(owner)).debts.map((row) => [row.id, row]));
+      expect(debts.get(debt.id)).toMatchObject({ currency: 'EUR', referenceRates: [rate], extraPayments: [payment] });
+      expect(debts.get(other.id)).toMatchObject({ ...other, userId: owner });
     });
   });
 

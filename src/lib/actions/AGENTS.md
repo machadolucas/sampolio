@@ -43,7 +43,7 @@ frozen net). Covered by `partial-updates.test.ts`.
 | `planned.ts` | One-off/repeating items | CRUD (scoped to account) |
 | `salary.ts` | Salary configurations | CRUD (scoped to account); every mutation also invalidates the account's `recurring` tag (the linked `Salary: {name}` recurring item is written by the DB layer); create/update/delete cascade-recompute salary-linked taxed incomes (`recomputeSalaryLinkedTaxedIncomes`, invalidating the `taxed-income` tag when rows changed) |
 | `investments.ts` | Investment accounts | `getInvestmentDetails` includes the latest opening amount and month alongside the starting valuation. CRUD + contribution/withdrawal management (contribution writes also invalidate `user:{userId}:investments`, whose batch read embeds them) |
-| `debts.ts` | Debts/liabilities | `getDebtDetails` includes rates, payments, the latest opening and a principal baseline computed across all debt snapshots. CRUD + reference rates + extra payments (child writes also invalidate `user:{userId}:debts`) |
+| `debts.ts` | Debts/liabilities | `getDebtDetails` includes rates, payments, the latest opening and a principal baseline across all debt snapshots. `setReferenceRate` takes the reviewed id and signed rate for replacements, null for additions. `createExtraPayment` takes a calendar month, positive amount and the displayed currency. Child writes also invalidate `user:{userId}:debts`. |
 | `receivables.ts` | Receivables | CRUD, `getReceivableDetails` for the whole drawer, and repayment recording. Explicit blank text and zero expected payment clear optional values on edit. |
 | `taxed-income.ts` | Bonuses/holiday pay | CRUD (scoped to account) |
 | `reconciliation.ts` | Balance verification | Snapshot, adjustment and session reads and maintenance |

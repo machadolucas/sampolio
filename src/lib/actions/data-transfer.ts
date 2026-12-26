@@ -5,7 +5,13 @@ import packageJson from '../../../package.json';
 import { auth } from '@/lib/auth';
 import { getBankConnections } from '@/lib/db/bank-connections';
 import { canBillCard } from '@/lib/bank/card-assignment';
-import { readUserDataForExport, ReconciliationImportConflict, writeUserDataFromExport, type ImportCounts } from '@/lib/db/data-transfer';
+import {
+  DebtImportConflict,
+  readUserDataForExport,
+  ReconciliationImportConflict,
+  writeUserDataFromExport,
+  type ImportCounts,
+} from '@/lib/db/data-transfer';
 import { stripOrphanCardLinks } from '@/lib/data-transfer-utils';
 import {
   parseBackup,
@@ -133,7 +139,9 @@ export async function importUserData(
 
     return { success: true, data: { counts, warnings, reviewBankLinks: missingAccount || needsCardSetup || strippedTotal > 0 } };
   } catch (error) {
-    if (error instanceof ReconciliationImportConflict) return { success: false, error: error.message };
+    if (error instanceof ReconciliationImportConflict || error instanceof DebtImportConflict) {
+      return { success: false, error: error.message };
+    }
     console.error('Import data error:', error);
     return { success: false, error: 'Failed to import data' };
   }

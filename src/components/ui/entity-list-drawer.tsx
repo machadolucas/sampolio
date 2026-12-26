@@ -23,6 +23,7 @@ import { formatCurrency, formatDate, formatYearMonth, formatRate, LOCALE, CURREN
 import { getCurrentYearMonth, addMonths, resolveAnchor } from '@/lib/projection';
 import { cashEditPatch, debtEditPatch, investmentEditPatch, receivableEditPatch } from '@/lib/entity-edit-patches';
 import { isYearMonth } from '@/lib/safe-id';
+import { debtPaymentMonth } from '@/lib/debt-payment-month';
 import { debtScheduleError, getDebtPayoffInfo } from '@/lib/debt-utils';
 import { calculateDebtAmortization } from '@/lib/wealth-projection';
 import { DebtProgressCard, displayPaidPercent } from '@/components/ui/debt-progress-card';
@@ -74,6 +75,8 @@ import type {
     InvestmentContribution,
     ReceivableDetail,
     DebtDetail,
+    DebtExtraPayment,
+    DebtReferenceRate,
     Currency,
     Frequency,
 } from '@/types';
@@ -118,7 +121,7 @@ function CurrencyField({ value, onChange, recorded }: {
             <Dropdown inputId={id} value={value} onChange={(e) => { if (e.value !== null) onChange(e.value); }}
                 options={CURRENCIES} optionLabel="label" optionValue="value" disabled={!!recorded && value === recorded} />
             {recorded && (value === recorded
-                ? <HelpTip text="Recorded balances use this currency." />
+                ? <HelpTip text="Recorded amounts use this currency." />
                 : <p role="alert" className="text-sm text-destructive">A balance was recorded in {recorded}. Select {recorded} to keep your other edits.</p>)}
         </div>
     );
@@ -709,7 +712,7 @@ function DebtForm({ debt, current = debt, isSaving, onSavingChange, onSave, onCa
                 <InputTextarea id={`${uid}-description-optional`} placeholder="Additional notes about this debt" value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
             </div>
 
-            <CurrencyField value={currency} onChange={setCurrency} recorded={current?.latestSnapshot ? current.currency : undefined} />
+            <CurrencyField value={currency} onChange={setCurrency} recorded={current?.latestSnapshot || current?.extraPayments.length ? current.currency : undefined} />
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-debt-type`} className="font-medium text-sm">Debt Type</label>
@@ -791,16 +794,25 @@ function DebtForm({ debt, current = debt, isSaving, onSavingChange, onSave, onCa
     );
 }
 
-function ReferenceRateForm({ debtId, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { debtId: string }) {
+function ReferenceRateForm({ debt, editing, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & {
+    debt: DebtDetail; editing?: DebtReferenceRate;
+}) {
     const uid = useId();
     const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
-    const [yearMonth, setYearMonth] = useState(getCurrentYearMonth());
-    const [rate, setRate] = useState(0);
+    const [yearMonth, setYearMonth] = useState(editing?.yearMonth ?? getCurrentYearMonth());
+    const [rate, setRate] = useState<number | null>(editing?.rate ?? null);
+    const matches = debt.referenceRates.filter(row => row.yearMonth === yearMonth);
+    const previous = matches[0];
+    const validPrevious = previous && Number.isFinite(previous.rate);
+    const ambiguous = matches.length > 1 || (previous && !validPrevious);
 
     const handleSubmit = async () => {
         if (isSaving) return;
         if (!isYearMonth(yearMonth)) { setError('Choose a month for the reference rate.'); return; }
-        await save(() => setReferenceRate(debtId, yearMonth, rate), 'Reference rate added');
+        if (rate === null || !Number.isFinite(rate)) { setError('Enter a reference rate. Enter 0 for a zero rate.'); return; }
+        if (ambiguous) { setError('Remove invalid or duplicate entries for this month before adding a rate.'); return; }
+        const reviewed = previous ? { id: previous.id, rate: previous.rate } : null;
+        await save(() => setReferenceRate(debt.id, yearMonth, rate, reviewed), previous ? 'Reference rate updated' : 'Reference rate added');
     };
 
     useDialogDraft({ yearMonth, rate });
@@ -808,32 +820,67 @@ function ReferenceRateForm({ debtId, isSaving, onSavingChange, onSave, onCancel 
 
     return (
         <form className="space-y-4" onSubmit={onFormSubmit} noValidate>
-            <Message severity="info" text="Set the reference rate (e.g., Euribor) for a specific month. The debt's actual interest rate will be this value plus the margin you set on the debt." className="w-full" />
+            <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                {debt.name} · This rate applies from the selected month until the next entry.
+            </p>
             {error && <Message severity="error" text={error} className="w-full" />}
 
             <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-month`} className="font-medium text-sm">Month</label>
-                <MonthPicker inputId={`${uid}-month`} value={yearMonth} onChange={setYearMonth} placeholder="Select month" helpText="The month this reference rate applies to." />
+                {editing ? <p className="font-medium">{formatYearMonth(editing.yearMonth)}</p> : (
+                    <>
+                        <label htmlFor={`${uid}-month`} className="font-medium text-sm">Month</label>
+                        <MonthPicker inputId={`${uid}-month`} value={yearMonth} onChange={setYearMonth} placeholder="Select month" />
+                    </>
+                )}
+                {ambiguous ? (
+                    <p className="text-sm text-destructive">Remove invalid or duplicate entries for this month before adding a rate.</p>
+                ) : validPrevious && (
+                    <p role="status" className="text-sm text-muted-foreground">
+                        Replacing the {formatYearMonth(yearMonth)} rate of {formatRate(previous.rate, 3)}.
+                    </p>
+                )}
             </div>
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-rate`} className="font-medium text-sm">Rate</label>
-                <InputNumber inputId={`${uid}-rate`} value={rate} onValueChange={(e) => setRate(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={3} placeholder="e.g. 3,2" />
-                <HelpTip text="The base reference rate (e.g., 6-month Euribor) for this period." />
+                <InputNumber inputId={`${uid}-rate`} value={rate} onValueChange={(e) => setRate(e.value)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={editDecimals(editing?.rate, 3)} placeholder="e.g. 3,2" />
+                <HelpTip text={rate == null
+                    ? 'Enter the reference rate, such as Euribor. Zero and negative rates are allowed.'
+                    : `With the ${formatRate(debt.referenceRateMargin ?? 0, 3)} margin, the annual rate is ${formatRate(rate + (debt.referenceRateMargin ?? 0), 3)}.`} />
             </div>
 
             <div className="flex justify-end gap-2 pt-4">
                 <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
-                <Button label="Add Rate" icon={<MdAdd />} loading={isSaving} type="submit" />
+                <Button label={previous ? "Replace Rate" : "Add Rate"} icon={previous ? <MdCheck /> : <MdAdd />} loading={isSaving} disabled={!!ambiguous} type="submit" />
             </div>
         </form>
     );
 }
 
-function ExtraPaymentForm({ debtId, currency, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { debtId: string; currency: Currency }) {
+function paymentTiming(debt: DebtDetail, month: string, currentMonth: string) {
+    if (month < debt.startDate) return 'Before the loan start';
+    if (debt.latestSnapshot && month < debt.latestSnapshot.yearMonth) return 'Before the latest opening';
+    return month > currentMonth ? 'Planned' : null;
+}
+
+function extraPaymentDetail(debt: DebtDetail, payment: DebtExtraPayment, currentMonth: string) {
+    const month = debtPaymentMonth(payment.date);
+    const date = !month ? 'Invalid date' : payment.date === month ? formatYearMonth(month) : formatDate(payment.date);
+    const status = !month || !Number.isFinite(payment.amount) || payment.amount <= 0
+        ? 'Excluded from forecast' : paymentTiming(debt, month, currentMonth);
+    const note = payment.description || payment.note;
+    return [date, status, typeof note === 'string' ? note : null].filter(Boolean).join(' · ');
+}
+
+function ExtraPaymentForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { debt: DebtDetail }) {
+    const { id: debtId, currency } = debt;
+    const currentMonth = getCurrentYearMonth();
     const uid = useId();
     const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
-    const [date, setDate] = useState(getCurrentYearMonth());
+    const [date, setDate] = useState(debt.startDate > currentMonth ? debt.startDate : currentMonth);
+    const openingMonth = debt.latestSnapshot?.yearMonth;
+    const historical = openingMonth && date >= debt.startDate && date < openingMonth;
+    const planned = date > currentMonth;
     const [amount, setAmount] = useState(0);
     const [description, setDescription] = useState('');
 
@@ -841,7 +888,9 @@ function ExtraPaymentForm({ debtId, currency, isSaving, onSavingChange, onSave, 
         if (isSaving) return;
         if (!isYearMonth(date)) { setError('Choose a payment month.'); return; }
         if (amount <= 0) { setError('Enter an amount greater than zero.'); return; }
-        await save(() => createExtraPayment(debtId, { date, amount, description: description || undefined }), 'Extra payment recorded');
+        if (date < debt.startDate) { setError('Choose a month on or after the loan start.'); return; }
+        await save(() => createExtraPayment(debtId, { date, amount, currency, description: description || undefined }),
+            planned ? 'Extra payment planned' : 'Extra payment recorded');
     };
 
     useDialogDraft({ date, amount, description });
@@ -849,12 +898,20 @@ function ExtraPaymentForm({ debtId, currency, isSaving, onSavingChange, onSave, 
 
     return (
         <form className="space-y-4" onSubmit={onFormSubmit} noValidate>
-            <Message severity="info" text="Record an extra one-time payment to reduce the debt faster. This is in addition to your regular monthly payments." className="w-full" />
+            <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                {debt.name} · {currency}. Add the outgoing payment in Cashflow separately to include it in your cash forecast.
+            </p>
             {error && <Message severity="error" text={error} className="w-full" />}
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-date`} className="font-medium text-sm">Date</label>
-                <MonthPicker inputId={`${uid}-date`} value={date} onChange={setDate} placeholder="When was this paid?" helpText="The month this extra payment was made." />
+                <MonthPicker inputId={`${uid}-date`} value={date} onChange={setDate} placeholder="Payment month"
+                    helpText={`Choose ${formatYearMonth(debt.startDate)} or later.`} />
+                {historical && (
+                    <p role="status" className="text-sm text-muted-foreground">
+                        History only. This payment predates the {formatYearMonth(openingMonth)} opening and won’t reduce it again.
+                    </p>
+                )}
             </div>
 
             <div className="flex flex-col gap-1">
@@ -869,7 +926,7 @@ function ExtraPaymentForm({ debtId, currency, isSaving, onSavingChange, onSave, 
 
             <div className="flex justify-end gap-2 pt-4">
                 <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
-                <Button label="Add Payment" icon={<MdAdd />} loading={isSaving} type="submit" />
+                <Button label={planned ? "Plan Payment" : "Add Payment"} icon={<MdAdd />} loading={isSaving} type="submit" />
             </div>
         </form>
     );
@@ -887,8 +944,8 @@ type FormState =
     | { kind: 'receivable'; receivable: ReceivableDetail | null }
     | { kind: 'repayment'; receivable: ReceivableDetail }
     | { kind: 'debt'; debt: DebtDetail | null }
-    | { kind: 'referenceRate'; debtId: string }
-    | { kind: 'extraPayment'; debtId: string; currency: Currency };
+    | { kind: 'referenceRate'; debt: DebtDetail; editing?: DebtReferenceRate }
+    | { kind: 'extraPayment'; debt: DebtDetail };
 
 /** "€1 234,50 · From your bank, 24.12.2026" — the number the Cash tile adds up. */
 function cashSubtitle(account: FinancialAccount, balance: CashBalance): string {
@@ -1281,6 +1338,7 @@ function EntityDrawer({ visible, category, onClose, onRefresh = notifyDataChange
                 return items.map(debt => {
                     const isExpanded = expandedId === debt.id;
                     const payoff = progress.get(debt.id);
+                    const variable = debt.debtType === 'amortized' && debt.interestModelType === 'variable';
                     const subtitle = debtSubtitle(debt, currentMonth, isSimple, payoff);
                     return (
                         <div key={debt.id}>
@@ -1295,17 +1353,29 @@ function EntityDrawer({ visible, category, onClose, onRefresh = notifyDataChange
                             {isExpanded && (
                                 <div id={sectionId} className="animate-fade-in mt-2 mb-3 space-y-2">
                                     {payoff && <DebtProgressCard debt={debt} payoffInfo={payoff} isSimpleMode={isSimple} currentMonth={currentMonth} />}
-                                    {debt.interestModelType === 'variable' && (
-                                        <SubEntityList title="Reference Rates"
-                                            items={debt.referenceRates.map(r => ({ id: r.id, label: formatRate(r.rate), detail: formatYearMonth(r.yearMonth) }))}
-                                            onAdd={() => setFormState({ kind: 'referenceRate', debtId: debt.id })}
+                                    {(variable || debt.referenceRates.length > 0) && (
+                                        <SubEntityList title={variable ? 'Reference Rates' : 'Reference Rates · Inactive'}
+                                            items={debt.referenceRates.map(r => ({
+                                                id: r.id, label: Number.isFinite(r.rate) ? formatRate(r.rate, 3) : 'Invalid rate',
+                                                detail: isYearMonth(r.yearMonth) ? formatYearMonth(r.yearMonth) : 'Invalid month',
+                                            }))}
+                                            onAdd={variable && !debt.isArchived ? () => setFormState({ kind: 'referenceRate', debt }) : undefined}
+                                            onEditItem={variable && !debt.isArchived ? id => {
+                                                const editing = debt.referenceRates.find(rate => rate.id === id);
+                                                if (editing && isYearMonth(editing.yearMonth) && Number.isFinite(editing.rate)) {
+                                                    setFormState({ kind: 'referenceRate', debt, editing });
+                                                } else toast.error('Remove the invalid entry before adding a replacement.');
+                                            } : undefined}
                                             onDeleteItem={(subId) => handleDeleteSubEntity(debt.id, subId, 'referenceRate')}
                                             addLabel="Add Rate"
                                         />
                                     )}
                                     <SubEntityList title="Extra Payments"
-                                        items={debt.extraPayments.map(p => ({ id: p.id, label: formatCurrency(p.amount, debt.currency), detail: [formatYearMonth(p.date), p.description || p.note].filter(Boolean).join(' · ') }))}
-                                        onAdd={() => setFormState({ kind: 'extraPayment', debtId: debt.id, currency: debt.currency })}
+                                        items={debt.extraPayments.map(p => ({
+                                            id: p.id, label: Number.isFinite(p.amount) ? formatCurrency(p.amount, debt.currency) : 'Invalid amount',
+                                            detail: extraPaymentDetail(debt, p, currentMonth),
+                                        }))}
+                                        onAdd={debt.isArchived ? undefined : () => setFormState({ kind: 'extraPayment', debt })}
                                         onDeleteItem={(subId) => handleDeleteSubEntity(debt.id, subId, 'extraPayment')}
                                         addLabel="Add Payment"
                                     />
@@ -1328,7 +1398,7 @@ function EntityDrawer({ visible, category, onClose, onRefresh = notifyDataChange
             case 'receivable': return formState.receivable ? 'Edit Receivable' : 'New Receivable';
             case 'repayment': return 'Record repayment';
             case 'debt': return formState.debt ? 'Edit Debt' : 'New Debt';
-            case 'referenceRate': return 'Add Reference Rate';
+            case 'referenceRate': return formState.editing ? 'Edit Reference Rate' : 'Add Reference Rate';
             case 'extraPayment': return 'Add Extra Payment';
             default: return '';
         }
@@ -1391,8 +1461,8 @@ function EntityDrawer({ visible, category, onClose, onRefresh = notifyDataChange
                     {formState.kind === 'debt' && <DebtForm debt={formState.debt}
                         current={details?.category === 'debts' ? details.items.find(row => row.id === formState.debt?.id) : undefined}
                         {...formCallbacks} />}
-                    {formState.kind === 'referenceRate' && <ReferenceRateForm debtId={formState.debtId} {...formCallbacks} />}
-                    {formState.kind === 'extraPayment' && <ExtraPaymentForm debtId={formState.debtId} currency={formState.currency} {...formCallbacks} />}
+                    {formState.kind === 'referenceRate' && <ReferenceRateForm debt={formState.debt} editing={formState.editing} {...formCallbacks} />}
+                    {formState.kind === 'extraPayment' && <ExtraPaymentForm debt={formState.debt} {...formCallbacks} />}
                 </fieldset>
             </Dialog>
         </>

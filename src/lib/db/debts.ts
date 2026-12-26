@@ -1,12 +1,15 @@
 import { v4 as uuidv4 } from 'uuid';
 import type {
   Debt,
+  Currency,
   DebtReferenceRate,
   DebtExtraPayment,
   CreateDebtRequest,
   UpdateDebtRequest,
 } from '@/types';
-import { assertEditableBalanceHistory } from './edit-history';
+import { assertEditableBalanceHistory, EditHistoryConflictError } from './edit-history';
+import { debtPaymentMonth } from '@/lib/debt-payment-month';
+import { isYearMonth } from '@/lib/safe-id';
 import { debtScheduleError } from '@/lib/debt-utils';
 import { assertSafeId } from './encryption';
 import { getDoc, inTx, listDocs, listRows, putDoc } from './sqlite/docs';
@@ -25,8 +28,8 @@ const childKey = (userId: string, debtId: string, id: string) => ({
   ...childScope(userId, debtId),
   id: assertSafeId(id),
 });
-const byRateMonth = (a: DebtReferenceRate, b: DebtReferenceRate) => a.yearMonth.localeCompare(b.yearMonth);
-const byPaymentDate = (a: DebtExtraPayment, b: DebtExtraPayment) => a.date.localeCompare(b.date);
+const byRateMonth = (a: DebtReferenceRate, b: DebtReferenceRate) => String(a.yearMonth).localeCompare(String(b.yearMonth));
+const byPaymentDate = (a: DebtExtraPayment, b: DebtExtraPayment) => String(a.date).localeCompare(String(b.date));
 
 function readReferenceRates(userId: string, debtId: string): DebtReferenceRate[] {
   const rates = listDocs<DebtReferenceRate>(debtReferenceRate, childScope(userId, debtId));
@@ -146,6 +149,18 @@ export async function updateDebt(
       nextStartMonth: updatedDebt.startDate,
       balanceChanged: updatedDebt.initialPrincipal !== debt.initialPrincipal,
     });
+    if (updatedDebt.currency !== debt.currency || updatedDebt.startDate > debt.startDate) {
+      const payments = listDocs<DebtExtraPayment>(debtExtraPayment, childScope(userId, debtId));
+      if (payments.length && updatedDebt.currency !== debt.currency) {
+        throw new EditHistoryConflictError('Currency cannot change while the debt has extra payments.');
+      }
+      if (payments.some(payment => {
+        const month = debtPaymentMonth(payment.date);
+        return month && month >= debt.startDate && month < updatedDebt.startDate;
+      })) {
+        throw new EditHistoryConflictError('Choose a start month on or before the first extra payment.');
+      }
+    }
     putDoc(debtTable, key, updatedDebt);
     return updatedDebt;
   });
@@ -171,11 +186,21 @@ export async function setReferenceRate(
   userId: string,
   debtId: string,
   yearMonth: string,
-  rate: number
+  rate: number,
+  reviewed: Pick<DebtReferenceRate, 'id' | 'rate'> | null = null,
 ): Promise<DebtReferenceRate> {
   return inTx(() => {
-    // Check if rate already exists for this month
-    const existing = readReferenceRates(userId, debtId).find((r) => r.yearMonth === yearMonth);
+    const parent = getDoc<Debt>(debtTable, debtKey(userId, debtId));
+    if (!parent || parent.isArchived || parent.debtType !== 'amortized' || parent.interestModelType !== 'variable') {
+      throw new EditHistoryConflictError('Choose an active variable-rate loan before adding a reference rate.');
+    }
+    if (!isYearMonth(yearMonth) || !Number.isFinite(rate)) throw new EditHistoryConflictError('Check the month and rate.');
+    const matches = readReferenceRates(userId, debtId).filter(r => r.yearMonth === yearMonth);
+    if (matches.length > 1) throw new EditHistoryConflictError('There are multiple rates for this month. Remove the duplicate before editing.');
+    const existing = matches[0];
+    if (reviewed ? !existing || reviewed.id !== existing.id || reviewed.rate !== existing.rate : !!existing) {
+      throw new EditHistoryConflictError('The rate for this month changed. Reopen the form to review it.');
+    }
 
     if (existing) {
       // Update existing
@@ -226,23 +251,21 @@ export async function createExtraPayment(
   debtId: string,
   date: string,
   amount: number,
-  note?: string
+  note?: string,
+  expectedCurrency?: Currency,
 ): Promise<DebtExtraPayment> {
-  const id = uuidv4();
-  const now = new Date().toISOString();
-
-  const payment: DebtExtraPayment = {
-    id,
-    debtId,
-    date,
-    amount,
-    note,
-    createdAt: now,
-  };
-
-  putDoc(debtExtraPayment, childKey(userId, debtId, id), payment);
-
-  return payment;
+  return inTx(() => {
+    const parent = getDoc<Debt>(debtTable, debtKey(userId, debtId));
+    if (!parent || parent.isArchived || (expectedCurrency !== undefined && expectedCurrency !== parent.currency)) {
+      throw new EditHistoryConflictError('The debt changed. Reopen it and check the currency before recording a payment.');
+    }
+    const month = debtPaymentMonth(date);
+    if (!month || month < parent.startDate) throw new EditHistoryConflictError('Choose a payment month on or after the debt start.');
+    if (!Number.isFinite(amount) || amount <= 0) throw new EditHistoryConflictError('Enter an amount greater than zero.');
+    const payment: DebtExtraPayment = { id: uuidv4(), debtId, date, amount, note, createdAt: new Date().toISOString() };
+    putDoc(debtExtraPayment, childKey(userId, debtId, payment.id), payment);
+    return payment;
+  });
 }
 
 export async function deleteExtraPayment(
@@ -250,7 +273,11 @@ export async function deleteExtraPayment(
   debtId: string,
   paymentId: string
 ): Promise<string | null> {
-  return moveToTrash(userId, 'Extra payment', [
-    { table: debtExtraPayment, where: childKey(userId, debtId, paymentId) },
-  ]);
+  return inTx(() => {
+    const parent = getDoc<Debt>(debtTable, debtKey(userId, debtId));
+    if (!parent) return null;
+    return moveToTrash(userId, 'Extra payment', [
+      { table: debtExtraPayment, where: childKey(userId, debtId, paymentId) },
+    ], { currency: parent.currency, startDate: parent.startDate });
+  });
 }

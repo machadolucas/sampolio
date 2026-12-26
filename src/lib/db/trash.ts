@@ -30,7 +30,8 @@ import {
   trash,
   trip,
 } from './sqlite/schema';
-import type { PlannedItem, SplitExpense } from '@/types';
+import type { Debt, DebtExtraPayment, DebtReferenceRate, PlannedItem, SplitExpense } from '@/types';
+import { debtPaymentMonth } from '@/lib/debt-payment-month';
 
 export const TRASH_RETENTION_MS = 24 * 60 * 60 * 1000;
 
@@ -47,6 +48,8 @@ export interface TrashEntry {
   /** What to call it in "… is back". */
   label: string;
   rows: { table: string; keys: Keys; doc: unknown }[];
+  /** Standalone payments inherit their currency and start month from the debt. */
+  paymentParent?: Pick<Debt, 'currency' | 'startDate'>;
   /** A row of a shared Split group, restored through the group's own code. */
   splitExpense?: { groupId: string; row: SplitExpense };
 }
@@ -68,7 +71,8 @@ function store(userId: string, entry: Omit<TrashEntry, 'id' | 'deletedAt'>): str
 export function moveToTrash(
   userId: string,
   label: string | null,
-  selections: { table: SQLiteTable; where: Keys }[]
+  selections: { table: SQLiteTable; where: Keys }[],
+  paymentParent?: TrashEntry['paymentParent'],
 ): string | null {
   const owner = assertSafeId(userId, 'userId');
   return inTx(() => {
@@ -82,7 +86,7 @@ export function moveToTrash(
     }
     if (rows.length === 0) return null;
     const { name } = rows[0].doc as { name?: string };
-    return store(owner, { label: label ?? name ?? 'Item', rows });
+    return store(owner, { label: label ?? name ?? 'Item', rows, paymentParent });
   });
 }
 
@@ -107,6 +111,26 @@ function occurrenceKey(item: PlannedItem) {
     ? JSON.stringify([item.linkedRecurringItemId, item.scheduledDate]) : null;
 }
 
+export class DebtRestoreConflict extends Error {}
+
+function checkDebtChild(owner: string, entry: TrashEntry, table: SQLiteTable, keys: Keys, doc: unknown) {
+  const debtId = assertSafeId(keys.debtId, 'debtId');
+  const parent = getDoc<Debt>(debt, { userId: owner, id: debtId });
+  if (!parent) throw new DebtRestoreConflict('Restore the debt first, then try again.');
+  if (table === debtReferenceRate) {
+    const month = (doc as DebtReferenceRate).yearMonth;
+    if (listDocs<DebtReferenceRate>(debtReferenceRate, { userId: owner, debtId }).some(r => r.yearMonth === month)) {
+      throw new DebtRestoreConflict('This debt already has a rate for that month. The existing rate was kept.');
+    }
+  } else if (entry.paymentParent) {
+    const previous = entry.paymentParent;
+    const month = debtPaymentMonth((doc as DebtExtraPayment).date);
+    if (previous.currency !== parent.currency || (month && month >= previous.startDate && month < parent.startDate)) {
+      throw new DebtRestoreConflict('The payment no longer matches the debt’s currency or start month. Check the debt before restoring it.');
+    }
+  }
+}
+
 /** Restore a personal batch in full. Null means unavailable, [] means a
  * conflict with a newer row. In either case leave all rows and Undo alone. */
 export function restoreFromTrash(userId: string, id: string, now: Date = new Date()): string[] | null {
@@ -115,11 +139,17 @@ export function restoreFromTrash(userId: string, id: string, now: Date = new Dat
     const entry = getTrashEntry(owner, id, now);
     if (!entry?.rows.length || entry.splitExpense) return null;
     const occurrences = new Map<string, Set<string | null>>();
+    // Restoring a whole debt restores its exact history, including any
+    // older duplicate rates. Standalone rows need a compatible live parent.
+    const restoredDebts = new Set(entry.rows.filter(r => r.table === getTableName(debt)).map(r => r.keys.id));
     const rows = [];
     for (const { table: name, keys, doc } of entry.rows) {
       const table = TABLE_BY_NAME.get(name);
       if (!table || keys.userId !== owner) return null;
       if (getRawData(table, keys) !== undefined) return [];
+      if ((table === debtReferenceRate || table === debtExtraPayment) && !restoredDebts.has(keys.debtId)) {
+        checkDebtChild(owner, entry, table, keys, doc);
+      }
       // Re-editing a cleaned-up month creates a different id. Projection
       // uses one override per series/month, so restoring both would lose one.
       if (table === plannedItem) {

@@ -527,11 +527,11 @@ keeps its first row for a duplicate month. The entity calculations anchor on
   `principal = monthlyPayment − interest`. `fixed-installment` debts: pay
   `installmentAmount` while installments remain — the remaining count starts from the
   reconciled `debt.remainingInstallments` when anchored, else `totalInstallments`.
-  `DebtExtraPayment`s add principal in their month. For new or changed payment
-  schedules, `debtScheduleError` in `src/lib/debt-utils.ts` requires a positive
+  `debtPaymentMonth` groups positive extra payments by calendar month, preserving any
+  stored day. Payments before the opening do not reduce it again. Record cash outflows
+  separately in Cashflow. For new or changed schedules, `debtScheduleError` requires a positive
   monthly payment or a positive installment amount and whole count. Switching
-  to installments initializes the remaining count from the new total. Older
-  incomplete schedules still allow name and description changes.
+  to installments sets the remaining count to the new total. Older incomplete schedules allow renames.
 
 Per month, `WealthProjectionMonth` carries exactly: `cashAccountsTotal`/`Breakdown`,
 `investmentsTotal`/`Breakdown`, `receivablesTotal`/`Breakdown` and

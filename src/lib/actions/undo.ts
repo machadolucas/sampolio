@@ -5,7 +5,7 @@ import { restoreSplitExpense } from '@/lib/actions/split-groups';
 import { updateTag } from '@/lib/cache-tags';
 import { trashEntryTags } from '@/lib/trash-tags';
 import { undoPersonalDelete } from '@/lib/db/undo';
-import { listTrash, TRASH_RETENTION_MS } from '@/lib/db/trash';
+import { DebtRestoreConflict, listTrash, TRASH_RETENTION_MS } from '@/lib/db/trash';
 import { idSchema } from '@/lib/schemas/id.schema';
 import type { ApiResponse } from '@/types';
 
@@ -27,6 +27,7 @@ export async function undoDelete(undoId: string): Promise<ApiResponse<{ label: s
     for (const tag of trashEntryTags(entry)) updateTag(tag);
     return { success: true, data: { label: entry.label } };
   } catch (error) {
+    if (error instanceof DebtRestoreConflict) return { success: false, error: error.message };
     console.error('Undo delete error:', error);
     return { success: false, error: 'Failed to bring it back' };
   }

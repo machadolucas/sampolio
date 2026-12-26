@@ -169,8 +169,10 @@ describe('expectedDebtState', () => {
         entityType: 'debt', entityId: debt.id, yearMonth: '2026-02', actualBalance: -1000,
       });
       const payments = [
-        createMockExtraPayment({ debtId: debt.id, date: '2026-03', amount: 250 }),
-        createMockExtraPayment({ debtId: debt.id, date: '2026-04', amount: 80 }),
+        createMockExtraPayment({ debtId: debt.id, date: '2026-01-31', amount: 2000 }),
+        createMockExtraPayment({ debtId: debt.id, date: '2026-03', amount: 150 }),
+        createMockExtraPayment({ debtId: debt.id, date: '2026-03-19', amount: 100 }),
+        createMockExtraPayment({ debtId: debt.id, date: '2026-04-01', amount: 80 }),
       ];
       const before = calculateDebtAmortization(anchored, [], payments, '2026-04', '2026-10', snap);
       const state = expectedDebtState(anchored, [], payments, snap, '2026-04');
@@ -182,6 +184,10 @@ describe('expectedDebtState', () => {
       });
       const confirmed = { ...anchored, initialPrincipal: state.principal, remainingInstallments: state.remainingInstallments };
       expect(calculateDebtAmortization(confirmed, [], payments, '2026-04', '2026-10', confirmedSnapshot)).toEqual(before);
+      expect(expectedDebtState(confirmed, [], payments, confirmedSnapshot, '2026-04')).toEqual(state);
+      expect(expectedDebtState(confirmed, [], payments, confirmedSnapshot, '2026-05')).toEqual({
+        principal: 370, remainingInstallments: 4,
+      });
     });
 
     it('keeps the opening count in the payoff month and returns zero after an early payoff', () => {

@@ -200,6 +200,9 @@ ids and recalculates salary-linked income in one transaction. If a row already e
 or a new edit covers the same series and month, the batch stays available until expiry
 and no data changes. After a restore, `undoDelete` expires the tags derived from the
 rows (`src/lib/trash-tags.ts`). Settings cleanup groups its overrides into one entry.
+`checkDebtChild` requires a parent debt for a standalone restore and a free month
+for a reference rate. A deleted extra payment carries its debt's currency and start
+month so Undo can reject incompatible changes. Older entries can lack this context.
 Shared Split entries have separate restore checks in [features.md](features.md) §1.
 Undo excludes Split groups, mortgages, entries inside a budget, bank connections and
 deletion of a sign-in account.

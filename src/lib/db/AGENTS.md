@@ -104,6 +104,7 @@ one-off and recurring clears fields from the old schedule before applying the pa
 > **Preference maps** (`user-preferences.ts`). `setMoneyAlertPref`, `setSplitNotificationPref` and `advanceSplitGroupSeen` each read the latest row and merge one key inside `inTx`. An equal or earlier Split timestamp skips the write.
 
 > **Personal backup** (`data-transfer.ts`). `readUserDataForExport` uses uncached reads. `writeUserDataFromExport` preserves ids, timestamps and order, stamps the importing owner on session copies as well as top-level snapshots, and checks `findReconciliationConflict` inside the write transaction. Merge rejects overlapping identities that would leave two openings per entity/month, two sessions per month or reroute adjustments. Replace checks only the incoming history. Empty lists clear their included groups only on Replace. See the [Settings guide](../../app/(dashboard)/settings/AGENTS.md) for optional groups.
+> `assertDebtMerge` checks for local rates covering an incoming month under another id and protects retained payments from changes to currency or a start month that would exclude them.
 >
 > **Avatars are the one unencrypted file** (`users/{id}/avatar.webp`, 256×256 WebP). `users.ts` owns them: `setUserAvatar(userId, Buffer | null)` writes/removes the file and bumps `user.avatarVersion` (DB column); `getAvatarPath(userId)` resolves the path (used by the `/api/avatars/[userId]` route); `avatarUrlFor(user)` / `toPublicUser(user)` produce the versioned URL (`?v={avatarVersion}` cache-buster). Deliberately plaintext — it's low-sensitivity and this enables zero-decrypt streaming + immutable HTTP caching — and deliberately outside the JSON backup (`data-transfer.ts` never touches it).
 
@@ -159,6 +160,8 @@ export async function cachedGetAccounts(userId: string) {
 ```
 
 `getInvestmentsWithContributions` and `getDebtsWithDetails` read each table at most once per user, including archived parents. They group child rows by the stored SQL parent key. Their cached wrappers and the wealth batch use the parent collection tags.
+
+`debts.ts` rechecks the active debt in the write transaction. Variable rates require a matching reviewed entry or a vacant month. Extra payments must match the currency supplied by the action and fall on or after the start month. `updateDebt` protects existing payments against currency changes and later starts that would exclude them.
 
 `cachedGetWealthData` and the receivable balance readers pass the current month into
 the cache key and include the reconciliation and receivables tags. In `receivables.ts`,

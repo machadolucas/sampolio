@@ -4,7 +4,7 @@ import { createBankConnection, getBankConnections, setConnectionLinkedAccounts }
 import { createBalanceSnapshot, getBalanceSnapshots } from '@/lib/db/reconciliation';
 import { closeDb } from '@/lib/db/sqlite/client';
 import { parseBackup, EXPORT_VERSION } from '@/lib/schemas/data-transfer.schema';
-import { createMockRecurringItem, createMockSnapshot } from '@/test/mocks';
+import { createMockDebt, createMockExtraPayment, createMockRecurringItem, createMockReferenceRate, createMockSnapshot } from '@/test/mocks';
 import { useTempDataDir } from '@/test/temp-data-dir';
 import { exportUserData, importUserData } from './data-transfer';
 
@@ -78,6 +78,55 @@ describe('Personal JSON backups', () => {
       success: false, error: expect.stringMatching(/same month.*Nothing was imported/),
     });
     expect(await getBalanceSnapshots('merge')).toEqual([opening]);
+    expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid and ambiguous debt history in the preview and before Replace', async () => {
+    const { file, account } = await seed('debt-preview');
+    const debt = createMockDebt({ id: 'loan' });
+    const rate = createMockReferenceRate({ id: 'rate', debtId: debt.id, rate: -0.5 });
+    const payment = createMockExtraPayment({ id: 'payment', debtId: debt.id, date: '2028-02-29' });
+    const valid = { ...debt, referenceRates: [rate], extraPayments: [payment] };
+    const check = async (debts: unknown[], path: string) => {
+      const payload = { ...file, entities: { ...file.entities, accounts: [], debts } };
+      const preview = parseBackup(payload);
+      expect(preview).toMatchObject({ success: false, error: expect.stringContaining(`entities.debts.${path}`) });
+      expect(await importUserData(payload, { mode: 'replace' })).toEqual(preview);
+    };
+
+    await check([valid, valid], '1.id');
+    await check([{ ...valid, referenceRates: [rate, { ...rate, yearMonth: '2026-02' }] }], '0.referenceRates.1.id');
+    await check([{ ...valid, referenceRates: [rate, { ...rate, id: 'other-rate' }] }], '0.referenceRates.1.yearMonth');
+    await check([{ ...valid, extraPayments: [payment, payment] }], '0.extraPayments.1.id');
+    await check([{ ...valid, referenceRates: [{ ...rate, yearMonth: '2026-13' }] }], '0.referenceRates.0.yearMonth');
+    for (const badRate of ['2.5', Infinity]) {
+      await check([{ ...valid, referenceRates: [{ ...rate, rate: badRate }] }], '0.referenceRates.0.rate');
+    }
+    for (const date of ['2026-13', '2026-02-29', '2028-02-29T00:00:00Z']) {
+      await check([{ ...valid, extraPayments: [{ ...payment, date }] }], '0.extraPayments.0.date');
+    }
+    for (const amount of [0, -5, Infinity]) {
+      await check([{ ...valid, extraPayments: [{ ...payment, amount }] }], '0.extraPayments.0.amount');
+    }
+    await check([{ ...valid, currency: 'unknown' }], '0.currency');
+    await check([{ ...valid, startDate: '2026-01-03' }], '0.startDate');
+    expect(await getAccounts('debt-preview')).toEqual([account]);
+    expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it('reports the existing debt and month conflict from Merge without expiring cache tags', async () => {
+    const { file } = await seed('debt-merge');
+    const referenceRate = createMockReferenceRate({ id: 'rate', debtId: 'loan', rate: 0 });
+    file.entities.debts = [{ ...createMockDebt({ id: 'loan' }), referenceRates: [referenceRate], extraPayments: [] }];
+    expect(await importUserData(file, { mode: 'replace' })).toMatchObject({ success: true });
+    h.tag.mockClear();
+    file.entities.debts[0].referenceRates = [{ ...referenceRate, id: 'other-rate', rate: -0.25 }];
+
+    expect(parseBackup(file).success).toBe(true);
+    expect(await importUserData(file, { mode: 'merge' })).toMatchObject({
+      success: false, error: expect.stringMatching(/2026-01.*different ID.*Nothing was imported/),
+    });
+    expect((await exportUserData()).data?.entities.debts[0].referenceRates).toMatchObject([referenceRate]);
     expect(h.tag).not.toHaveBeenCalled();
   });
 
