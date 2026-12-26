@@ -6,7 +6,7 @@ import { getSplitInsights } from '@/lib/actions/split-groups';
 import { cachedGetGoals } from '@/lib/db/cached';
 import { calculateGoalProgress } from '@/lib/goal-utils';
 import type { RecapInput } from '@/lib/monthly-recap';
-import { addMonths, getCurrentYearMonth, getMonthsBetween } from '@/lib/projection';
+import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { yearMonthSchema } from '@/lib/schemas/id.schema';
 import { onlyMyShare, type SpendingEntry } from '@/lib/spending';
 import { gatherSpending } from '@/lib/spending-inputs';
@@ -51,18 +51,19 @@ export async function getRecapData(request: z.infer<typeof requestSchema>): Prom
       gatherWealthWithHistory(userId),
       gatherSpending(userId, from),
       cachedGetGoals(userId),
-      getSplitInsights(Math.min(36, getMonthsBetween(from, getCurrentYearMonth()) + 1)),
+      parsed.data.kind === 'month' ? getSplitInsights(1, through) : null,
     ]);
+    if (insights && (!insights.success || !insights.data)) return { success: false, error: 'Could not load shared expenses. Try again.' };
 
     const months = assembleWealthProjection(wealth, userId, getCurrentYearMonth()).months;
     const cash = new Map(Object.entries(wealth.cashProjections).map(([id, p]) => [id, p.monthly]));
-    const split = insights.success && insights.data
-      ? {
-          spentCents: Object.values(insights.data.spendByGroup[through] ?? {}).reduce((sum, c) => sum + c, 0),
-          paidByMeCents: insights.data.paidByMember[through]?.[userId] ?? 0,
-          netCents: insights.data.viewerNetByMonth[through] ?? 0,
-        }
-      : null;
+    const split = insights?.data?.map((report) => ({
+      currency: report.currency,
+      spentCents: Object.values(report.spendByGroup[through] ?? {}).reduce((sum, c) => sum + c, 0),
+      paidByMeCents: report.paidByMember[through]?.[userId] ?? 0,
+      unknownPaidCents: report.unknownPaidByMonth[through] ?? 0,
+      netCents: report.viewerNetByMonth[through] ?? 0,
+    })) ?? null;
 
     return {
       success: true,
@@ -72,7 +73,7 @@ export async function getRecapData(request: z.infer<typeof requestSchema>): Prom
         history: history.map(({ yearMonth, netWorth, estimated }) => ({ yearMonth, netWorth, estimated })),
         // "You spent" means the user's own part of shared purchases.
         entries: onlyMyShare(spending.entries).filter((e: SpendingEntry) => e.month <= through),
-        split: parsed.data.kind === 'month' ? split : null,
+        split,
         goals: goals
           .filter((g) => !g.isArchived)
           .map((g) => ({ name: g.name, emoji: g.emoji, percentComplete: calculateGoalProgress(g, cash, months).percentComplete })),

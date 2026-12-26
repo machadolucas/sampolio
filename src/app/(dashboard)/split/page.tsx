@@ -4,19 +4,15 @@ import { PageHeader } from '@/components/ui/page-header';
 /* eslint-disable react-hooks/set-state-in-effect -- loads groups on mount and stores them in state */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useSession } from '@/lib/auth-client';
 import { Button } from '@/components/ui/button';
-import { SelectButton } from '@/components/ui/select-button';
 import { LoadError } from '@/components/ui/load-error';
 import { ListPageSkeleton } from '@/components/ui/skeletons';
-import { DelayedSkeleton } from '@/components/ui/delayed-loading';
-import { EmptyState } from '@/components/ui/empty-state';
 import { JiggleModeBar, useJiggleReorder } from '@/components/ui/jiggle-reorder';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useUserProfiles } from '@/lib/hooks/use-user-profiles';
-import { MdAdd, MdGroups, MdChevronRight, MdInsights } from 'react-icons/md';
+import { MdAdd, MdGroups, MdChevronRight } from 'react-icons/md';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { GroupFormDialog } from '@/components/split/group-form-dialog';
@@ -24,25 +20,13 @@ import { getSplitListData } from '@/lib/actions/split-page';
 import { updateSplitGroupOrder } from '@/lib/actions/user-preferences';
 import { sortByPreferredOrder } from '@/lib/reorder-utils';
 import { aggregatePairwiseNets, type PersonNet } from '@/lib/split-insights';
-import { ChartExplain, type ReadCue } from '@/components/ui/chart-explain';
-import { describeSplitSpend, describeSplitNet } from '@/lib/chart-descriptions';
 import { formatCents } from '@/lib/constants';
-import type { SplitGroup, SplitMemberBalance, Currency } from '@/types';
+import type { SplitGroup, SplitMemberBalance } from '@/types';
 import type { SplitInsights } from '@/lib/split-insights';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
 
-// The ECharts insights charts are code-split into their own chunk (ssr:false —
-// client-only), matching the cashflow page. A short-delayed placeholder holds
-// their layout height so nothing jumps in when they arrive.
-const ChartLoading = () => <div className="h-72 lg:h-96 rounded-lg bg-muted animate-pulse" />;
-const SplitSpendChart = dynamic(
-  () => import('@/components/charts/split-spend-chart').then((m) => m.SplitSpendChart),
-  { ssr: false, loading: ChartLoading },
-);
-const SplitNetChart = dynamic(
-  () => import('@/components/charts/split-net-chart').then((m) => m.SplitNetChart),
-  { ssr: false, loading: ChartLoading },
-);
+import { SplitInsightsPanel } from '@/components/split/split-insights-panel';
+import { SplitBalanceSummary } from '@/components/split/split-balance-summary';
 
 interface GroupCard {
   group: SplitGroup;
@@ -52,98 +36,6 @@ interface GroupCard {
   hasNew: boolean;
 }
 
-type SpendMode = 'group' | 'member' | 'category';
-
-const spendModeOptions = [
-  { label: 'By member', value: 'member' as const },
-  { label: 'By category', value: 'category' as const },
-  { label: 'By group', value: 'group' as const },
-];
-
-const spendHowToRead: ReadCue[] = [
-  { shape: 'square', color: '#3b82f6', text: 'Each bar is one month; taller bars mean more shared spending.' },
-  { shape: 'updown', color: '#22c55e', color2: '#f59e0b', text: 'Colours stack up the bar — one per group, person, or category.' },
-];
-const netHowToRead: ReadCue[] = [
-  { shape: 'line', color: '#3b82f6', text: 'The line is your running balance across all groups.' },
-  { shape: 'updown', color: '#22c55e', color2: '#f97316', text: 'Bars are that month’s change: green up, orange down.' },
-  { shape: 'updown', color: '#22c55e', color2: '#f59e0b', text: 'Above the dashed line people owe you; below it, you owe them.' },
-  { shape: 'line', color: '#9ca3af', dashed: true, text: 'The dashed line is zero — being all settled up.' },
-];
-
-/**
- * The two insights charts plus their spend-mode toggle and plain-words panels.
- * Kept in its own component (owning `spendMode` + the describe memos) so the
- * describe useMemos — with `demoMasked` in their deps for demo-mask correctness —
- * don't alter the page component's own hook profile.
- */
-function SplitInsightsCharts({
-  insights,
-  currency,
-  mixed,
-}: {
-  insights: SplitInsights;
-  currency: Currency;
-  mixed: boolean;
-}) {
-  const { demoMasked } = useAppContext() ?? {};
-  const [spendMode, setSpendMode] = useState<SpendMode>('member');
-
-  const spendDescription = useMemo(
-    () => describeSplitSpend(insights, spendMode, (n) => formatCents(n, currency)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCents output depends on demo mode
-    [insights, spendMode, currency, demoMasked],
-  );
-  const netDescription = useMemo(
-    () => describeSplitNet(insights, (n) => formatCents(n, currency)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCents output depends on demo mode
-    [insights, currency, demoMasked],
-  );
-
-  return (
-    <div className="flex flex-col gap-6">
-      <div>
-        <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
-          <h3 className="text-sm font-medium text-muted-foreground">Monthly spending</h3>
-          <div className="flex items-center gap-2">
-            {mixed && <span className="text-xs text-muted-foreground">(mixed currencies)</span>}
-            <SelectButton
-              aria-label="Compare spending"
-              value={spendMode}
-              onChange={(e) => e.value && setSpendMode(e.value)}
-              options={spendModeOptions}
-              allowEmpty={false}
-            />
-          </div>
-        </div>
-        <ChartExplain
-          chartLabel="Monthly shared spending"
-          howToRead={spendHowToRead}
-          description={spendDescription}
-          plainWordsLabel="In plain words"
-        >
-          <div className="h-72 lg:h-96 w-full">
-            <SplitSpendChart insights={insights} mode={spendMode} currency={currency} />
-          </div>
-        </ChartExplain>
-      </div>
-      <div>
-        <h3 className="text-sm font-medium text-muted-foreground mb-2">Your running balance</h3>
-        <ChartExplain
-          chartLabel="Your running balance"
-          howToRead={netHowToRead}
-          description={netDescription}
-          plainWordsLabel="In plain words"
-        >
-          <div className="h-72 lg:h-96 w-full">
-            <SplitNetChart insights={insights} currency={currency} />
-          </div>
-        </ChartExplain>
-      </div>
-    </div>
-  );
-}
-
 export default function SplitPage() {
   const appContext = useAppContext();
   const toast = useToast();
@@ -151,7 +43,10 @@ export default function SplitPage() {
   const myId = session?.user?.id ?? '';
   const [cards, setCards] = useState<GroupCard[]>([]);
   const [order, setOrder] = useState<string[] | undefined>(undefined);
-  const [insights, setInsights] = useState<SplitInsights | null>(null);
+  const [insights, setInsights] = useState<{ data: SplitInsights[]; failed: boolean; scope: string }>({
+    data: [], failed: false, scope: '',
+  });
+  const readSequence = useRef(0);
   const [loaded, setLoaded] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [jiggling, setJiggling] = useState(false);
@@ -164,7 +59,9 @@ export default function SplitPage() {
 
   const fetchData = useCallback(async () => {
     if (!myId) return;
+    const sequence = ++readSequence.current;
     const res = await getSplitListData().catch(() => null);
+    if (sequence !== readSequence.current) return;
     setLoaded(true);
     // Keep the cards already on screen when a refetch fails.
     setLoadFailed(!res?.success);
@@ -172,7 +69,14 @@ export default function SplitPage() {
     const { views, lastSeenAt, insights: nextInsights, order: savedOrder } = res.data;
     // Never let a refetch overwrite an order the user is rearranging / saving.
     if (!jigglingRef.current && pendingOrderSaves.current === 0) setOrder(savedOrder);
-    setInsights(nextInsights);
+    // A transient failure can retain the previous chart only for the same
+    // viewer and groups. Never keep displaying a group that they just left.
+    const scope = JSON.stringify([myId, views.map(({ group }) => [group.id, group.members.map((m) => m.userId)])]);
+    setInsights((previous) => ({
+      data: nextInsights ?? (previous.scope === scope ? previous.data : []),
+      failed: nextInsights === null,
+      scope,
+    }));
     setCards(views.map(({ group, balances, summary }) => {
       // Show a dot only against a baseline (a first-ever visit stamps one),
       // consistent with the detail page's first-visit rule.
@@ -199,7 +103,10 @@ export default function SplitPage() {
   // on fetchData's own identity; registering the refresh callback depends on
   // appContext too — combining them re-ran the fetch (and re-showed the
   // skeleton) on every AppLayout re-render.
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    void fetchData();
+    return () => { readSequence.current += 1; };
+  }, [fetchData]);
   useDataRefresh(fetchData);
 
   // Curated display order (identity when no order is set).
@@ -261,24 +168,14 @@ export default function SplitPage() {
     return [...ids];
   }, [pairwise, cards]);
   const profiles = useUserProfiles(avatarIds);
-  const currencyKeys = Object.keys(pairwise.totalByCurrency);
-  const summaryMixed = currencyKeys.length > 1;
-
-  // Insights readiness: charts are only meaningful with ≥2 months of spending.
-  const activeMonthCount = insights
-    ? insights.months.filter((m) => Object.values(insights.spendByGroup[m] ?? {}).some((v) => v > 0)).length
-    : 0;
-  const insightsCurrency: Currency = insights?.currencies[0] ?? displayCards[0]?.group.currency ?? 'EUR';
-  const insightsMixed = (insights?.currencies.length ?? 0) > 1;
-
   // Only a two-person group has one obvious counterparty; in a larger one the
   // net is against the whole group (the group page lists who pays whom).
   const balanceLine = (c: GroupCard) => {
     const pair = c.group.members.length === 2;
     if (c.myNetCents > 0)
-      return <span className="text-green-600 dark:text-green-400">{pair ? `${c.otherName} owes you` : "You're owed"} {formatCents(c.myNetCents, c.group.currency)}</span>;
+      return <span className="text-green-800 dark:text-green-400">{pair ? `${c.otherName} owes you` : "You're owed"} {formatCents(c.myNetCents, c.group.currency)}</span>;
     if (c.myNetCents < 0)
-      return <span className="text-orange-600 dark:text-orange-400">{pair ? `You owe ${c.otherName}` : 'You owe'} {formatCents(-c.myNetCents, c.group.currency)}</span>;
+      return <span className="text-orange-800 dark:text-orange-400">{pair ? `You owe ${c.otherName}` : 'You owe'} {formatCents(-c.myNetCents, c.group.currency)}</span>;
     return <span className="text-muted-foreground">Settled up</span>;
   };
 
@@ -289,23 +186,12 @@ export default function SplitPage() {
         <span className="truncate">{p.name}</span>
       </div>
       {p.netCents > 0 ? (
-        <span className="text-green-600 dark:text-green-400 shrink-0">owes you {formatCents(p.netCents, p.currency)}</span>
+        <span className="text-green-800 dark:text-green-400 shrink-0">owes you {formatCents(p.netCents, p.currency)}</span>
       ) : (
-        <span className="text-orange-600 dark:text-orange-400 shrink-0">you owe {formatCents(-p.netCents, p.currency)}</span>
+        <span className="text-orange-800 dark:text-orange-400 shrink-0">you owe {formatCents(-p.netCents, p.currency)}</span>
       )}
     </div>
   );
-
-  const summaryTotalLine = () => {
-    if (summaryMixed) {
-      return <span className="text-muted-foreground">Balances across multiple currencies</span>;
-    }
-    const cur = (currencyKeys[0] as Currency) ?? 'EUR';
-    const total = pairwise.totalByCurrency[cur] ?? 0;
-    if (total > 0) return <span className="text-green-600 dark:text-green-400 font-semibold">Overall, you&apos;re owed {formatCents(total, cur)}</span>;
-    if (total < 0) return <span className="text-orange-600 dark:text-orange-400 font-semibold">Overall, you owe {formatCents(-total, cur)}</span>;
-    return <span className="text-muted-foreground font-semibold">All settled up</span>;
-  };
 
   return (
     <div className="max-w-3xl mx-auto py-4 lg:py-6">
@@ -337,11 +223,11 @@ export default function SplitPage() {
             <div className="rounded-xl border border-border bg-muted p-4">
               <div className="flex items-center justify-between gap-3 mb-2">
                 <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Across all groups</h2>
-                {summaryMixed && <span className="text-xs text-muted-foreground">(mixed currencies)</span>}
               </div>
-              <div className="mb-1">{summaryTotalLine()}</div>
+              <SplitBalanceSummary lines={cards} />
               {pairwise.people.length > 0 && (
                 <div className="mt-2 divide-y divide-gray-100 dark:divide-gray-700/60">
+                  <h3 className="pt-2 text-xs font-medium text-muted-foreground">Net by person</h3>
                   {pairwise.people.slice(0, 4).map(personLine)}
                   {showAllPeople && (
                     <div className="animate-fade-in divide-y divide-gray-100 dark:divide-gray-700/60">
@@ -354,7 +240,7 @@ export default function SplitPage() {
                 <button
                   type="button"
                   onClick={() => setShowAllPeople(true)}
-                  className="mt-2 text-sm text-[var(--primary-color)] hover:underline"
+                  className="mt-2 min-h-11 text-sm text-[var(--primary-color)] hover:underline"
                 >
                   Show all ({pairwise.people.length})
                 </button>
@@ -442,23 +328,8 @@ export default function SplitPage() {
             </details>
           )}
 
-          {/* Insights (spend + running net) */}
-          <div>
-            <h2 className="text-lg font-semibold mb-3">Insights</h2>
-            {!insights ? (
-              <DelayedSkeleton>
-                <div className="h-72 lg:h-96 rounded-lg bg-muted animate-pulse" />
-              </DelayedSkeleton>
-            ) : activeMonthCount < 2 ? (
-              <EmptyState
-                icon={<MdInsights />}
-                title="Not enough history yet"
-                body="Once you've logged shared expenses across a couple of months, spending trends and your running balance show up here."
-              />
-            ) : (
-              <SplitInsightsCharts insights={insights} currency={insightsCurrency} mixed={insightsMixed} />
-            )}
-          </div>
+          <SplitInsightsPanel reports={insights.data} failed={insights.failed}
+            archived={archivedCards.length > 0} retry={fetchData} />
         </div>
       )}
 

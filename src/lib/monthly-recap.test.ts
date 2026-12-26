@@ -16,7 +16,7 @@ describe('buildMonthlyRecap', () => {
   const input = base({
     history: [worth('2026-10', 1000), worth('2026-11', 1250)],
     entries: [...usual, spend('2026-11', 'Food & Groceries', 420), spend('2026-11', 'Travel', 350), spend('2026-11', 'Shopping', 95)],
-    split: { spentCents: 20000, paidByMeCents: 15000, netCents: 5000 },
+    split: [{ currency: 'EUR', spentCents: 20000, paidByMeCents: 15000, unknownPaidCents: 0, netCents: 5000 }],
     goals: [{ name: 'Bike', percentComplete: 62.9 }, { name: 'Trip', percentComplete: 10 }],
   });
 
@@ -27,8 +27,23 @@ describe('buildMonthlyRecap', () => {
     expect(card(recap, 'net-worth')).toMatchObject({ headline: '+€250', tone: 'good' });
     expect(card(recap, 'top-category')).toMatchObject({ headline: 'Food & Groceries: €420', detail: "49% of what you spent. Usually it's about €400." });
     expect(card(recap, 'surprise')).toMatchObject({ headline: 'Travel: €350 more', tone: 'bad' });
-    expect(card(recap, 'split')?.detail).toBe("You paid 75% of it. You're owed €50.");
+    expect(card(recap, 'split')?.detail).toBe("You paid 75% of it. Your month-end net was €50,00.");
     expect(card(recap, 'goals')?.headline).toBe('Bike: 62%');
+  });
+
+  it('keeps receipt currencies distinct and never guesses the payer from net balances', () => {
+    const split: RecapInput['split'] = [
+      { currency: 'USD', spentCents: 10000, paidByMeCents: 0, unknownPaidCents: 10000, netCents: 0 },
+      { currency: 'EUR', spentCents: 2000, paidByMeCents: 1000, unknownPaidCents: 0, netCents: -1000 },
+    ];
+    const result = card(buildMonthlyRecap('2026-11', { ...input, split }), 'split');
+    expect(result?.currencyRows).toMatchObject([
+      { currency: 'USD', spent: '$100,00', detail: expect.stringContaining('Payer unknown for $100,00') },
+      { currency: 'EUR', spent: '€20,00', detail: expect.stringContaining('month-end net was −€10,00') },
+    ]);
+    const only = card(buildMonthlyRecap('2026-11', { ...input, split: split.slice(0, 1) }), 'split');
+    expect(only?.headline).toBe('$100,00');
+    expect(only?.detail).not.toMatch(/settled|paid 0%/i);
   });
 
   it('notices a category that went quiet, and a month without surprises', () => {

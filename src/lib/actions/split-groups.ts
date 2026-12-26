@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { format } from 'date-fns';
+import { endOfMonth, format, parseISO } from 'date-fns';
 import { isSafeId } from '@/lib/safe-id';
 import { v4 as uuidv4 } from 'uuid';
 import { auth } from '@/lib/auth';
@@ -10,7 +10,7 @@ import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import { findUserByEmail } from '@/lib/db/users';
 import { SharedMembershipError } from '@/lib/db/shared-membership';
-import { chunkMonthSchema, idSchema } from '@/lib/schemas/id.schema';
+import { chunkMonthSchema, idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
 import { advanceSplitGroupSeen, updateUserPreferences as dbUpdateUserPreferences } from '@/lib/db/user-preferences';
 import {
   createSplitGroup as dbCreateSplitGroup,
@@ -38,6 +38,7 @@ import {
   deleteRecurrenceRule as dbDeleteRule,
   getMovedSplitOccurrences,
   getGeneratedSplitExpenses,
+  getSplitReportWindow,
   hasUnsettledSplitBalance,
   SplitBalanceError,
   saveBankRepayment as dbSaveBankRepayment,
@@ -67,7 +68,7 @@ import {
   guessCategory,
   toCents,
 } from '@/lib/split-utils';
-import { monthsWindow, computeSplitInsights, type SplitInsights, type SplitInsightsGroupInput } from '@/lib/split-insights';
+import { monthsWindow, computeSplitInsightsByCurrency, type SplitInsights, type SplitInsightsGroupInput } from '@/lib/split-insights';
 import { notifySplitActivity } from '@/lib/split-notify';
 import { withGroupLock } from '@/lib/split-group-lock';
 import { splitExpenseToActivityEvent } from '@/lib/split-ui-state';
@@ -345,7 +346,7 @@ export async function getSplitActivity(limit = 20, groupId?: string): Promise<Ap
     // Scoping to the user's own groups doubles as the access check when a
     // single groupId is requested.
     const groups = (await cachedGetSplitGroupsForUser(userId)).filter(
-      (g) => !g.isArchived && (!groupId || g.id === groupId)
+      (g) => groupId ? g.id === groupId : !g.isArchived
     );
     const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit) || 20));
     const events: SplitActivityEvent[] = [];
@@ -494,39 +495,40 @@ export async function findMyBankTransaction(
   }
 }
 
-/**
- * Cross-group insights for the /split page charts: monthly spend by group, paid
- * attribution by member, and the viewer's running net over the last
- * `monthsBack` months. Pure aggregation in `computeSplitInsights`; this action
- * only gathers inputs. Groups with no activity in the window still contribute
- * their standing balance to the running-net line (baseline), but a group whose
- * summary has no overlapping month never triggers a chunk read.
- */
-export async function getSplitInsights(monthsBack = 12): Promise<ApiResponse<SplitInsights>> {
+/** Split reports include archived groups. The current month stops today,
+ * and a closed month ends on its last day. Read a coherent summary and
+ * window per group, even when a write was already waiting for its lock. */
+export async function getSplitInsights(monthsBack = 12, throughMonth?: string): Promise<ApiResponse<SplitInsights[]>> {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const parsed = z.number().int().min(1).max(36).safeParse(monthsBack);
-    if (!parsed.success) return { success: false, error: 'Invalid range' };
     const userId = session.user.id;
-
-    const months = monthsWindow(parsed.data);
-    const monthSet = new Set(months);
-    const groups = (await cachedGetSplitGroupsForUser(userId)).filter((g) => !g.isArchived);
-
+    const today = todayISO();
+    const parsed = z.object({
+      count: z.number().int().min(1).max(36),
+      last: yearMonthSchema.refine((m) => m <= ymOf(today)),
+    }).safeParse({ count: monthsBack, last: throughMonth ?? ymOf(today) });
+    if (!parsed.success) return { success: false, error: 'Invalid range' };
+    const { count, last } = parsed.data;
+    const end = endOfMonth(parseISO(last + '-01'));
+    const through = last === ymOf(today) ? today : format(end, 'yyyy-MM-dd');
+    const months = monthsWindow(count, end);
+    const groups = await cachedGetSplitGroupsForUser(userId);
     const inputs: SplitInsightsGroupInput[] = [];
-    for (const g of groups) {
-      const summary = await cachedGetSplitGroupSummary(g.id);
-      const overlap = summary.monthsWithData.filter((m) => monthSet.has(m));
-      const rows = overlap.length > 0 ? await cachedGetSplitExpensesForMonths(g.id, overlap) : [];
-      inputs.push({
-        group: { id: g.id, name: g.name, emoji: g.emoji, currency: g.currency, members: g.members },
-        rows,
-        totalNetByUserId: summary.netByUserId,
+    const laterCurrencies = new Set<string>();
+    for (const { id } of groups) {
+      const input = await withGroupLock(id, async () => {
+        const access = checkAccess(await dbGetSplitGroupById(id), userId);
+        if (!access.ok) return null;
+        const { rows, hasLaterMonths, netThroughMonth } = getSplitReportWindow(id, userId, months[0], last);
+        if (hasLaterMonths || rows.some((row) => row.date > through)) laterCurrencies.add(access.group.currency);
+        return { group: access.group, rows, totalNetByUserId: { [userId]: netThroughMonth } };
       });
+      if (!input) return { success: false, error: 'Your groups changed. Refresh to see the latest totals.' };
+      inputs.push(input);
     }
-
-    return { success: true, data: computeSplitInsights(userId, inputs, months) };
+    const reports = computeSplitInsightsByCurrency(userId, inputs, months, through);
+    return { success: true, data: reports.map((r) => ({ ...r, hasLaterEntries: laterCurrencies.has(r.currency) })) };
   } catch (error) {
     console.error('Get split insights error:', error);
     return { success: false, error: 'Failed to compute insights' };

@@ -23,6 +23,7 @@ import {
   cachedGetMortgageProjectionData,
   cachedGetMortgagesForUser,
   cachedGetUserPreferences,
+  cachedGetSplitGroupsForUser,
 } from '@/lib/db/cached';
 import { computeSafeToSpend, computeUpcoming, type SafeToSpend, type UpcomingItem } from '@/lib/home-outlook';
 import { isEuriborUpdateDue } from '@/lib/mortgage-utils';
@@ -39,7 +40,7 @@ import {
   type ConnectionAttention,
   type HomeBankAccountGlance,
 } from '@/lib/actions/bank';
-import { getMySplitGroups, getSplitActivity, getSplitGroupView } from '@/lib/actions/split-groups';
+import { getSplitActivity, getSplitGroupView } from '@/lib/actions/split-groups';
 import type { WealthInputs } from '@/lib/wealth-assembly';
 import type {
   ApiResponse,
@@ -232,6 +233,7 @@ export interface HomeData {
   bankGlance: HomeBankAccountGlance[];
   bankAttention: ConnectionAttention[];
   splitGroups: HomeSplitGroupLine[];
+  splitGroupsFailed: boolean;
   splitActivity: SplitActivityEvent[];
 }
 
@@ -328,15 +330,15 @@ async function gatherHomeReminders(userId: string): Promise<HomeReminders> {
   };
 }
 
-async function gatherHomeSplitGroups(): Promise<HomeSplitGroupLine[]> {
-  const res = await getMySplitGroups();
-  const groups = res.success && res.data ? res.data : [];
-  return Promise.all(
-    groups.map(async (group) => {
-      const view = await getSplitGroupView(group.id);
-      return { group, balances: view.success && view.data ? view.data.balances : [] };
-    })
-  );
+async function gatherHomeSplitGroups(userId: string): Promise<HomeSplitGroupLine[]> {
+  const groups = await cachedGetSplitGroupsForUser(userId);
+  const views = await Promise.all(groups.map(({ id }) => getSplitGroupView(id)));
+  return views.map((view) => {
+    if (!view.success || !view.data) throw new Error('Failed to load all Split balances');
+    const { group, balances } = view.data;
+    return { group, balances };
+  }).filter(({ group, balances }) => !group.isArchived ||
+    balances.some((b) => b.userId === userId && b.netCents !== 0));
 }
 
 /**
@@ -363,14 +365,17 @@ export async function getHomeData(...args: unknown[]): Promise<ApiResponse<HomeD
         const res = await getBankConnectionsNeedingAttention();
         return res.success && res.data ? res.data : [];
       }),
-      soft('split groups', [] as HomeSplitGroupLine[], () => gatherHomeSplitGroups()),
+      soft<HomeSplitGroupLine[] | null>('split groups', null, () => gatherHomeSplitGroups(userId)),
       soft('split activity', [] as SplitActivityEvent[], async () => {
         const res = await getSplitActivity(5);
         return res.success && res.data ? res.data : [];
       }),
     ]);
 
-    return { success: true, data: { glance, upcoming, reminders, bankGlance, bankAttention, splitGroups, splitActivity } };
+    return { success: true, data: {
+      glance, upcoming, reminders, bankGlance, bankAttention, splitActivity,
+      splitGroups: splitGroups ?? [], splitGroupsFailed: splitGroups === null,
+    } };
   } catch (error) {
     return failure(error, 'Failed to load home');
   }

@@ -679,6 +679,34 @@ export async function deleteExpense(groupId: string, id: string): Promise<boolea
   });
 }
 
+/** Reverse later months for a historical balance without loading each later
+ * receipt into JS. The (groupId, yearMonth, seq) index limits the scan. */
+export function getSplitNetAfterMonth(groupId: string, userId: string, month: string): number {
+  const path = `$.netByUserId."${assertSafeId(userId, 'userId')}"`;
+  const row = getSqlite().prepare(`
+    SELECT COALESCE(SUM(json_extract(data, ?)), 0) AS cents
+    FROM split_expense WHERE groupId = ? AND yearMonth > ?
+  `).get(path, assertSafeId(groupId, 'groupId'), assertChunkMonth(month)) as { cents: number };
+  return row.cents;
+}
+
+/** Call after checking membership under the group lock. An edit invalidates
+ * multiple cache keys, so read both ends of this calculation in one snapshot. */
+export function getSplitReportWindow(groupId: string, userId: string, first: string, last: string) {
+  assertSafeId(userId, 'userId');
+  assertChunkMonth(first);
+  assertChunkMonth(last);
+  return inTx(() => {
+    const summary = readSummary(groupId) ?? emptySummary(groupId);
+    const hasLaterMonths = summary.monthsWithData.some((ym) => ym > last);
+    const later = hasLaterMonths ? getSplitNetAfterMonth(groupId, userId, last) : 0;
+    const rows = summary.monthsWithData
+      .filter((ym) => ym >= first && ym <= last)
+      .flatMap((ym) => readMonth(groupId, ym));
+    return { rows, hasLaterMonths, netThroughMonth: (summary.netByUserId[userId] ?? 0) - later };
+  });
+}
+
 /** Only this rule's ledger rows, including entries moved across months. */
 export function getGeneratedSplitExpenses(groupId: string, ruleId: string): SplitExpense[] {
   const matches = getSqlite().prepare(`

@@ -4,10 +4,10 @@
  * left out; `null` means there isn't enough to tell a story.
  */
 
-import { formatYearMonth } from '@/lib/constants';
+import { formatCents, formatYearMonth } from '@/lib/constants';
 import { addMonths } from '@/lib/projection';
 import { totalsByCategory, totalsByMerchant, typicalByCategory, UNCATEGORIZED, type SpendingEntry } from '@/lib/spending';
-import type { YearMonth } from '@/types';
+import type { Currency, YearMonth } from '@/types';
 
 export type RecapCardKind = 'net-worth' | 'top-category' | 'surprise' | 'split' | 'goals' | 'favourite' | 'biggest';
 
@@ -18,6 +18,7 @@ export interface RecapCard {
   /** The one number, already formatted. */
   headline: string;
   detail: string;
+  currencyRows?: { currency: Currency; spent: string; detail: string }[];
   tone: 'good' | 'bad' | 'neutral';
 }
 
@@ -32,7 +33,7 @@ export interface RecapInput {
   history: readonly { yearMonth: YearMonth; netWorth: number; estimated: boolean }[];
   /** Purchases, covering the period and the months to compare with. */
   entries: readonly SpendingEntry[];
-  split: { spentCents: number; paidByMeCents: number; netCents: number } | null;
+  split: readonly { currency: Currency; spentCents: number; paidByMeCents: number; unknownPaidCents: number; netCents: number }[] | null;
   goals: readonly { name: string; emoji?: string; percentComplete: number }[];
   money: (amount: number) => string;
 }
@@ -84,15 +85,23 @@ function goalsCard(input: RecapInput): RecapCard | null {
 }
 
 function splitCard(input: RecapInput): RecapCard | null {
-  const { split } = input;
-  if (!split || split.spentCents <= 0) return null;
-  const money = (cents: number) => input.money(cents / 100);
+  const rows = input.split?.filter((s) => s.spentCents > 0).map((s) => {
+    const money = (cents: number) => formatCents(cents, s.currency);
+    const paid = s.unknownPaidCents > 0
+      ? `Recorded as paid by you ${money(s.paidByMeCents)}. Payer unknown for ${money(s.unknownPaidCents)}.`
+      : `You paid ${pct(s.paidByMeCents, s.spentCents)} of it.`;
+    return {
+      currency: s.currency, spent: money(s.spentCents),
+      detail: `${paid} Your month-end net was ${money(s.netCents)}.`,
+    };
+  });
+  if (!rows?.length) return null;
   return {
-    kind: 'split', emoji: '🤝', title: 'Shared expenses',
-    headline: money(split.spentCents),
-    detail: `You paid ${pct(split.paidByMeCents, split.spentCents)} of it. ${
-      split.netCents > 0 ? `You're owed ${money(split.netCents)}.` : split.netCents < 0 ? `You owe ${money(-split.netCents)}.` : "You're all settled up."
-    }`,
+    kind: 'split', emoji: '🤝',
+    title: rows.length === 1 ? `Shared expenses · ${rows[0].currency}` : 'Shared expenses',
+    headline: rows.length === 1 ? rows[0].spent : `${rows.length} currencies`,
+    detail: rows.length === 1 ? rows[0].detail : 'Shown separately without conversion.',
+    ...(rows.length > 1 && { currencyRows: rows }),
     tone: 'neutral',
   };
 }

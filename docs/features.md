@@ -342,40 +342,37 @@ Both pages load through one request (`src/lib/actions/split-page.ts`: `getSplitL
   card shows a "new activity" dot when `summary.lastActivityAt >
   splitLastSeenAt[groupId]` (hidden when the group has no watermark baseline yet)
   and member `<UserAvatar>`s. The page also renders:
-  - an **"Across all groups" summary card** — the viewer's aggregated pairwise
-    position per counterparty (with avatars), from the pure `aggregatePairwiseNets`
-    (`src/lib/split-insights.ts`): it sums each group's `suggestSettleUp` output so it
-    always agrees with what each group's settle-up screen would say. Cross-currency
-    positions stay separate with a "(mixed currencies)" note. Styled with a muted
-    (`bg-gray-50`/`dark:bg-gray-900/40`) surface, distinct from the group cards'
-    white/dark-gray cards, so its non-interactive, aggregate nature reads at a glance.
-  - an always-expanded **Insights** section — `getSplitInsights(monthsBack = 12)`
-    (`src/lib/actions/split-groups.ts`; cached summaries → overlapping months' chunks →
-    the pure `computeSplitInsights`) drives two lazy ECharts: `split-spend-chart.tsx`
-    (stacked spend, **By member (default) / By category / By group** toggle; tooltips append each
-    series' share of the month total as a percentage, and By-member mode also renders
-    in-bar `{pct}%` labels — suppressed under 8% or on empty months so thin slices stay
-    clean. Category mode buckets the engine's full `spendByCategory` through the pure
-    `bucketSpendByCategory(insights, 8)` — top-8 categories by window total plus an
-    aggregated 'Other' — and colors each category via `getCategoryColor`, never
-    positionally) and `split-net-chart.tsx` (running viewer-net line with a zero
-    markLine over green/orange **monthly-change bars**; the first month's bar is
-    measured against `insights.viewerNetBaseline` — the position just before the
-    window — and when a large standing balance dwarfs the deltas the bars move to a
-    hidden second y-axis whose zero is pixel-aligned with the primary axis's zero, so
-    they stay readable without lying about their anchor). **Spend**
-    counts `kind === 'expense'` rows only. **Paid attribution**: native rows use exact `paidBy` shares; net-only
-    **imported rows credit each member `max(0, net)` — a documented LOWER BOUND** (a
-    payer who also consumed shows only their net), mirroring the imported-row fallback
-    in `buildSplitBudgetEntries`. **Running net** baselines each group just before the
-    window (`totalNetByUserId[viewer] − Σ window viewer net`) then accumulates
-    month-by-month, summed across groups. Each chart's plain-words description
-    (`describeSplitSpend`/`describeSplitNet`, `src/lib/chart-descriptions.ts`) covers the
-    whole window AND the current month: "This month so far: €X" (or "No shared expenses
-    yet this month"), a typical-month comparison (average over nonzero prior months,
-    emitted only at ≥2 of them), a mode-aware "This month, {X} leads instead" when the
-    current month's top group/category/payer differs from the window's, and the net
-    chart's "This month it moved up/down €X so far".
+  - **Across all groups** uses `SplitBalanceSummary`, shared with Home. For each
+    currency it shows the sums owed to and by the viewer, including archived
+    groups. Equal totals can leave open balances in separate groups.
+    “Net by person” uses `aggregatePairwiseNets` to net each group's suggested
+    payments per counterparty and currency. Actual payments belong to one group.
+  - **Insights** uses `getSplitInsights(monthsBack, throughMonth?)` to read each
+    current membership's summary and relevant ledger months in one database
+    snapshot per group (`getSplitReportWindow`) under the group lock.
+    Archiving preserves financial history. `getSplitNetAfterMonth`
+    subtracts the viewer's later-month movements in SQL without loading those
+    receipts. `computeSplitInsightsByCurrency` partitions groups by currency.
+    The pure `computeSplitInsights` rewinds the supplied rows to the opening net,
+    then replays movements through the inclusive cutoff. The current month stops
+    today. The group ledger includes all posted dates.
+  - `SplitInsightsPanel` selects 3, 6 or 12 months and one currency. The shorter
+    views take their opening balance from the preceding month's closing net.
+    A single spending month can show bars. A standing balance or payments can
+    show a balance line without any new spending. Expand each chart's monthly
+    details for exact values. `getSplitListData` reports a failed group read
+    instead of adding a partial set of balances. A chart-only failure offers
+    Retry and can retain the previous chart for the same viewer and rosters.
+  - `splitSpendSeries` drives the stacked chart, exact figures and
+    `describeSplitSpend`. Category (default) uses `bucketSpendByCategory` with
+    eight categories plus Other when needed. Group uses receipt totals.
+    “Who paid” includes only complete `paidBy` allocations. A net-only import
+    contributes its **whole cost** to “Payer unknown”. Exact payments by
+    departed members are grouped as “Former members” without profile lookups.
+    Payments affect net only. `split-net-chart.tsx` shows discrete monthly
+    readings connected by straight lines with one zero reference. Tooltips
+    and the table show changes from the preceding balance.
+    `describeSplitNet` explains net direction and changes.
   - Group cards **reorder via jiggle mode** (the Motion guidance in
     [`architecture.md`](architecture.md#17-shared-ui-implementation-rules)): a long-press
     enters the mode, drag/drop or arrow keys reorder, and the flat id order persists to
@@ -383,35 +380,23 @@ Both pages load through one request (`src/lib/actions/split-page.ts`: `getSplitL
     current group ids). The jiggle-reorder math is strictly one-dimensional (item
     centers from `offsetTop`), so the grid collapses to a single column for the
     duration of jiggle mode and reverts to the 2-up grid once it exits.
-- `/split/[id]` — balance banner, a **"Last 30 days" insights card**
-  (`src/components/split/group-period-card.tsx`, between the banner and the recurring
-  rules; hidden when the group has no expenses): total spend headline and a
-  default-**open** `.collapse-grid` expander holding two small **CSS mini-treemaps**
-  side by side (1-col on mobile) — "By category" (top 5 + an 'Other' bucket, tiles
-  tinted `getCategoryColor`, top-3 legend with amounts) and "Who paid" (tiles tinted
-  each member's `getAvatarColor`, avatar/name/%/amount legend) — both laid out by the
-  pure slice-and-dice `computeTreemapLayout` (`src/lib/treemap-layout.ts`, unit-tested);
-  each treemap is `role="img"` whose label carries names + percentages only (money
-  lives in the legends and `title` tooltips). Below them: top-3 single expenses and
-  plain-words sentences from `describeGroupPeriod`. Collapsed, the card is just the
-  headline + toggle. All math in the pure
-  `computeGroupPeriodInsights(members, rows, fromDate, toDate)`
-  (`src/lib/split-insights.ts`) over the already-loaded expense chunks — the 30-day
-  window spans at most two calendar months, always inside the initial 3-chunk load, so
-  the card needs no extra fetch. Payments count only toward `settledCents`; imported
-  rows use the same `max(0, net)` lower-bound paid attribution (a caveat note shows
-  when any are in-window). Then an **Expenses / Activity** toggle (Activity reuses
-  `SplitActivityFeed` with `showGroup={false}`, fetched lazily via
-  `getSplitActivity(30, groupId)` — the same action as Home's cross-group feed, now
-  taking an optional `groupId`), month-paginated ledger (padded, rounded sticky month headings within filled group cards; older
-  months load via **infinite scroll** — an IntersectionObserver sentinel with
-  `rootMargin` 300px, re-observed on each reveal + view switch, mirroring
-  `bank-ledger-table.tsx`, wraps the kept "Load older months" button as the a11y
-  fallback + loading indicator — driven by `summary.monthsWithData`; when the loaded
-  window is empty but older months exist the empty state says "Nothing this month"
-  with a load-older action instead of "No expenses yet"), recurring rules
-  (`recurrence-rule-dialog.tsx`), Settle-up (`settle-up-dialog.tsx`, prefilled from
-  `getSettleUpSuggestions`), Import. The main row button opens the expense editor
+- `/split/[id]` shows the balance, recurring rules and the **Last 30 days**
+  card (`GroupPeriodCard`). `getSplitGroupPage` supplies the reporting date
+  and any missing recent rows separately from the paginated ledger. The
+  inclusive window can touch three calendar months around February, and future
+  entries can fill the entire first page. `computeGroupPeriodInsights` filters
+  by day and keeps payments separate from costs. Expand the details for
+  category and payer treemaps, exact amounts, the three largest expenses
+  and `describeGroupPeriod`. The CSS tiles use `computeTreemapLayout`, category
+  and avatar colours, and the same payer coverage rules as Insights.
+  The Expenses / Activity toggle uses `SplitActivityFeed` with `showGroup={false}`.
+  An explicit `getSplitActivity(30, groupId)` includes an archived group for
+  its members. Home's cross-group feed covers active groups only.
+  The ledger uses sticky month headings. An IntersectionObserver with a
+  300 px margin requests older months. “Load older months” is the keyboard
+  alternative and remains available for retries. The recurring expense,
+  Settle up and Import dialogs sit alongside the ledger.
+ The main row button opens the expense editor
   (or the row menu for a payment); a separate trailing button opens row actions.
   Expense subtitles show payer, total and adder with first names ("You" for self);
   imported rows without `paidBy` omit the payer. Titles wrap, including unbroken
@@ -998,20 +983,15 @@ resolving empty (logged) on failure instead of failing the page. It shows:
   15 December through January. Dismissing is per device;
 - a material greeting header (adding a shared expense happens via the sidebar or
   mobile toolbar quick-add — see §1 — without covering content);
-- one merged **Split card**: an overall-position line from `aggregatePairwiseNets`'
-  `totalByCurrency` (single currency → colored owed/owe amount; several → a neutral
-  "Balances across multiple currencies" — never a naive cross-currency sum), an
-  "All groups" link, per-group **tiles** in a 2-col (3-col ≥sm) grid (emoji, name,
-  counterparty avatar, "you're owed / you owe €X" phrase that wraps rather than
-  truncates), then a divided **Recent activity** section: `getSplitActivity(5)` (reads
-  each group's five newest creations across all storage months) rendered by `SplitActivityFeed`
-  (`emptyText="No recent activity"`), showing each actor's `<UserAvatar>` and
-  `added by {actorName}` ("added by You" for own rows); clicking an event navigates to
-  its group;
+- one **Split card** with `SplitBalanceSummary` (§1), an “All groups” link,
+  active group tiles and `SplitActivityFeed` with the five newest creations in
+  active groups (`getSplitActivity(5)`). Archived groups with a balance count
+  toward the headline. A failed group read sets `splitGroupsFailed` and shows
+  Retry. Each activity item links to the corresponding entry.
 - a **feature grid** built from the shared `navItems` (minus `home`).
 
 After the first paint it runs `catchUpGroupRecurrences` (a mutation, so a separate
-call) only for groups with an active recurrence rule and re-reads `getHomeData` when any
+call) only for active groups with an active recurrence rule and re-reads `getHomeData` when any
 result reports `changed` (§1); it refetches through `useDataRefresh` (any data change, other tabs, returning to the app).
 
 ### Monthly recap and year in review
@@ -1019,7 +999,10 @@ result reports `changed` (§1); it refetches through `useDataRefresh` (any data 
 `src/lib/monthly-recap.ts` (pure, tested) builds up to five cards about a finished month or the
 year so far: net worth, spending, what stood out, Split and goals. A card without data is
 left out. `getRecapData` (`src/lib/actions/recap.ts`) returns figures only; the sentences are
-built in the browser so Demo mode masks them. Opened from Home, the search box
+built in the browser so Demo mode masks them. The monthly Split card reads
+`getSplitInsights(1, through)` for that specific closed month, presents currencies
+separately, and reports incomplete payer coverage. The annual recap skips that
+read. Opened from Home, the search box
 ("Monthly recap", "Year in review") and after a check-in (`AppContext.openRecap`).
 
 ## 6. Overview (`/overview`)

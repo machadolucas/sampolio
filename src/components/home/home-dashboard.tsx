@@ -35,15 +35,13 @@ import type {
   ConnectionAttention,
   HomeBankAccountGlance,
 } from "@/lib/actions/bank";
-import { aggregatePairwiseNets } from "@/lib/split-insights";
+import { SplitBalanceSummary } from "@/components/split/split-balance-summary";
 import { formatCents, formatCurrency } from "@/lib/constants";
 import { isReferenceReviewRequired } from "@/lib/bank-sync-display";
 import type {
   BankAccountRole,
-  Currency,
   SplitActivityEvent,
   SplitGroup,
-  SplitMemberBalance,
 } from "@/types";
 import {
   notifyDataChanged,
@@ -52,7 +50,7 @@ import {
 
 /** Groups with an active recurrence rule — the only ones catch-up can touch. */
 function hasActiveRecurrence(group: SplitGroup): boolean {
-  return (group.recurrenceRules ?? []).some((r) => r.isActive);
+  return !group.isArchived && (group.recurrenceRules ?? []).some((r) => r.isActive);
 }
 
 interface GroupLine {
@@ -60,8 +58,6 @@ interface GroupLine {
   myNetCents: number;
   otherName: string;
   otherUserId?: string;
-  /** The group's full per-member balances — feeds aggregatePairwiseNets. */
-  balances: SplitMemberBalance[];
 }
 
 /** Role → icon at text-row scale. Deliberately NOT the exported `roleIcon` from
@@ -83,6 +79,8 @@ export function HomeDashboard() {
   const firstName = (session?.user?.name ?? "").split(" ")[0];
 
   const [lines, setLines] = useState<GroupLine[]>([]);
+  const [splitFailed, setSplitFailed] = useState(false);
+  const activeLines = useMemo(() => lines.filter((line) => !line.group.isArchived), [lines]);
   const [events, setEvents] = useState<SplitActivityEvent[]>([]);
   // Bank connections needing attention (expired/expiring consent, failing sync).
   const [bankAttention, setBankAttention] = useState<ConnectionAttention[]>([]);
@@ -107,6 +105,7 @@ export function HomeDashboard() {
       setReminders(data.reminders);
       setBankRows(data.bankGlance);
       setBankAttention(data.bankAttention);
+      setSplitFailed(data.splitGroupsFailed);
       setLines(
         data.splitGroups.map(({ group, balances }) => {
           const other = group.members.find((m) => m.userId !== myId);
@@ -115,7 +114,6 @@ export function HomeDashboard() {
             myNetCents: balances.find((b) => b.userId === myId)?.netCents ?? 0,
             otherName: other?.name ?? "Members",
             otherUserId: other?.userId,
-            balances,
           };
         }),
       );
@@ -185,57 +183,12 @@ export function HomeDashboard() {
   useDataRefresh(fetchData);
 
   const otherMemberIds = useMemo(
-    () => lines.map((l) => l.otherUserId).filter((id): id is string => !!id),
-    [lines],
+    () => activeLines.map((l) => l.otherUserId).filter((id): id is string => !!id),
+    [activeLines],
   );
   const profiles = useUserProfiles(otherMemberIds);
 
-  // The viewer's aggregate position, computed exactly like /split's summary card
-  // (per-group `suggestSettleUp`, kept per currency) — never a naive sum of
-  // per-group nets, which mixes currencies silently.
-  const pairwise = useMemo(
-    () =>
-      aggregatePairwiseNets(
-        myId,
-        lines.map((l) => ({ group: l.group, balances: l.balances })),
-      ),
-    [myId, lines],
-  );
   const featureItems = navItems.filter((n) => n.id !== "home");
-
-  // The overall split position, mirroring /split's summaryTotalLine: entries
-  // under a cent are noise; more than one currency can't be summed (app-wide).
-  const overallLine = () => {
-    const currencies = Object.keys(pairwise.totalByCurrency).filter(
-      (c) => Math.abs(pairwise.totalByCurrency[c]) >= 1,
-    );
-    if (currencies.length === 0)
-      return <span className="text-muted-foreground">All settled up</span>;
-    if (currencies.length > 1) {
-      return (
-        <span className="text-muted-foreground">
-          Balances across multiple currencies
-        </span>
-      );
-    }
-    const cur = currencies[0] as Currency;
-    const total = pairwise.totalByCurrency[cur];
-    return total > 0 ? (
-      <span className="text-muted-foreground">
-        Overall, you&apos;re owed{" "}
-        <span className="text-green-600 dark:text-green-400 font-semibold">
-          {formatCents(total, cur)}
-        </span>
-      </span>
-    ) : (
-      <span className="text-muted-foreground">
-        Overall, you owe{" "}
-        <span className="text-orange-600 dark:text-orange-400 font-semibold">
-          {formatCents(-total, cur)}
-        </span>
-      </span>
-    );
-  };
 
   return (
       <div
@@ -365,21 +318,22 @@ export function HomeDashboard() {
             <ComingUpCard items={upcoming} />
 
             {/* Split: per-group balances + recent activity in one card */}
+            {splitFailed && <LoadError className="mb-5" what="Split balances" onRetry={fetchData} />}
             {(lines.length > 0 || events.length > 0) && (
               <div className="rounded-xl border border-border bg-card p-4 mb-5">
                 {lines.length > 0 && (
                   <>
                     <div className="flex items-center justify-between gap-3 mb-3">
-                      <span className="text-sm min-w-0">{overallLine()}</span>
+                      <SplitBalanceSummary lines={lines} />
                       <Link
                         href="/split"
-                        className="text-sm text-accent-600 dark:text-accent-400 no-underline shrink-0"
+                        className="inline-flex min-h-11 items-center text-sm text-accent-600 dark:text-accent-400 no-underline shrink-0"
                       >
                         All groups
                       </Link>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {lines.map((l) => (
+                      {activeLines.map((l) => (
                         <Link
                           key={l.group.id}
                           href={`/split/${l.group.id}`}
@@ -406,7 +360,7 @@ export function HomeDashboard() {
                               stay whole on a 375px 2-col grid (fi-FI groups digits with
                               no-break spaces, so a wrap never splits the number itself). */}
                             <span
-                              className={`min-w-0 break-words text-xs leading-snug ${l.myNetCents > 0 ? "text-green-600 dark:text-green-400" : l.myNetCents < 0 ? "text-orange-600 dark:text-orange-400" : "text-muted-foreground"}`}
+                              className={`min-w-0 break-words text-xs leading-snug ${l.myNetCents > 0 ? "text-green-800 dark:text-green-400" : l.myNetCents < 0 ? "text-orange-800 dark:text-orange-400" : "text-muted-foreground"}`}
                             >
                               {/* No name in the phrase — the avatar carries identity, and for 3+
                                 member groups the net is against the whole group anyway. */}

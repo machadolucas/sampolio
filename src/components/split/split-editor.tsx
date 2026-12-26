@@ -199,7 +199,7 @@ export function SplitEditor({
                 const short = exactAuto.autoCount === 0 && exactAuto.remainingCents > 0;
                 const ok = !over && !short;
                 return (
-                  <div className={`text-xs text-right ${ok ? 'text-green-600 dark:text-green-400' : 'text-orange-600 dark:text-orange-400'}`}>
+                  <div className={`text-xs text-right ${ok ? 'text-green-800 dark:text-green-400' : 'text-orange-800 dark:text-orange-400'}`}>
                     {over
                       ? `${formatCents(-exactAuto.remainingCents, currency)} over the total`
                       : short
@@ -235,7 +235,7 @@ export function SplitEditor({
                 const short = percentAuto.autoCount === 0 && percentAuto.remaining > 0.05;
                 const ok = !over && !short;
                 return (
-                  <div className={`text-xs text-right ${ok ? 'text-green-600 dark:text-green-400' : 'text-orange-600 dark:text-orange-400'}`}>
+                  <div className={`text-xs text-right ${ok ? 'text-green-800 dark:text-green-400' : 'text-orange-800 dark:text-orange-400'}`}>
                     {over
                       ? `${(-percentAuto.remaining).toFixed(1)}% over 100%`
                       : short
@@ -251,7 +251,7 @@ export function SplitEditor({
 
       {/* Live preview */}
       {preview && (
-        <div className={`text-center text-sm font-medium ${preview.positive ? 'text-green-600 dark:text-green-400' : 'text-orange-600 dark:text-orange-400'}`}>
+        <div className={`text-center text-sm font-medium ${preview.positive ? 'text-green-800 dark:text-green-400' : 'text-orange-800 dark:text-orange-400'}`}>
           {preview.text}
         </div>
       )}

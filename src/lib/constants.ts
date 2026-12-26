@@ -136,8 +136,7 @@ const CATEGORY_FALLBACK_COLORS = ['#dc2626', '#ea580c', '#db2777', '#be123c', '#
 /** The canonical color for a category (stable fallback for custom ones). */
 export function getCategoryColor(category: string | undefined): string {
   if (!category) return '#9ca3af';
-  const mapped = CATEGORY_COLORS[category];
-  if (mapped) return mapped;
+  if (Object.hasOwn(CATEGORY_COLORS, category)) return CATEGORY_COLORS[category];
   let hash = 0;
   for (let i = 0; i < category.length; i++) hash = (hash * 31 + category.charCodeAt(i)) | 0;
   return CATEGORY_FALLBACK_COLORS[Math.abs(hash) % CATEGORY_FALLBACK_COLORS.length];

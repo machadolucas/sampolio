@@ -8,16 +8,16 @@
  * Money is formatted through an injected `MoneyFn` rather than imported
  * directly, so the caller can pass `(n) => formatCurrency(n, currency)` — which
  * is demo-mask aware at call time — and unit tests can pass a trivial stub.
- * Month names use the pure `formatYearMonth` (locale-only, never masked).
+ * Dates use locale-only formatters and are never masked.
  *
  * The input shapes are kept minimal/structural so a later pass can reuse these
  * helpers for other pages' charts.
  */
 
-import { formatYearMonth } from '@/lib/constants';
+import { formatDate, formatYearMonth } from '@/lib/constants';
 import { computeScopedNetWorth, wealthCategoriesForScope, WEALTH_SCOPE_TEXT, type WealthScope } from '@/lib/wealth-chart-style';
 import type { MonthFlowData, ProjectionLineItem, WealthProjectionMonth } from '@/types';
-import type { GroupPeriodInsights, SplitInsights } from '@/lib/split-insights';
+import { splitSpendSeries, type GroupPeriodInsights, type SplitInsights } from '@/lib/split-insights';
 
 /** Formats a money amount to a display string (demo-mask aware at call time). */
 export type MoneyFn = (amount: number) => string;
@@ -382,236 +382,121 @@ export function describeScenario(
 // Split insights (spend + running net)
 // ---------------------------------------------------------------------------
 
-/** Sum a month→key→cents map over the given months into key→total. */
-function sumByKey(byMonth: Record<string, Record<string, number>>, months: string[]): Map<string, number> {
-    const out = new Map<string, number>();
-    for (const m of months) {
-        const row = byMonth[m];
-        if (!row) continue;
-        for (const [k, v] of Object.entries(row)) out.set(k, (out.get(k) ?? 0) + v);
-    }
-    return out;
+function leadingValues<T>(items: T[], valueOf: (item: T) => number): T[] {
+    const largest = items.reduce((best, item) => Math.max(best, valueOf(item)), 0);
+    return largest > 0 ? items.filter((item) => valueOf(item) === largest) : [];
 }
 
-/** Sum one month→key→cents row into a single total. */
-function rowTotal(row: Record<string, number> | undefined): number {
-    if (!row) return 0;
-    return Object.values(row).reduce((s, v) => s + v, 0);
-}
-
-/**
- * The key holding the largest value in a month→key→cents row (null when the row
- * is empty or all non-positive). Ties keep the first key seen, so the result is
- * deterministic for a given input.
- */
-function topKeyOf(row: Record<string, number> | undefined): string | null {
-    if (!row) return null;
-    let best: string | null = null;
-    let bestValue = 0;
-    for (const [key, value] of Object.entries(row)) {
-        if (value > bestValue) {
-            best = key;
-            bestValue = value;
-        }
-    }
-    return best;
-}
-
-/**
- * Split spend chart: total shared spending over the window and who/which group
- * /category accounts for most of it, then how the CURRENT month is going — what
- * has been shared so far, how that compares with a typical month, and whether a
- * different group/person/category is leading this month. `fmt` formats integer
- * cents (the caller passes a cents formatter).
- *
- * `insights.months` always ends at the current calendar month (see
- * `monthsWindow`), so "this month" is simply the last entry — the function stays
- * pure and never reads the clock.
- */
+/** Explain the same series the spend chart displays, with the full expense total. */
 export function describeSplitSpend(
     insights: SplitInsights,
     mode: 'group' | 'member' | 'category',
     fmt: MoneyFn
 ): string[] {
-    const totalByGroup = sumByKey(insights.spendByGroup, insights.months);
-    const grand = Array.from(totalByGroup.values()).reduce((s, v) => s + v, 0);
+    const monthlySpend = insights.months.map((month) =>
+        Object.values(insights.spendByGroup[month] ?? {}).reduce((sum, cents) => sum + cents, 0)
+    );
+    const total = monthlySpend.reduce((sum, cents) => sum + cents, 0);
+    if (!total) return ['There is no shared spending in this period yet.'];
 
-    if (grand <= 0) {
-        return ['There is no shared spending in this period yet.'];
-    }
+    const sentences = [`Through ${formatDate(insights.through)}, groups shared ${fmt(total)} in expenses.`];
+    const series = splitSpendSeries(insights, mode).map((item) => ({
+        ...item,
+        total: item.values.reduce((sum, cents) => sum + cents, 0),
+    }));
+    const unknown = series.find((item) => item.kind === 'unknown')?.total ?? 0;
+    const former = series.find((item) => item.kind === 'former')?.total ?? 0;
+    if (unknown > 0) sentences.push(`Payers are unknown for ${fmt(unknown)} of this spending.`);
+    if (former > 0) sentences.push(`Former members paid ${fmt(former)}.`);
 
-    const sentences: string[] = [`Across these months you shared ${fmt(grand)} in expenses.`];
-
-    // The whole-window leader, kept as a RAW key (group id / category / user id)
-    // so the current-month comparison below compares identities, not labels.
-    let windowTopKey: string | null = null;
-
-    if (mode === 'group') {
-        const ranked = insights.groups
-            .map((g) => ({ id: g.id, name: g.name, total: totalByGroup.get(g.id) ?? 0 }))
-            .filter((g) => g.total > 0)
-            .sort((a, b) => b.total - a.total);
-        const top = ranked[0];
-        if (top) {
-            windowTopKey = top.id;
-            sentences.push(
-                ranked.length > 1
-                    ? `Most runs through "${top.name}" — ${shareToWords(top.total, grand)} of it.`
-                    : `It all runs through "${top.name}".`
-            );
-        }
-    } else if (mode === 'category') {
-        const byCategory = sumByKey(insights.spendByCategory, insights.months);
-        const ranked = Array.from(byCategory.entries())
-            .map(([category, total]) => ({ category, total }))
-            .filter((c) => c.total > 0)
-            .sort((a, b) => b.total - a.total);
-        const top = ranked[0];
-        if (top) {
-            windowTopKey = top.category;
-            sentences.push(
-                ranked.length > 1
-                    ? `${top.category} is the biggest category — ${shareToWords(top.total, grand)} of it.`
-                    : `It is all ${top.category}.`
-            );
-        }
-    } else {
-        const byMember = sumByKey(insights.paidByMember, insights.months);
-        const grandPaid = Array.from(byMember.values()).reduce((s, v) => s + v, 0);
-        const ranked = insights.members
-            .map((m) => ({ userId: m.userId, name: m.name, total: byMember.get(m.userId) ?? 0 }))
-            .filter((m) => m.total > 0)
-            .sort((a, b) => b.total - a.total);
-        const top = ranked[0];
-        if (top) {
-            windowTopKey = top.userId;
-            sentences.push(
-                ranked.length > 1
-                    ? `${top.name} fronts the most money — ${shareToWords(top.total, grandPaid)} of it.`
-                    : `${top.name} fronts all of it.`
-            );
+    // Missing payer details and grouped former payers prevent an individual
+    // ranking, even when the most visible named segment is large.
+    const rankable = mode !== 'member' || (unknown === 0 && former === 0);
+    const leaders = rankable ? leadingValues(series, (item) => item.total) : [];
+    const leader = leaders[0];
+    const subject = mode === 'member' ? 'payers' : mode === 'category' ? 'categories' : 'groups';
+    if (leaders.length > 1) {
+        sentences.push(`${leaders.length} ${subject} tied for the largest amount at ${fmt(leader.total)} each.`);
+    } else if (leader) {
+        if (mode === 'member') {
+            sentences.push(`${leader.label} paid ${fmt(leader.total)}${leader.total === total ? ', the full amount' : ', the largest amount'}.`);
+        } else {
+            sentences.push(`“${leader.label}” accounted for ${fmt(leader.total)}${leader.total === total ? ', the full amount' : ', the largest amount'}.`);
         }
     }
 
-    // How this month is going. `months` is oldest → newest and ends now.
-    const curMonth = insights.months[insights.months.length - 1];
-    if (curMonth) {
-        const cur = rowTotal(insights.spendByGroup[curMonth]);
-        sentences.push(cur > 0 ? `This month so far: ${fmt(cur)}.` : 'No shared expenses yet this month.');
+    const lastIndex = monthlySpend.length - 1;
+    const latestMonth = formatYearMonth(insights.months[lastIndex]);
+    const latestSpend = monthlySpend[lastIndex];
+    sentences.push(latestSpend > 0
+        ? `${latestMonth} spending so far totals ${fmt(latestSpend)}.`
+        : `No shared expenses in ${latestMonth} so far.`
+    );
 
-        // A typical month, from the earlier months that actually had spending.
-        const priorTotals = insights.months
-            .slice(0, -1)
-            .map((m) => rowTotal(insights.spendByGroup[m]))
-            .filter((t) => t > 0);
-        if (priorTotals.length >= 2) {
-            const avg = priorTotals.reduce((s, v) => s + v, 0) / priorTotals.length;
-            sentences.push(
-                cur > avg
-                    ? `That's already more than your typical month of ${fmt(avg)}.`
-                    : `Your typical month is about ${fmt(avg)}.`
-            );
-        }
-
-        // Has a different group/person/category taken the lead this month?
-        if (cur > 0 && windowTopKey) {
-            const curTopKey =
-                mode === 'group'
-                    ? topKeyOf(insights.spendByGroup[curMonth])
-                    : mode === 'category'
-                      ? topKeyOf(insights.spendByCategory[curMonth])
-                      : topKeyOf(insights.paidByMember[curMonth]);
-            if (curTopKey && curTopKey !== windowTopKey) {
-                if (mode === 'group') {
-                    const name = insights.groups.find((g) => g.id === curTopKey)?.name;
-                    if (name) sentences.push(`This month, "${name}" leads instead.`);
-                } else if (mode === 'category') {
-                    sentences.push(`This month, ${curTopKey} leads instead.`);
-                } else {
-                    const name = insights.members.find((m) => m.userId === curTopKey)?.name;
-                    if (name) sentences.push(`This month, ${name} leads instead.`);
-                }
-            }
-        }
+    const earlierSpend = monthlySpend.slice(0, -1).filter((cents) => cents > 0);
+    if (earlierSpend.length >= 2) {
+        const average = Math.round(earlierSpend.reduce((sum, cents) => sum + cents, 0) / earlierSpend.length);
+        sentences.push(`Earlier months with spending averaged ${fmt(average)}.`);
     }
 
-    if (insights.currencies.length > 1) {
-        sentences.push('Amounts mix more than one currency, so totals are rough.');
+    if (rankable && leaders.length === 1) {
+        const latestLeaders = leadingValues(series, (item) => item.values[lastIndex] ?? 0);
+        if (latestLeaders.length === 1 && latestLeaders[0].key !== leader.key) {
+            sentences.push(`In ${latestMonth}, “${latestLeaders[0].label}” leads instead.`);
+        } else if (latestLeaders.length > 1) {
+            sentences.push(`In ${latestMonth}, ${latestLeaders.length} ${subject} tie for the largest amount.`);
+        }
     }
 
     return sentences;
 }
 
-/**
- * Split running-net chart: where you stand now, which way it's leaned over the
- * window, and the single month that moved it most. `net > 0` ⇒ you're owed;
- * `< 0` ⇒ you owe.
- *
- * The monthly change is baseline-aware: the first month's delta is measured
- * against `viewerNetBaseline` (the position just before the window), never
- * against zero — otherwise month one would look like one giant swing. The same
- * deltas give the current month's move so far, said right after the position.
- */
 export function describeSplitNet(insights: SplitInsights, fmt: MoneyFn): string[] {
     const months = insights.months;
-    if (months.length === 0) {
-        return ['There is nothing to show here yet.'];
+    if (months.length === 0) return ['There is no balance history in this period.'];
+
+    const nets = months.map((month) => insights.viewerNetByMonth[month] ?? 0);
+    const deltas = nets.map((net, i) => net - (i === 0 ? insights.viewerNetBaseline : nets[i - 1]));
+    const lastIndex = months.length - 1;
+    const latest = nets[lastIndex];
+    const position = latest > 0
+        ? `the net owed to you was ${fmt(latest)}`
+        : latest < 0
+            ? `you owed a net ${fmt(Math.abs(latest))}`
+            : `your net balance was ${fmt(0)}`;
+    const sentences = [`As of ${formatDate(insights.through)}, ${position}.`];
+
+    const latestMove = deltas[lastIndex];
+    if (latestMove !== 0) {
+        sentences.push(`In ${formatYearMonth(months[lastIndex])}, the balance moved ${latestMove > 0 ? 'up' : 'down'} ${fmt(Math.abs(latestMove))}.`);
     }
 
-    const latest = insights.viewerNetByMonth[months[months.length - 1]] ?? 0;
-    const sentences: string[] = [];
-
-    if (latest > 0.5) {
-        sentences.push(`Right now you're owed ${fmt(latest)} in total.`);
-    } else if (latest < -0.5) {
-        sentences.push(`Right now you owe ${fmt(Math.abs(latest))} in total.`);
-    } else {
-        sentences.push("Right now you're about settled up.");
+    let positive = 0;
+    let negative = 0;
+    let zero = 0;
+    for (const net of nets) {
+        if (net > 0) positive++;
+        else if (net < 0) negative++;
+        else zero++;
+    }
+    if (months.length > 1) {
+        const counts = [
+            positive && `positive in ${positive}`,
+            negative && `negative in ${negative}`,
+            zero && `zero in ${zero}`,
+        ].filter((part): part is string => typeof part === 'string');
+        const reading = new Intl.ListFormat('en').format(counts);
+        sentences.push(`Across ${months.length} months, your net was ${reading}.`);
     }
 
-    // Month-over-month changes (the chart's bars); the first is measured against
-    // the pre-window baseline.
-    const nets = months.map((m) => insights.viewerNetByMonth[m] ?? 0);
-    const deltas = nets.map((v, i) => v - (i === 0 ? insights.viewerNetBaseline : nets[i - 1]));
-
-    // How the current month has moved it so far.
-    const thisMonthMove = deltas[deltas.length - 1] ?? 0;
-    if (thisMonthMove > 0.5) {
-        sentences.push(`This month it moved up ${fmt(thisMonthMove)} so far.`);
-    } else if (thisMonthMove < -0.5) {
-        sentences.push(`This month it moved down ${fmt(Math.abs(thisMonthMove))} so far.`);
+    const moves = deltas.map((change, i) => ({ change, month: months[i] }));
+    const largest = leadingValues(moves, ({ change }) => Math.abs(change));
+    if (largest.length > 1) {
+        sentences.push(`${largest.length} months tied for the largest change of ${fmt(Math.abs(largest[0].change))}.`);
+    } else if (largest.length === 1) {
+        const { change, month } = largest[0];
+        sentences.push(`${formatYearMonth(month)} moved it most, ${change > 0 ? 'up' : 'down'} ${fmt(Math.abs(change))}.`);
     }
-
-    let owed = 0;
-    let owing = 0;
-    for (const m of months) {
-        const v = insights.viewerNetByMonth[m] ?? 0;
-        if (v > 0.5) owed++;
-        else if (v < -0.5) owing++;
-    }
-    if (owed > owing) {
-        sentences.push('Over this time you have mostly been owed money.');
-    } else if (owing > owed) {
-        sentences.push('Over this time you have mostly owed money.');
-    } else {
-        sentences.push('Over this time it has stayed close to even.');
-    }
-
-    // The month that moved the balance most (bars on the chart).
-    let biggest = 0;
-    for (let i = 1; i < deltas.length; i++) {
-        if (Math.abs(deltas[i]) > Math.abs(deltas[biggest])) biggest = i;
-    }
-    const move = deltas[biggest] ?? 0;
-    if (Math.abs(move) > 0.5) {
-        sentences.push(
-            move > 0
-                ? `${formatYearMonth(months[biggest])} moved it most, up ${fmt(move)}.`
-                : `${formatYearMonth(months[biggest])} moved it most, down ${fmt(Math.abs(move))}.`
-        );
-    }
-
-    sentences.push('The line rising means people owe you more; falling means you owe more.');
 
     return sentences;
 }
@@ -637,19 +522,27 @@ export function describeGroupPeriod(
             : `This period the group shared ${fmt(insights.totalSpendCents)} across ${insights.expenseCount} expenses.`,
     ];
 
-    const payers = insights.paidByMember;
-    const topPayer = payers[0];
-    if (memberCount > 1 && topPayer) {
-        const totalPaid = payers.reduce((s, p) => s + p.cents, 0);
-        sentences.push(
-            payers.length > 1
-                ? `${topPayer.name} fronted the most — ${shareToWords(topPayer.cents, totalPaid)} of it.`
-                : `${topPayer.name} fronted all of it.`
-        );
+    if (insights.unknownPaidCents > 0) {
+        sentences.push(`Payers are unknown for ${fmt(insights.unknownPaidCents)} of this spending.`);
+    }
+    if (insights.formerPaidCents > 0) {
+        sentences.push(`Former members paid ${fmt(insights.formerPaidCents)}.`);
+    }
+    if (memberCount > 1 && insights.unknownPaidCents === 0 && insights.formerPaidCents === 0) {
+        const payers = leadingValues(insights.paidByMember, (payer) => payer.cents);
+        const first = payers[0];
+        if (payers.length > 1) {
+            sentences.push(`${payers.length} payers tied for the largest amount at ${fmt(first.cents)} each.`);
+        } else if (first) {
+            sentences.push(`${first.name} paid ${fmt(first.cents)}${first.cents === insights.totalSpendCents ? ', the full amount' : ', the largest amount'}.`);
+        }
     }
 
-    const topCategory = insights.topCategories[0];
-    if (topCategory) {
+    const categories = leadingValues(insights.topCategories, (category) => category.cents);
+    const topCategory = categories[0];
+    if (categories.length > 1) {
+        sentences.push(`${categories.length} categories tied for the largest amount at ${fmt(topCategory.cents)} each.`);
+    } else if (topCategory) {
         sentences.push(
             insights.topCategories.length > 1
                 ? `${topCategory.category} is the biggest category, at ${fmt(topCategory.cents)}.`
@@ -659,7 +552,11 @@ export function describeGroupPeriod(
 
     const topExpense = insights.topExpenses[0];
     if (topExpense && insights.expenseCount > 1) {
-        sentences.push(`The single biggest expense is ${topExpense.title} at ${fmt(topExpense.cents)}.`);
+        const ties = insights.topExpenses[1]?.cents === topExpense.cents;
+        sentences.push(ties
+            ? `The largest expenses were ${fmt(topExpense.cents)} each.`
+            : `The biggest expense is ${topExpense.title} at ${fmt(topExpense.cents)}.`
+        );
     }
 
     return sentences;

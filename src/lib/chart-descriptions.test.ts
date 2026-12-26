@@ -317,9 +317,12 @@ function insights(partial: Partial<SplitInsights>): SplitInsights {
         months: [],
         groups: [],
         members: [],
-        currencies: ['EUR'],
+        currency: 'EUR',
+        through: '2026-07-14',
         spendByGroup: {},
         paidByMember: {},
+        unknownPaidByMonth: {},
+        formerPaidByMonth: {},
         spendByCategory: {},
         categories: [],
         viewerNetByMonth: {},
@@ -357,28 +360,22 @@ describe('describeSplitSpend', () => {
             paidByMember: { '2026-07': { u1: 900, u2: 100 } },
         });
         const text = describeSplitSpend(ins, 'member', fmt).join(' ');
-        expect(text).toContain('Ana fronts the most');
+        expect(text).toContain('Ana paid €900, the largest amount.');
     });
     it('names the biggest category in category mode', () => {
         const ins = insights({
             months: ['2026-07'],
             groups: [{ id: 'g1', name: 'Flat', currency: 'EUR' }],
             spendByGroup: { '2026-07': { g1: 10000 } },
-            spendByCategory: { '2026-07': { Rent: 9000, Groceries: 1000 } },
-            categories: ['Rent', 'Groceries'],
+            spendByCategory: { '2026-07': [['Rent', 9000], ['Groceries', 1000]] },
         });
         const text = describeSplitSpend(ins, 'category', fmt).join(' ');
         expect(text).toContain('€10000');
-        expect(text).toContain('Rent is the biggest category');
-        expect(text).toContain('almost all');
+        expect(text).toContain('“Rent” accounted for €9000, the largest amount.');
     });
     it('handles no spending', () => {
         expect(describeSplitSpend(insights({ months: ['2026-07'] }), 'group', fmt)[0]).toContain('no shared spending');
     });
-
-    // --- current-month sentences ------------------------------------------
-    // `months` always ends at the current calendar month, so the last entry is
-    // "this month" — the function never reads the clock.
 
     it('reports what this month has shared so far', () => {
         const ins = insights({
@@ -386,7 +383,7 @@ describe('describeSplitSpend', () => {
             groups: [{ id: 'g1', name: 'Flat', currency: 'EUR' }],
             spendByGroup: { '2026-06': { g1: 8000 }, '2026-07': { g1: 3000 } },
         });
-        expect(describeSplitSpend(ins, 'group', fmt).join(' ')).toContain('This month so far: €3000.');
+        expect(describeSplitSpend(ins, 'group', fmt).join(' ')).toContain('July 2026 spending so far totals €3000.');
     });
 
     it('says when nothing has been shared yet this month', () => {
@@ -396,11 +393,11 @@ describe('describeSplitSpend', () => {
             spendByGroup: { '2026-06': { g1: 8000 }, '2026-07': {} },
         });
         const text = describeSplitSpend(ins, 'group', fmt).join(' ');
-        expect(text).toContain('No shared expenses yet this month.');
-        expect(text).not.toContain('This month so far');
+        expect(text).toContain('No shared expenses in July 2026 so far.');
+        expect(text).not.toContain('July 2026 spending so far');
     });
 
-    it('compares this month with a typical month (above)', () => {
+    it('reports the average of earlier months with spending', () => {
         const ins = insights({
             months: ['2026-05', '2026-06', '2026-07'],
             groups: [{ id: 'g1', name: 'Flat', currency: 'EUR' }],
@@ -410,13 +407,12 @@ describe('describeSplitSpend', () => {
                 '2026-07': { g1: 5000 },
             },
         });
-        // prior months average (1000 + 3000) / 2 = 2000, and 5000 beats it
         expect(describeSplitSpend(ins, 'group', fmt).join(' ')).toContain(
-            "That's already more than your typical month of €2000."
+            'Earlier months with spending averaged €2000.'
         );
     });
 
-    it('compares this month with a typical month (below)', () => {
+    it('reports the same earlier average when the latest month is below it', () => {
         const ins = insights({
             months: ['2026-05', '2026-06', '2026-07'],
             groups: [{ id: 'g1', name: 'Flat', currency: 'EUR' }],
@@ -427,11 +423,11 @@ describe('describeSplitSpend', () => {
             },
         });
         expect(describeSplitSpend(ins, 'group', fmt).join(' ')).toContain(
-            'Your typical month is about €5000.'
+            'Earlier months with spending averaged €5000.'
         );
     });
 
-    it('skips the typical-month sentence with only one prior month of spending', () => {
+    it('skips the average when there is only one prior spending month', () => {
         const ins = insights({
             months: ['2026-05', '2026-06', '2026-07'],
             groups: [{ id: 'g1', name: 'Flat', currency: 'EUR' }],
@@ -439,7 +435,7 @@ describe('describeSplitSpend', () => {
             spendByGroup: { '2026-05': {}, '2026-06': { g1: 6000 }, '2026-07': { g1: 1000 } },
         });
         const text = describeSplitSpend(ins, 'group', fmt).join(' ');
-        expect(text).not.toContain('typical month');
+        expect(text).not.toContain('averaged');
     });
 
     it('flags a different group leading this month', () => {
@@ -455,7 +451,7 @@ describe('describeSplitSpend', () => {
             },
         });
         const text = describeSplitSpend(ins, 'group', fmt).join(' ');
-        expect(text).toContain('This month, "Trip" leads instead.');
+        expect(text).toContain('In July 2026, “Trip” leads instead.');
     });
 
     it('flags a different payer leading this month', () => {
@@ -470,8 +466,8 @@ describe('describeSplitSpend', () => {
             paidByMember: { '2026-06': { u1: 9000 }, '2026-07': { u2: 2000 } },
         });
         const text = describeSplitSpend(ins, 'member', fmt).join(' ');
-        expect(text).toContain('Ana fronts the most');
-        expect(text).toContain('This month, Bob leads instead.');
+        expect(text).toContain('Ana paid €9000, the largest amount.');
+        expect(text).toContain('In July 2026, “Bob” leads instead.');
     });
 
     it('flags a different category leading this month', () => {
@@ -479,11 +475,10 @@ describe('describeSplitSpend', () => {
             months: ['2026-06', '2026-07'],
             groups: [{ id: 'g1', name: 'Flat', currency: 'EUR' }],
             spendByGroup: { '2026-06': { g1: 9000 }, '2026-07': { g1: 2000 } },
-            spendByCategory: { '2026-06': { Rent: 9000 }, '2026-07': { Groceries: 2000 } },
-            categories: ['Rent', 'Groceries'],
+            spendByCategory: { '2026-06': [['Rent', 9000]], '2026-07': [['Groceries', 2000]] },
         });
         expect(describeSplitSpend(ins, 'category', fmt).join(' ')).toContain(
-            'This month, Groceries leads instead.'
+            'In July 2026, “Groceries” leads instead.'
         );
     });
 
@@ -502,42 +497,66 @@ describe('describeSplitSpend', () => {
         expect(describeSplitSpend(ins, 'group', fmt).join(' ')).not.toContain('leads instead');
     });
 
-    it('keeps the mixed-currency caveat as the final sentence', () => {
+    it('describes unknown and former payers without inventing a named leader', () => {
         const ins = insights({
-            months: ['2026-05', '2026-06', '2026-07'],
-            currencies: ['EUR', 'USD'],
-            groups: [
-                { id: 'g1', name: 'Flat', currency: 'EUR' },
-                { id: 'g2', name: 'Trip', currency: 'USD' },
-            ],
-            spendByGroup: {
-                '2026-05': { g1: 4000 },
-                '2026-06': { g1: 6000 },
-                '2026-07': { g2: 9000 },
+            months: ['2026-07'],
+            groups: [{ id: 'g1', name: 'Flat', currency: 'EUR' }],
+            members: [{ userId: 'ana', name: 'Ana' }],
+            spendByGroup: { '2026-07': { g1: 10000 } },
+            paidByMember: { '2026-07': { ana: 1000 } },
+            unknownPaidByMonth: { '2026-07': 8000 },
+            formerPaidByMonth: { '2026-07': 1000 },
+        });
+        const text = describeSplitSpend(ins, 'member', fmt).join(' ');
+        expect(text).toContain('€10000 in expenses');
+        expect(text).toContain('Payers are unknown for €8000');
+        expect(text).toContain('Former members paid €1000');
+        expect(text).not.toMatch(/Ana|largest amount|full amount/);
+    });
+
+    it('uses the chart’s folded Other bucket when naming the latest leader', () => {
+        const ins = insights({
+            months: ['2026-06', '2026-07'],
+            groups: [{ id: 'g1', name: 'Flat', currency: 'EUR' }],
+            spendByGroup: { '2026-06': { g1: 8800 }, '2026-07': { g1: 900 } },
+            spendByCategory: {
+                '2026-06': Array.from({ length: 8 }, (_, i) => [`Category ${i + 1}`, 1450 - 100 * i]),
+                '2026-07': [['Tail A', 300], ['Tail B', 300], ['Tail C', 300]],
             },
         });
-        const out = describeSplitSpend(ins, 'group', fmt);
-        expect(out[out.length - 1]).toBe('Amounts mix more than one currency, so totals are rough.');
-        // …and the new sentences really did land before it
-        expect(out.join(' ')).toContain('This month so far');
-        expect(out.join(' ')).toContain('leads instead');
+        const text = describeSplitSpend(ins, 'category', fmt).join(' ');
+        expect(text).toContain('In July 2026, “Other” leads instead.');
+        expect(text).not.toMatch(/Tail/);
     });
+
+    it('reports the number of groups tied for the lead', () => {
+        const ins = insights({
+            months: ['2026-07'],
+            groups: [
+                { id: 'g1', name: 'Flat', currency: 'EUR' },
+                { id: 'g2', name: 'Trip', currency: 'EUR' },
+            ],
+            spendByGroup: { '2026-07': { g1: 3000, g2: 3000 } },
+        });
+        expect(describeSplitSpend(ins, 'group', fmt).join(' ')).toContain('2 groups tied for the largest amount at €3000 each.');
+    });
+
 });
 
 describe('describeSplitNet', () => {
-    it('reports being owed and the overall lean', () => {
+    it('reports the latest net and counts the signs of monthly readings', () => {
         const ins = insights({
             months: ['2026-05', '2026-06', '2026-07'],
             viewerNetByMonth: { '2026-05': 5000, '2026-06': 3000, '2026-07': 4000 },
         });
         const text = describeSplitNet(ins, fmt).join(' ');
-        expect(text).toContain("you're owed €4000");
-        expect(text).toContain('mostly been owed');
+        expect(text).toContain('the net owed to you was €4000');
+        expect(text).toContain('Across 3 months, your net was positive in 3.');
     });
     it('reports owing money', () => {
         const ins = insights({ months: ['2026-07'], viewerNetByMonth: { '2026-07': -2500 } });
         const text = describeSplitNet(ins, fmt).join(' ');
-        expect(text).toContain('you owe €2500');
+        expect(text).toContain('you owed a net €2500');
     });
     it('names the month that moved the balance most', () => {
         const ins = insights({
@@ -559,6 +578,25 @@ describe('describeSplitNet', () => {
         // delta[0] is 1000 (not 9000), so June still wins but only by 1000
         expect(text).toContain('June 2026 moved it most, up €1000');
     });
+    it('describes a zero net and equal positive and negative readings without implying settlement', () => {
+        const ins = insights({
+            months: ['2026-05', '2026-06', '2026-07'],
+            viewerNetByMonth: { '2026-05': -80000, '2026-06': 80000, '2026-07': 0 },
+        });
+        const text = describeSplitNet(ins, fmt).join(' ');
+        expect(text).toContain('your net balance was €0');
+        expect(text).toContain('positive in 1, negative in 1, and zero in 1');
+        expect(text).not.toMatch(/settled|close to even/);
+    });
+
+    it('describes ties for the largest monthly change', () => {
+        const ins = insights({
+            months: ['2026-06', '2026-07'],
+            viewerNetByMonth: { '2026-06': 1000, '2026-07': 0 },
+        });
+        expect(describeSplitNet(ins, fmt).join(' ')).toContain('2 months tied for the largest change of €1000.');
+    });
+
     it('omits the biggest-move sentence when nothing moved', () => {
         const ins = insights({
             months: ['2026-06', '2026-07'],
@@ -573,7 +611,7 @@ describe('describeSplitNet', () => {
             viewerNetByMonth: { '2026-06': 1000, '2026-07': 2500 },
             viewerNetBaseline: 500,
         });
-        expect(describeSplitNet(ins, fmt).join(' ')).toContain('This month it moved up €1500 so far.');
+        expect(describeSplitNet(ins, fmt).join(' ')).toContain('In July 2026, the balance moved up €1500.');
     });
 
     it('reports how far this month has moved the balance down', () => {
@@ -581,7 +619,7 @@ describe('describeSplitNet', () => {
             months: ['2026-06', '2026-07'],
             viewerNetByMonth: { '2026-06': 4000, '2026-07': 1000 },
         });
-        expect(describeSplitNet(ins, fmt).join(' ')).toContain('This month it moved down €3000 so far.');
+        expect(describeSplitNet(ins, fmt).join(' ')).toContain('In July 2026, the balance moved down €3000.');
     });
 
     it('measures a single-month window against the pre-window baseline', () => {
@@ -591,7 +629,7 @@ describe('describeSplitNet', () => {
             viewerNetBaseline: 8000,
         });
         // 1000, not the whole 9000 position
-        expect(describeSplitNet(ins, fmt).join(' ')).toContain('This month it moved up €1000 so far.');
+        expect(describeSplitNet(ins, fmt).join(' ')).toContain('In July 2026, the balance moved up €1000.');
     });
 
     it('omits the this-month sentence when the balance barely moved', () => {
@@ -599,7 +637,7 @@ describe('describeSplitNet', () => {
             months: ['2026-06', '2026-07'],
             viewerNetByMonth: { '2026-06': 4000, '2026-07': 4000 },
         });
-        expect(describeSplitNet(ins, fmt).join(' ')).not.toContain('This month it moved');
+        expect(describeSplitNet(ins, fmt).join(' ')).not.toContain('In July 2026, the balance moved');
     });
 });
 
@@ -611,7 +649,8 @@ describe('describeGroupPeriod', () => {
         paidByMember: [],
         topCategories: [],
         topExpenses: [],
-        hasImportedRows: false,
+        unknownPaidCents: 0,
+        formerPaidCents: 0,
         ...partial,
     });
 
@@ -640,9 +679,26 @@ describe('describeGroupPeriod', () => {
         expect(text).toHaveLength(4);
         const joined = text.join(' ');
         expect(joined).toContain('€12000 across 4 expenses');
-        expect(joined).toContain('Ana fronted the most');
+        expect(joined).toContain('Ana paid €9000, the largest amount.');
         expect(joined).toContain('Groceries is the biggest category, at €7000');
         expect(joined).toContain('biggest expense is Big shop at €5000');
+    });
+
+    it('discloses missing and former payer amounts in the detail explanation', () => {
+        const text = describeGroupPeriod(
+            period({
+                totalSpendCents: 6000,
+                expenseCount: 1,
+                paidByMember: [{ userId: 'u1', name: 'Ana', cents: 1000, pct: 1 / 6 }],
+                unknownPaidCents: 4000,
+                formerPaidCents: 1000,
+            }),
+            2,
+            fmt
+        ).join(' ');
+        expect(text).toContain('Payers are unknown for €4000');
+        expect(text).toContain('Former members paid €1000');
+        expect(text).not.toMatch(/Ana|largest amount|full amount/);
     });
 
     it('skips the payer sentence in a one-member group', () => {
@@ -658,7 +714,7 @@ describe('describeGroupPeriod', () => {
             fmt
         ).join(' ');
         expect(text).toContain('one expense of €2000');
-        expect(text).not.toContain('fronted');
+        expect(text).not.toContain('Ana paid');
         expect(text).toContain('It is all Taxi.');
     });
 });

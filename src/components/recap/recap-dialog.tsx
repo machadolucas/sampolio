@@ -127,6 +127,18 @@ export function RecapDialog({ request, onHide }: { request: RecapRequest | null;
             </p>
             <p className={`text-2xl font-bold break-words ${TONE[card.tone]}`}>{card.headline}</p>
             <p className="text-sm text-muted-foreground">{card.detail}</p>
+            {card.currencyRows && (
+              <ul className="w-full divide-y divide-border text-left text-sm wrap-anywhere">
+                {card.currencyRows.map((row) => (
+                  <li key={row.currency} className="py-2">
+                    <p className="flex flex-wrap justify-between gap-2 font-semibold tabular-nums">
+                      <span>{row.currency}</span><span>{row.spent}</span>
+                    </p>
+                    <p className="text-muted-foreground">{row.detail}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       )}

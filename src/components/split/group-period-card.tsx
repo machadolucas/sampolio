@@ -4,8 +4,8 @@
  * "Last 30 days" summary card for one split group (rendered on /split/[id]
  * between the balance banner and the recurring-rules card).
  *
- * Always-visible: the window's total spend (plus a note when nobody fronted
- * money). The details expander — OPEN by default — carries two CSS mini
+ * Always-visible: the window's total spend and recorded payments.
+ * The details expander carries two CSS mini
  * treemaps side by side, "By category" and "Who paid", laid out by the pure
  * slice-and-dice `computeTreemapLayout` (src/lib/treemap-layout.ts) and tinted
  * with each category's own color / each member's own avatar color, so both read
@@ -18,7 +18,7 @@
  */
 
 import { useMemo, useState } from "react";
-import { format, subDays } from "date-fns";
+import { format, parseISO, subDays } from "date-fns";
 import { MdExpandMore } from "react-icons/md";
 import { useAppContext } from "@/components/layout/app-layout";
 import { UserAvatar } from "@/components/ui/user-avatar";
@@ -31,7 +31,7 @@ import { computeTreemapLayout } from "@/lib/treemap-layout";
 import { describeGroupPeriod } from "@/lib/chart-descriptions";
 import type { SplitExpense, SplitGroup } from "@/types";
 
-/** Days covered by the window, inclusive of today. */
+/** Days covered by the window, inclusive of the supplied cutoff. */
 const WINDOW_DAYS = 30;
 
 /** Categories drawn individually; everything past this folds into "Other". */
@@ -56,15 +56,26 @@ function tilesLabel(tiles: { label: string; share: number }[]): string {
 
 interface GroupPeriodCardProps {
   group: SplitGroup;
-  /** The group's already-loaded rows (any window; the card filters). */
   expenses: SplitExpense[];
+  /** Inclusive reporting cutoff (YYYY-MM-DD). */
+  through: string;
   myUserId: string;
   onOpenExpense: (expenseId: string) => void;
+}
+
+interface PayerTile {
+  key: string;
+  label: string;
+  member: { userId: string; name: string } | null;
+  cents: number;
+  share: number;
+  color: string;
 }
 
 export function GroupPeriodCard({
   group,
   expenses,
+  through,
   myUserId,
   onOpenExpense,
 }: GroupPeriodCardProps) {
@@ -74,15 +85,14 @@ export function GroupPeriodCard({
   const { demoMasked } = useAppContext() ?? {};
 
   const insights = useMemo(() => {
-    const fromDate = format(subDays(new Date(), WINDOW_DAYS - 1), "yyyy-MM-dd");
-    const toDate = format(new Date(), "yyyy-MM-dd");
+    const fromDate = format(subDays(parseISO(through), WINDOW_DAYS - 1), "yyyy-MM-dd");
     return computeGroupPeriodInsights(
       group.members,
       expenses,
       fromDate,
-      toDate,
+      through,
     );
-  }, [group.members, expenses]);
+  }, [group.members, expenses, through]);
 
   const payerIds = useMemo(
     () => insights.paidByMember.map((p) => p.userId),
@@ -132,12 +142,27 @@ export function GroupPeriodCard({
     }));
   }, [insights]);
 
-  // Member tiles: who fronted the money, already desc with a `pct` fraction.
-  const memberTiles = useMemo(() => {
-    const payers = insights.paidByMember;
-    const rects = computeTreemapLayout(payers.map((p) => p.cents));
-    return payers.map((p, i) => ({ ...p, rect: rects[i] }));
-  }, [insights]);
+  const payerTiles = useMemo(() => {
+    const buckets: PayerTile[] = insights.paidByMember.map((p) => ({
+      key: `member:${p.userId}`,
+      label: shortName(p.name, p.userId === myUserId),
+      member: { userId: p.userId, name: p.name },
+      cents: p.cents,
+      share: p.pct,
+      color: getAvatarColor(p.userId),
+    }));
+    const neutral = [
+      { key: "unknown", label: "Payer unknown", cents: insights.unknownPaidCents, color: "#6b7280" },
+      { key: "former", label: "Former members", cents: insights.formerPaidCents, color: "#94a3b8" },
+    ];
+    for (const bucket of neutral) {
+      if (bucket.cents > 0) {
+        buckets.push({ ...bucket, member: null, share: bucket.cents / insights.totalSpendCents });
+      }
+    }
+    const rects = computeTreemapLayout(buckets.map((p) => p.cents));
+    return buckets.map((p, i) => ({ ...p, rect: rects[i] }));
+  }, [insights, myUserId]);
 
   const categoryTreemapLabel = useMemo(
     () => tilesLabel(categoryTiles),
@@ -148,21 +173,11 @@ export function GroupPeriodCard({
     return (
       <div className="rounded-xl border border-border bg-card px-4 py-3 mb-4">
         <p className="text-sm text-muted-foreground">
-          No expenses in the last 30 days.
+          No expenses or settle-up payments in the last 30 days.
         </p>
       </div>
     );
   }
-
-  const payers = insights.paidByMember;
-  const barLabel = payers.length
-    ? payers
-        .map(
-          (p) =>
-            `${shortName(p.name, p.userId === myUserId)} paid ${Math.round(p.pct * 100)}%`,
-        )
-        .join(", ")
-    : "Nobody has fronted money in this period";
 
   return (
     <div className="rounded-xl border border-border bg-card p-4 mb-4">
@@ -176,11 +191,9 @@ export function GroupPeriodCard({
         </span>
       </div>
 
-      {payers.length === 0 && (
+      {insights.settledCents > 0 && (
         <p className="mt-2 text-xs text-muted-foreground">
-          {insights.expenseCount === 0
-            ? `Only settle-up payments in this period (${formatCents(insights.settledCents, group.currency)}).`
-            : "Who fronted the money is not recorded for these expenses."}
+          Settle-up payments {formatCents(insights.settledCents, group.currency)}
         </p>
       )}
 
@@ -205,7 +218,7 @@ export function GroupPeriodCard({
       >
         <div>
           <div className="pt-1 flex flex-col gap-3">
-            {(categoryTiles.length > 0 || payers.length > 0) && (
+            {(categoryTiles.length > 0 || payerTiles.length > 0) && (
               <div className="grid gap-4 sm:grid-cols-2">
                 {categoryTiles.length > 0 && (
                   <div className="min-w-0">
@@ -242,89 +255,90 @@ export function GroupPeriodCard({
                         </div>
                       ))}
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                      {categoryTiles.slice(0, 3).map((t) => (
-                        <span
-                          key={t.key}
-                          className="inline-flex items-center gap-1.5 min-w-0"
+                    <ul className="mt-1.5 space-y-1 text-xs text-muted-foreground">
+                      {insights.topCategories.map((t) => (
+                        <li
+                          key={t.category}
+                          className="flex items-start gap-1.5 min-w-0"
                         >
                           <span
                             aria-hidden
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ background: t.color }}
+                            className="mt-1 h-2 w-2 shrink-0 rounded-full"
+                            style={{ background: getCategoryColor(t.category) }}
                           />
-                          <span className="truncate">{t.label}</span>
-                          <span className="tabular-nums text-muted-foreground">
+                          <span className="min-w-0 flex-1 wrap-anywhere">{t.category}</span>
+                          <span className="shrink-0 tabular-nums">
                             {formatCents(t.cents, group.currency)}
                           </span>
-                        </span>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   </div>
                 )}
 
-                {payers.length > 0 && (
+                {payerTiles.length > 0 && (
                   <div className="min-w-0">
                     <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                       Who paid
                     </div>
                     <div
                       role="img"
-                      aria-label={barLabel}
+                      aria-label={tilesLabel(payerTiles)}
                       className="relative h-24 rounded-lg overflow-hidden"
                     >
-                      {memberTiles.map((p) => (
+                      {payerTiles.map((p) => (
                         <div
-                          key={p.userId}
-                          title={`${shortName(p.name, p.userId === myUserId)} — ${formatCents(p.cents, group.currency)}`}
+                          key={p.key}
+                          title={`${p.label} — ${formatCents(p.cents, group.currency)}`}
                           className="absolute rounded-[3px] border-2 border-border flex items-center justify-center overflow-hidden"
                           style={{
                             left: `${p.rect.x}%`,
                             top: `${p.rect.y}%`,
                             width: `${p.rect.w}%`,
                             height: `${p.rect.h}%`,
-                            background: getAvatarColor(p.userId),
+                            background: p.color,
                           }}
                         >
                           {p.rect.w >= LABEL_MIN_W &&
                             p.rect.h >= LABEL_MIN_H && (
                               <span
                                 className="px-1 text-center text-[10px] font-medium leading-tight truncate"
-                                style={{
-                                  color: contrastTextColor(
-                                    getAvatarColor(p.userId),
-                                  ),
-                                }}
+                                style={{ color: contrastTextColor(p.color) }}
                               >
-                                {shortName(p.name, p.userId === myUserId)}{" "}
-                                {Math.round(p.pct * 100)}%
+                                {p.label} {Math.round(p.share * 100)}%
                               </span>
                             )}
                         </div>
                       ))}
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
-                      {payers.map((p) => (
-                        <span
-                          key={p.userId}
-                          className="inline-flex items-center gap-1.5 min-w-0"
+                    <ul className="mt-1.5 space-y-1 text-xs text-muted-foreground">
+                      {payerTiles.map((p) => (
+                        <li
+                          key={p.key}
+                          className="flex items-center gap-1.5 min-w-0"
                         >
-                          <UserAvatar
-                            userId={p.userId}
-                            name={p.name}
-                            avatarUrl={profiles[p.userId]?.avatarUrl}
-                            size={20}
-                          />
-                          <span className="truncate">
-                            {shortName(p.name, p.userId === myUserId)}
-                          </span>
-                          <span className="tabular-nums text-muted-foreground">
-                            {Math.round(p.pct * 100)}% ·{" "}
+                          {p.member ? (
+                            <UserAvatar
+                              userId={p.member.userId}
+                              name={p.member.name}
+                              avatarUrl={profiles[p.member.userId]?.avatarUrl}
+                              size={20}
+                            />
+                          ) : (
+                            <span
+                              aria-hidden
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ background: p.color }}
+                            />
+                          )}
+                          <span className="min-w-0 flex-1 wrap-anywhere">{p.label}</span>
+                          <span className="shrink-0 tabular-nums">
+                            {Math.round(p.share * 100)}% ·{" "}
                             {formatCents(p.cents, group.currency)}
                           </span>
-                        </span>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   </div>
                 )}
               </div>
@@ -358,9 +372,9 @@ export function GroupPeriodCard({
               ))}
             </ul>
 
-            {insights.hasImportedRows && (
+            {insights.unknownPaidCents > 0 && (
               <p className="text-xs text-muted-foreground">
-                (paid amounts are a lower bound for imported rows)
+                Some expenses have no complete record of who paid.
               </p>
             )}
           </div>

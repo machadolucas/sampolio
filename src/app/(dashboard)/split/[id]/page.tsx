@@ -127,6 +127,12 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
   const [summary, setSummary] = useState<SplitGroupSummary | null>(null);
   const [balances, setBalances] = useState<SplitMemberBalance[]>([]);
   const [expenses, setExpenses] = useState<SplitExpense[]>([]);
+  const [period, setPeriod] = useState<{ through: string; extra: SplitExpense[] } | null>(null);
+  const periodRows = useMemo(() => {
+    if (!period?.extra.length) return expenses;
+    const visible = new Set(expenses.map((row) => row.id));
+    return [...expenses, ...period.extra.filter((row) => !visible.has(row.id))];
+  }, [expenses, period]);
   const [visibleCount, setVisibleCount] = useState(3);
   const [loadingMore, setLoadingMore] = useState(false);
   const [olderFailed, setOlderFailed] = useState(false);
@@ -300,6 +306,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     setLastSeenSnapshot((frozen) => (frozen === undefined ? data.lastSeenAt : frozen));
     if (expenseSeq === expenseReadSeqRef.current) {
       applyExpenses(data.expenses, data.months);
+      setPeriod(data.period);
       setOlderFailed(false);
     }
     if (linkRequest.id !== null) {
@@ -636,6 +643,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
       savedActivityRef.current.delete(row.id);
       setHistory((current) => current?.filter((item) => item.id !== row.id) ?? null);
       setExpenses((current) => current.filter((item) => item.id !== row.id));
+      setPeriod((current) => current && { ...current, extra: current.extra.filter((item) => item.id !== row.id) });
       // A live refresh may already have applied the deletion while the action
       // response was in flight. Refresh the authoritative balances and summary
       // instead of subtracting a second time.
@@ -941,11 +949,11 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
           )}
           <div className="text-lg font-semibold">
             {myNet > 0 ? (
-              <span className="text-green-600 dark:text-green-400">
+              <span className="text-green-800 dark:text-green-400">
                 {isPair ? `${otherName} owes you` : "You're owed"} {formatCents(myNet, group.currency)}
               </span>
             ) : myNet < 0 ? (
-              <span className="text-orange-600 dark:text-orange-400">
+              <span className="text-orange-800 dark:text-orange-400">
                 {isPair ? `You owe ${otherName}` : "You owe"} {formatCents(-myNet, group.currency)}
               </span>
             ) : (
@@ -965,6 +973,9 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
             )}
           </div>
         </div>
+        {period && expenses.some((row) => row.date > period.through) && (
+          <p className="mt-2 text-sm text-muted-foreground">This balance includes future entries.</p>
+        )}
         {!group.isArchived && <ControlGroup aria-label="Shared expense actions" className="mt-3">
           <Button
             label="Add expense"
@@ -1016,14 +1027,15 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
         />
       )}
 
-      {/* Last-30-days snapshot (hidden until the group has any expense) */}
-      {summary && summary.expenseCount > 0 && (
+      {/* Independent of the latest ledger page, including settlement-only periods. */}
+      {period && summary && (summary.expenseCount > 0 || summary.paymentCount > 0) && (
         <GroupPeriodCard
           group={group}
-          expenses={expenses}
+          through={period.through}
+          expenses={periodRows}
           myUserId={myId}
           onOpenExpense={(id) => {
-            const row = expenses.find((e) => e.id === id);
+            const row = periodRows.find((e) => e.id === id);
             if (row?.kind !== "expense") return;
             setEditExpense(row);
             setShowExpense(true);

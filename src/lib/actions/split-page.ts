@@ -3,6 +3,7 @@
 /** Reads for the Split pages, one request each (see dashboard-data.ts for why). */
 
 import { z } from 'zod';
+import { format, subDays } from 'date-fns';
 import { auth } from '@/lib/auth';
 import {
   catchUpGroupRecurrences,
@@ -22,7 +23,7 @@ export interface SplitListData {
   views: SplitGroupView[];
   order?: string[];
   lastSeenAt: Record<string, string>;
-  insights: SplitInsights | null;
+  insights: SplitInsights[] | null;
 }
 
 const INSIGHT_MONTHS = 12;
@@ -37,10 +38,13 @@ export async function getSplitListData(): Promise<ApiResponse<SplitListData>> {
       getSplitInsights(INSIGHT_MONTHS),
     ]);
     const views = await Promise.all(groups.map((g) => getSplitGroupView(g.id)));
+    if (views.some((view) => !view.success || !view.data)) {
+      return { success: false, error: 'Could not load every group. Try again.' };
+    }
     return {
       success: true,
       data: {
-        views: views.flatMap((v) => (v.success && v.data ? [v.data] : [])),
+        views: views.map((view) => view.data!),
         order: prefs?.splitGroupOrder,
         lastSeenAt: prefs?.splitLastSeenAt ?? {},
         insights: insights.success && insights.data ? insights.data : null,
@@ -56,6 +60,8 @@ export interface SplitGroupPageData extends SplitGroupView {
   /** The months `expenses` covers, newest first. */
   months: string[];
   expenses: SplitExpense[];
+  /** Current 30-day window entries not already in the paginated ledger. */
+  period: { through: string; extra: SplitExpense[] };
   /** The requested live entry, or null if absent. Omitted without an entry id. */
   linkedEntry?: SplitExpense | null;
   /** Up to when the user has seen this group; null on the very first visit. */
@@ -93,11 +99,18 @@ export async function getSplitGroupPage(input: z.input<typeof pageSchema>): Prom
     const newestFirst = [...view.data.summary.monthsWithData].reverse();
     const count = alsoMonths.reduce((n, m) => Math.max(n, newestFirst.indexOf(m) + 1), monthCount);
     const months = newestFirst.slice(0, count);
-    const [expenses, linkedEntry] = await Promise.all([
+    const now = new Date();
+    const through = format(now, 'yyyy-MM-dd');
+    const start = format(subDays(now, 29), 'yyyy-MM-dd');
+    const missing = newestFirst.slice(count).filter((m) => m >= start.slice(0, 7) && m <= through.slice(0, 7));
+    const [expenses, linkedEntry, extra] = await Promise.all([
       months.length > 0 ? getSplitExpenses(groupId, months) : { success: true, data: [] },
       entryId ? getSplitEntry(groupId, entryId) : undefined,
+      missing.length ? getSplitExpenses(groupId, missing) : { success: true, data: [] },
     ]);
-    if (!expenses.success || !expenses.data) return { success: false, error: 'Failed to load the expenses' };
+    if (!expenses.success || !expenses.data || !extra.success || !extra.data) {
+      return { success: false, error: 'Failed to load the expenses' };
+    }
     if (linkedEntry && !linkedEntry.success) return { success: false, error: linkedEntry.error };
     return {
       success: true,
@@ -105,6 +118,7 @@ export async function getSplitGroupPage(input: z.input<typeof pageSchema>): Prom
         ...view.data,
         months,
         expenses: expenses.data,
+        period: { through, extra: extra.data.filter((row) => row.date >= start && row.date <= through) },
         ...(linkedEntry && { linkedEntry: linkedEntry.data ?? null }),
         lastSeenAt: prefs?.splitLastSeenAt?.[groupId] ?? null,
         caughtUp: !!caught?.success && !!caught.data?.changed,

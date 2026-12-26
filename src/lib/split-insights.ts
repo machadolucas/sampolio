@@ -3,13 +3,9 @@
 // MONEY IS INTEGER CENTS EVERYWHERE (same convention as split-utils.ts). No I/O,
 // no server imports — deterministic and unit-tested in split-insights.test.ts.
 //
-// Cross-currency note: like the rest of the app, cents in different currencies
-// are summed as-is (no conversion). Aggregate figures therefore carry a
-// "(mixed currencies)" caveat in the UI when more than one currency is present.
-
-import { format, startOfMonth, subMonths } from 'date-fns';
+import { endOfMonth, format, parseISO, startOfMonth, subMonths } from 'date-fns';
 import { suggestSettleUp } from './split-utils';
-import type { Currency, SplitExpense, SplitGroup, SplitMemberBalance } from '@/types';
+import type { Currency, SplitExpense, SplitExpenseItem, SplitGroup, SplitMemberBalance } from '@/types';
 
 /** The viewer's aggregated pairwise position with one other person.
  * `netCents > 0` ⇒ they owe the viewer, `< 0` ⇒ the viewer owes them. */
@@ -69,24 +65,30 @@ export function monthsWindow(monthsBack: number, now: Date = new Date()): string
 
 export interface SplitInsightsGroupInput {
   group: Pick<SplitGroup, 'id' | 'name' | 'emoji' | 'currency' | 'members'>;
-  /** The group's rows that fall inside the window only. */
+  /** All rows from the first report month through the supplied net’s cutoff, including later days of the final month. */
   rows: SplitExpense[];
-  /** summary.netByUserId — the group's cumulative-to-date per-member net. */
+  /** All-ledger net, or the net after subtracting later months excluded from rows. */
   totalNetByUserId: Record<string, number>;
 }
 
 export interface SplitInsights {
+  /** Group ledgers contain later entries outside the report cutoff. */
+  hasLaterEntries?: boolean;
   months: string[];
   groups: { id: string; name: string; emoji?: string; currency: Currency }[];
   /** Union of every group's members, the viewer first. */
   members: { userId: string; name: string }[];
-  currencies: Currency[];
+  currency: Currency;
+  /** Inclusive last day of the report (YYYY-MM-DD). */
+  through: string;
   /** month → groupId → cents (expenses only; payments excluded). */
   spendByGroup: Record<string, Record<string, number>>;
-  /** month → userId → cents actually fronted for expenses that month. */
+  /** month → current group member → exactly attributable payer cents. */
   paidByMember: Record<string, Record<string, number>>;
-  /** month → category → cents (expenses only; blank category ⇒ 'Other'). */
-  spendByCategory: Record<string, Record<string, number>>;
+  unknownPaidByMonth: Record<string, number>;
+  formerPaidByMonth: Record<string, number>;
+  /** Month → category/cents entries. Tuples preserve arbitrary category names over Flight. */
+  spendByCategory: Record<string, [category: string, cents: number][]>;
   /** Every category seen in the window, ranked desc by window total. */
   categories: string[];
   /** month-END running net for the viewer, summed across groups. */
@@ -98,53 +100,50 @@ export interface SplitInsights {
   viewerNetBaseline: number;
 }
 
-/**
- * Build the insights datasets for one viewer over `months`.
- *
- * - **spend**: only `kind === 'expense'` rows, bucketed by `date.slice(0, 7)`,
- *   totalled per group AND per category (a blank/whitespace category ⇒ 'Other').
- * - **paid attribution**: native rows carry `paidBy` shares (exact); imported
- *   rows only know per-member net, so each member is credited `max(0, net)` —
- *   a documented LOWER BOUND (a payer who also consumed shows only their net,
- *   never more), mirroring the imported-row fallback in
- *   `buildSplitBudgetEntries`.
- * - **running net**: each group's baseline just before the window is
- *   `totalNetByUserId[viewer] − Σ(window rows' viewer net)`; the viewer's net is
- *   then accumulated month by month (empty months carry the prior value forward)
- *   and summed across groups. Cross-currency cents are summed as-is.
- */
+/** Payer amounts are usable only when the full expense can be attributed. */
+function exactPayerShares(row: SplitExpenseItem) {
+  const shares = row.paidBy;
+  if (!shares?.length || shares.some((s) => !s.userId || !Number.isSafeInteger(s.amountCents) || s.amountCents <= 0)) {
+    return null;
+  }
+  return shares.reduce((sum, s) => sum + s.amountCents, 0) === row.amountCents ? shares : null;
+}
+
+function addCents(totals: Map<string, number>, key: string, cents: number) {
+  totals.set(key, (totals.get(key) ?? 0) + cents);
+}
+
+/** Rewind the all-ledger net to the start of the report, then replay each
+ * month through the inclusive cutoff. Spend and payer series exclude payments. */
 export function computeSplitInsights(
   viewerId: string,
   inputs: SplitInsightsGroupInput[],
   months: string[],
+  through = months.length ? format(endOfMonth(parseISO(months[months.length - 1])), 'yyyy-MM-dd') : '',
 ): SplitInsights {
+  const currency = inputs[0]?.group.currency ?? 'EUR';
+  if (inputs.some(({ group }) => group.currency !== currency)) {
+    throw new Error('Split insights require one currency');
+  }
   const monthIndex = new Map<string, number>();
   months.forEach((m, i) => monthIndex.set(m, i));
 
-  const spendByGroup: Record<string, Record<string, number>> = {};
-  const paidByMember: Record<string, Record<string, number>> = {};
-  const spendByCategory: Record<string, Record<string, number>> = {};
-  for (const m of months) {
-    spendByGroup[m] = {};
-    paidByMember[m] = {};
-    spendByCategory[m] = {};
-  }
-  /** Window totals per category, used to rank `categories`. */
+  const byGroup = months.map(() => new Map<string, number>());
+  const byMember = months.map(() => new Map<string, number>());
+  const byCategory = months.map(() => new Map<string, number>());
+  const unknownPaid = months.map(() => 0);
+  const formerPaid = months.map(() => 0);
   const categoryTotals = new Map<string, number>();
-
-  // Per-month viewer-net delta summed across groups (index-aligned to months).
-  const viewerDelta = new Array<number>(months.length).fill(0);
-  // Sum of each group's baseline (its net just before the window began).
+  const viewerDelta = months.map(() => 0);
   let baselineSum = 0;
 
   const groupsOut: SplitInsights['groups'] = [];
-  const currencies: Currency[] = [];
   const memberOrder: { userId: string; name: string }[] = [];
   const seenMembers = new Set<string>();
 
   for (const { group, rows, totalNetByUserId } of inputs) {
     groupsOut.push({ id: group.id, name: group.name, emoji: group.emoji, currency: group.currency });
-    if (!currencies.includes(group.currency)) currencies.push(group.currency);
+    const currentMembers = new Set(group.members.map((member) => member.userId));
     for (const m of group.members) {
       if (!seenMembers.has(m.userId)) {
         seenMembers.add(m.userId);
@@ -152,36 +151,35 @@ export function computeSplitInsights(
       }
     }
 
-    let windowViewerNet = 0;
+    baselineSum += totalNetByUserId[viewerId] ?? 0;
     for (const row of rows) {
       const month = row.date.slice(0, 7);
-      const idx = monthIndex.get(month);
+      if (months.length === 0 || month < months[0]) continue;
       const viewerNet = row.netByUserId[viewerId] ?? 0;
-      windowViewerNet += viewerNet;
-      if (idx !== undefined) viewerDelta[idx] += viewerNet;
+      baselineSum -= viewerNet;
+
+      const idx = monthIndex.get(month);
+      if (idx === undefined || row.date > through) continue;
+      viewerDelta[idx] += viewerNet;
 
       if (row.kind !== 'expense') continue;
-      if (idx === undefined) continue;
 
-      spendByGroup[month][group.id] = (spendByGroup[month][group.id] ?? 0) + row.amountCents;
+      addCents(byGroup[idx], group.id, row.amountCents);
 
       const category = normalizeCategory(row.category);
-      spendByCategory[month][category] = (spendByCategory[month][category] ?? 0) + row.amountCents;
-      categoryTotals.set(category, (categoryTotals.get(category) ?? 0) + row.amountCents);
+      addCents(byCategory[idx], category, row.amountCents);
+      addCents(categoryTotals, category, row.amountCents);
 
-      if (row.paidBy && row.paidBy.length > 0) {
-        for (const share of row.paidBy) {
-          paidByMember[month][share.userId] = (paidByMember[month][share.userId] ?? 0) + share.amountCents;
-        }
-      } else {
-        for (const [uid, net] of Object.entries(row.netByUserId)) {
-          const credited = Math.max(0, net); // lower bound for imported rows
-          if (credited > 0) paidByMember[month][uid] = (paidByMember[month][uid] ?? 0) + credited;
-        }
+      const shares = exactPayerShares(row);
+      if (!shares) {
+        unknownPaid[idx] += row.amountCents;
+        continue;
+      }
+      for (const share of shares) {
+        if (currentMembers.has(share.userId)) addCents(byMember[idx], share.userId, share.amountCents);
+        else formerPaid[idx] += share.amountCents;
       }
     }
-
-    baselineSum += (totalNetByUserId[viewerId] ?? 0) - windowViewerNet;
   }
 
   const viewerNetByMonth: Record<string, number> = {};
@@ -198,14 +196,33 @@ export function computeSplitInsights(
     months: [...months],
     groups: groupsOut,
     members,
-    currencies,
-    spendByGroup,
-    paidByMember,
-    spendByCategory,
+    currency,
+    through,
+    spendByGroup: Object.fromEntries(months.map((month, i) => [month, Object.fromEntries(byGroup[i])])),
+    paidByMember: Object.fromEntries(months.map((month, i) => [month, Object.fromEntries(byMember[i])])),
+    unknownPaidByMonth: Object.fromEntries(months.map((month, i) => [month, unknownPaid[i]])),
+    formerPaidByMonth: Object.fromEntries(months.map((month, i) => [month, formerPaid[i]])),
+    spendByCategory: Object.fromEntries(months.map((month, i) => [month, [...byCategory[i]]])),
     categories: rankKeys(categoryTotals),
     viewerNetByMonth,
     viewerNetBaseline: baselineSum,
   };
+}
+
+export function computeSplitInsightsByCurrency(
+  viewerId: string,
+  inputs: SplitInsightsGroupInput[],
+  months: string[],
+  through: string,
+): SplitInsights[] {
+  const byCurrency = new Map<Currency, SplitInsightsGroupInput[]>();
+  for (const input of inputs) {
+    const currency = input.group.currency;
+    const matching = byCurrency.get(currency);
+    if (matching) matching.push(input);
+    else byCurrency.set(currency, [input]);
+  }
+  return [...byCurrency.values()].map((matching) => computeSplitInsights(viewerId, matching, months, through));
 }
 
 /** The bucket label used for blank categories and the bucketed long tail. */
@@ -242,8 +259,8 @@ export function bucketSpendByCategory(
 
   const totals = new Map<string, number>();
   for (const m of months) {
-    for (const [category, cents] of Object.entries(insights.spendByCategory[m] ?? {})) {
-      totals.set(category, (totals.get(category) ?? 0) + cents);
+    for (const [category, cents] of insights.spendByCategory[m] ?? []) {
+      addCents(totals, category, cents);
     }
   }
   const ranked = rankKeys(totals);
@@ -251,7 +268,7 @@ export function bucketSpendByCategory(
   // Nothing to bucket: at most limit + 1 series is already legible.
   if (ranked.length <= limit + 1) {
     const spend: Record<string, Record<string, number>> = {};
-    for (const m of months) spend[m] = { ...(insights.spendByCategory[m] ?? {}) };
+    for (const m of months) spend[m] = Object.fromEntries(insights.spendByCategory[m] ?? []);
     return { months, categories: ranked, spend };
   }
 
@@ -259,14 +276,67 @@ export function bucketSpendByCategory(
   const keptSet = new Set(kept);
   const spend: Record<string, Record<string, number>> = {};
   for (const m of months) {
-    const row: Record<string, number> = {};
-    for (const [category, cents] of Object.entries(insights.spendByCategory[m] ?? {})) {
+    const row = new Map<string, number>();
+    for (const [category, cents] of insights.spendByCategory[m] ?? []) {
       const key = keptSet.has(category) ? category : OTHER_CATEGORY;
-      row[key] = (row[key] ?? 0) + cents;
+      addCents(row, key, cents);
     }
-    spend[m] = row;
+    spend[m] = Object.fromEntries(row);
   }
   return { months, categories: [...kept, OTHER_CATEGORY], spend };
+}
+
+export interface SplitSpendSeries {
+  key: string;
+  label: string;
+  values: number[];
+  kind: 'category' | 'group' | 'member' | 'unknown' | 'former';
+}
+
+/** Match chart and text breakdowns, including unique legend labels. */
+export function splitSpendSeries(
+  insights: SplitInsights,
+  mode: 'category' | 'member' | 'group',
+): SplitSpendSeries[] {
+  const { months } = insights;
+  function series(kind: SplitSpendSeries['kind'], key: string, label: string, matrix: Record<string, Record<string, number>>): SplitSpendSeries {
+    return {
+      kind,
+      key,
+      label,
+      values: months.map((month) => {
+        const row = matrix[month];
+        return row && Object.hasOwn(row, key) ? row[key] : 0;
+      }),
+    };
+  }
+
+  if (mode === 'category') {
+    const { categories, spend } = bucketSpendByCategory(insights);
+    return categories.map((category) => series('category', category, category, spend))
+      .filter(({ values }) => values.some((value) => value > 0));
+  }
+  const data = mode === 'group'
+    ? insights.groups.map(({ id, name }) => series('group', id, name, insights.spendByGroup))
+    : insights.members.map(({ userId, name }) => series('member', userId, name, insights.paidByMember));
+  const visible = data.filter(({ values }) => values.some((value) => value > 0));
+  const payerBuckets: SplitSpendSeries[] = [
+    { key: 'unknown', label: 'Payer unknown', kind: 'unknown', values: months.map((month) => insights.unknownPaidByMonth[month] ?? 0) },
+    { key: 'former', label: 'Former members', kind: 'former', values: months.map((month) => insights.formerPaidByMonth[month] ?? 0) },
+  ];
+  const neutral = mode === 'member' ? payerBuckets.filter(({ values }) => values.some((value) => value > 0)) : [];
+
+  const used = new Set(neutral.map(({ label }) => label));
+  const reserved = new Set(visible.map(({ label }) => label));
+  for (const entry of visible) {
+    const name = entry.label;
+    let suffix = 2;
+    while (used.has(entry.label) || (entry.label !== name && reserved.has(entry.label))) {
+      entry.label = `${name} (${suffix++})`;
+    }
+    used.add(entry.label);
+  }
+  return [...visible, ...neutral];
 }
 
 // ---------------------------------------------------------------------------
@@ -279,29 +349,22 @@ export interface GroupPeriodInsights {
   expenseCount: number;
   /** Payments recorded in the window (never counted as spend). */
   settledCents: number;
-  /** Who fronted money, desc by cents; zero-cent members are omitted.
-   * `pct` is a FRACTION (0..1) of the window's total fronted amount. */
+  /** Current members who fronted money, descending by cents.
+   * `pct` is a fraction of all spend, including unknown and former payers. */
   paidByMember: { userId: string; name: string; cents: number; pct: number }[];
-  /** Every in-window category, desc by cents (the UI shows the leading few). */
+  unknownPaidCents: number;
+  formerPaidCents: number;
+  /** Every in-window category, descending by cents. */
   topCategories: { category: string; cents: number; count: number }[];
   /** The three largest single expenses in the window, desc by cents. */
   topExpenses: { id: string; title: string; category: string; cents: number; date: string }[];
-  /** True when an in-window expense came from an import (no `paidBy`), so the
-   * paid attribution is a documented LOWER BOUND. */
-  hasImportedRows: boolean;
 }
 
 /**
  * Summarize ONE group's rows over an inclusive `[fromDate, toDate]` day window
  * ('YYYY-MM-DD', compared lexicographically — the format sorts correctly).
  *
- * Paid attribution follows the same rule as `computeSplitInsights`: native rows
- * use their exact `paidBy` shares, while imported rows only know per-member net
- * and credit each member `max(0, net)` — a LOWER BOUND (a payer who also
- * consumed shows only their net, never the full amount they fronted).
- * `hasImportedRows` lets the UI say so.
- *
- * Payments contribute to `settledCents` only. A blank category ⇒ 'Other'.
+ * Payments contribute to `settledCents` only.
  */
 export function computeGroupPeriodInsights(
   members: { userId: string; name: string }[],
@@ -309,12 +372,13 @@ export function computeGroupPeriodInsights(
   fromDate: string,
   toDate: string,
 ): GroupPeriodInsights {
-  const nameOf = (userId: string) => members.find((m) => m.userId === userId)?.name ?? 'Member';
+  const memberNames = new Map(members.map(({ userId, name }) => [userId, name]));
 
   let totalSpendCents = 0;
   let expenseCount = 0;
   let settledCents = 0;
-  let hasImportedRows = false;
+  let unknownPaidCents = 0;
+  let formerPaidCents = 0;
   const paidCents = new Map<string, number>();
   const categoryCents = new Map<string, number>();
   const categoryCount = new Map<string, number>();
@@ -332,28 +396,24 @@ export function computeGroupPeriodInsights(
     expenseCount++;
 
     const category = normalizeCategory(row.category);
-    categoryCents.set(category, (categoryCents.get(category) ?? 0) + row.amountCents);
-    categoryCount.set(category, (categoryCount.get(category) ?? 0) + 1);
+    addCents(categoryCents, category, row.amountCents);
+    addCents(categoryCount, category, 1);
     expenseRows.push({ id: row.id, title: row.title, category, cents: row.amountCents, date: row.date });
 
-    if (row.paidBy && row.paidBy.length > 0) {
-      for (const share of row.paidBy) {
-        paidCents.set(share.userId, (paidCents.get(share.userId) ?? 0) + share.amountCents);
-      }
-    } else {
-      hasImportedRows = true;
-      for (const [userId, net] of Object.entries(row.netByUserId)) {
-        const credited = Math.max(0, net); // lower bound for imported rows
-        if (credited > 0) paidCents.set(userId, (paidCents.get(userId) ?? 0) + credited);
-      }
+    const shares = exactPayerShares(row);
+    if (!shares) {
+      unknownPaidCents += row.amountCents;
+      continue;
+    }
+    for (const share of shares) {
+      if (memberNames.has(share.userId)) addCents(paidCents, share.userId, share.amountCents);
+      else formerPaidCents += share.amountCents;
     }
   }
 
-  const totalPaid = [...paidCents.values()].reduce((s, v) => s + v, 0);
   const paidByMember = [...paidCents.entries()]
-    .filter(([, cents]) => cents !== 0)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([userId, cents]) => ({ userId, name: nameOf(userId), cents, pct: totalPaid > 0 ? cents / totalPaid : 0 }));
+    .map(([userId, cents]) => ({ userId, name: memberNames.get(userId) ?? 'Member', cents, pct: totalSpendCents > 0 ? cents / totalSpendCents : 0 }));
 
   const topCategories = [...categoryCents.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -363,5 +423,5 @@ export function computeGroupPeriodInsights(
     .sort((a, b) => b.cents - a.cents || (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id.localeCompare(b.id)))
     .slice(0, 3);
 
-  return { totalSpendCents, expenseCount, settledCents, paidByMember, topCategories, topExpenses, hasImportedRows };
+  return { totalSpendCents, expenseCount, settledCents, paidByMember, unknownPaidCents, formerPaidCents, topCategories, topExpenses };
 }

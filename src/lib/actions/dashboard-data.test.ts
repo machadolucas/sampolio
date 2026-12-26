@@ -4,6 +4,7 @@ import { addMonths, format } from 'date-fns';
 vi.mock('@/lib/auth', () => ({ auth: vi.fn() }));
 vi.mock('@/lib/db/cached', () => ({
   cachedGetAccounts: vi.fn(),
+  cachedGetSplitGroupsForUser: vi.fn(),
   cachedGetGoals: vi.fn(),
   cachedGetLatestCompletedSession: vi.fn(),
   cachedGetMortgagesForUser: vi.fn(async () => []),
@@ -22,18 +23,17 @@ vi.mock('@/lib/actions/bank', () => ({
   getHomeBankGlance: vi.fn(),
 }));
 vi.mock('@/lib/actions/split-groups', () => ({
-  getMySplitGroups: vi.fn(),
   getSplitActivity: vi.fn(),
   getSplitGroupView: vi.fn(),
 }));
 
 import { auth } from '@/lib/auth';
-import { cachedGetAccounts, cachedGetGoals, cachedGetLatestCompletedSession, cachedGetUserPreferences } from '@/lib/db/cached';
+import { cachedGetAccounts, cachedGetSplitGroupsForUser, cachedGetGoals, cachedGetLatestCompletedSession, cachedGetUserPreferences } from '@/lib/db/cached';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { gatherWealthInputs, gatherWealthWithHistory, WealthInputError } from '@/lib/wealth-inputs';
 import { getBudgets } from '@/lib/actions/budgets';
 import { getBankConnectionsNeedingAttention, getHomeBankGlance } from '@/lib/actions/bank';
-import { getMySplitGroups, getSplitActivity, getSplitGroupView } from '@/lib/actions/split-groups';
+import { getSplitActivity, getSplitGroupView } from '@/lib/actions/split-groups';
 import { getGoalsPageData, getHomeData, getOverviewData } from './dashboard-data';
 import { createMockAccount } from '@/test/mocks';
 import type { WealthInputs } from '@/lib/wealth-assembly';
@@ -52,7 +52,7 @@ beforeEach(() => {
   vi.mocked(getBudgets).mockResolvedValue({ success: true, data: [] });
   vi.mocked(getBankConnectionsNeedingAttention).mockResolvedValue({ success: true, data: [] });
   vi.mocked(getHomeBankGlance).mockResolvedValue({ success: true, data: [] });
-  vi.mocked(getMySplitGroups).mockResolvedValue({ success: true, data: [] });
+  vi.mocked(cachedGetSplitGroupsForUser).mockResolvedValue([]);
   vi.mocked(getSplitActivity).mockResolvedValue({ success: true, data: [] });
 });
 
@@ -162,11 +162,24 @@ describe('getHomeData', () => {
 
   it('builds split lines from the group views and keeps other parts when one fails', async () => {
     vi.mocked(cachedGetAccounts).mockRejectedValue(new Error('disk'));
-    vi.mocked(getMySplitGroups).mockResolvedValue({ success: true, data: [{ id: 'grp', currency: 'EUR', members: [] }] as never });
-    vi.mocked(getSplitGroupView).mockResolvedValue({ success: true, data: { balances: [{ userId: 'alex', name: 'Alex', netCents: 700 }] } as never });
+    const group = { id: 'grp', currency: 'EUR', members: [] };
+    vi.mocked(cachedGetSplitGroupsForUser).mockResolvedValue([group] as never);
+    vi.mocked(getSplitGroupView).mockResolvedValue({ success: true, data: { group, balances: [{ userId: 'alex', name: 'Alex', netCents: 700 }] } as never });
     const res = await getHomeData();
     expect(res.success).toBe(true);
     expect(res.data?.glance).toBeNull();
     expect(res.data?.splitGroups).toEqual([{ group: { id: 'grp', currency: 'EUR', members: [] }, balances: [{ userId: 'alex', name: 'Alex', netCents: 700 }] }]);
+  });
+
+  it('keeps outstanding archived balances and flags failed group reads instead of showing zero', async () => {
+    vi.mocked(cachedGetAccounts).mockResolvedValue([]);
+    const groups = ['closed', 'open'].map((id) => ({ id, currency: 'EUR', members: [], isArchived: true }));
+    vi.mocked(cachedGetSplitGroupsForUser).mockResolvedValue(groups as never);
+    vi.mocked(getSplitGroupView).mockImplementation(async (id) => ({
+      success: true, data: { group: groups.find((g) => g.id === id), balances: [{ userId: 'alex', netCents: id === 'open' ? 100 : 0 }] } as never,
+    }));
+    expect((await getHomeData()).data?.splitGroups.map(({ group }) => group.id)).toEqual(['open']);
+    vi.mocked(getSplitGroupView).mockResolvedValueOnce({ success: false });
+    expect((await getHomeData()).data).toMatchObject({ splitGroups: [], splitGroupsFailed: true });
   });
 });
