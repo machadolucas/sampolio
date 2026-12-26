@@ -16,7 +16,6 @@ import {
   matchCardPaymentsWithFingerprints,
   type CardPaymentMatch,
   type CardPaymentSource,
-  type CashDebitInput,
 } from '@/lib/bank/card-payment-match';
 
 /**
@@ -220,17 +219,7 @@ export function calculateRetrospective(input: RetrospectiveInput): MonthlyProjec
   // yields an empty map ⇒ plain counterparty grouping.
   let matches = new Map<string, CardPaymentMatch>();
   if (input.cardPayments && input.cardPayments.length > 0) {
-    const allDebits: CashDebitInput[] = [];
-    for (const t of transactions) {
-      if (t.status !== 'booked' || t.amount >= 0) continue;
-      allDebits.push({
-        id: t.id,
-        bookingDate: t.bookingDate,
-        amount: t.amount,
-        counterpartyName: t.counterpartyName,
-        remittanceInfo: t.remittanceInfo,
-      });
-    }
+    const allDebits = transactions.filter((t) => t.status === 'booked' && t.amount < 0);
     matches = matchCardPaymentsWithFingerprints(allDebits, input.cardPayments);
   }
 

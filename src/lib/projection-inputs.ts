@@ -48,8 +48,8 @@ import { calculateMortgageProjection, getMortgageStartDate } from '@/lib/mortgag
 import { computeBudgetTransfers, hydrateBudgetFundingFromTrips, tripIdsFundedByActiveBudgets } from '@/lib/budget-utils';
 import { goalInjectsIntoCashflow } from '@/lib/goal-utils';
 import { calculatePerDiem } from '@/lib/per-diem-utils';
-import { computeCardBilling, getOpenCycleMonths, toCardTxn, isCardPayment } from '@/lib/bank/card-billing';
-import type { CardPaymentSource } from '@/lib/bank/card-payment-match';
+import { computeCardBilling, getOpenCycleMonths, toCardTxn } from '@/lib/bank/card-billing';
+import { bookedCardPaymentCredits, type CardPaymentSource } from '@/lib/bank/card-payment-match';
 import {
   liveAnchorAsOf,
   anchorMonthActuals,
@@ -294,10 +294,7 @@ export async function getCardPaymentSourcesForAccount(
       cardLinks.map(async ({ link, aspspName }) => {
         const txs = await bankData.ledger(link.id);
         const cardName = link.customName || link.name || `${aspspName} card`;
-        const credits = txs
-          .filter((t) => t.status === 'booked' && isCardPayment(toCardTxn(t)))
-          .map((t) => ({ date: t.bookingDate.slice(0, 10), amount: Math.abs(t.amount) }));
-        return { linkId: link.id, cardName, credits } as CardPaymentSource;
+        return { linkId: link.id, cardName, credits: bookedCardPaymentCredits(txs) };
       })
     );
     return sources.filter((s) => s.credits.length > 0);

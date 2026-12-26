@@ -50,6 +50,24 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
+test('Plan Check shows uncategorized bank spending without a positive verdict', async ({ page }) => {
+  await page.goto('/overview');
+  await expect(page.getByRole('heading', { name: /Plan vs reality/ })).toBeVisible();
+  const months = page.getByRole('group', { name: 'Comparison month' });
+  await expect(months).toBeVisible();
+  for (const button of await months.getByRole('button').all()) {
+    const box = await button.boundingBox();
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+  }
+  await months.getByRole('button').last().click();
+  await expect(page.getByText('Uncategorized spending', { exact: true })).toBeVisible();
+  await expect(page.getByText('Everything was on plan.')).toHaveCount(0);
+  await check(page, 'plan-check');
+  await months.getByRole('button').first().click();
+  await expect(page.getByText('Uncategorized spending', { exact: true })).toHaveCount(0);
+});
+
 test('a deleted goal comes back with Undo', async ({ page }) => {
   const name = `Synthetic undo ${project()}`;
   await page.goto('/goals');

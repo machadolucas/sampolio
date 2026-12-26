@@ -74,9 +74,99 @@ describe('findOwnTransfers', () => {
     const purchase = tx(-20, 'Shop', { merchantCategoryCode: '5411' });
     expect(findOwnTransfers([ledger('cash', [purchase]), ledger('savings', [tx(20, 'Sam')])]).size).toBe(0);
   });
+
+  it('keeps a purchase when the bank supplied only the reporting account number', () => {
+    const purchase = tx(-34, 'Market', { counterpartyAccount: 'fi00 1111', merchantCategoryCode: '5411' });
+    const cash = ledger('cash', [purchase], { iban: 'FI001111' });
+    expect(buildSpendingEntries([cash], guessOnly).map((e) => e.txId)).toEqual([purchase.id]);
+  });
+
+  it('does not pair a third-party payment with income on another account', () => {
+    const rent = tx(-200, 'Landlord', { counterpartyAccount: 'FI00 3333' });
+    const pay = tx(200, 'Employer', { counterpartyAccount: 'FI00 4444' });
+    for (const [debit, credit] of [[rent, pay], [rent, tx(200, 'Salary')], [tx(-200, 'Rent'), pay]]) {
+      expect(findOwnTransfers([
+        ledger('cash', [debit], { iban: 'FI001111' }),
+        ledger('savings', [credit], { iban: 'FI002222' }),
+      ])).toEqual(new Set());
+    }
+  });
+
+  it('requires two different accounts and two booked rows in one currency for inference', () => {
+    const cash = ledger('cash', [tx(-200, 'Shop')], { iban: 'FI001111' });
+    for (const other of [
+      ledger('copy', [tx(200, 'Other')], { iban: 'fi00 1111' }),
+      ledger('usd', [tx(200, 'Other', { currency: 'USD' })]),
+      ledger('pending', [tx(200, 'Other', { status: 'pending' })]),
+      ledger('unknown', [tx(200, 'Other', { status: 'other' })]),
+    ]) expect(findOwnTransfers([cash, other])).toEqual(new Set());
+  });
+
+  it('uses the closest unambiguous pair regardless of ledger order and retains tied purchases', () => {
+    const latest = tx(-200, 'Transfer');
+    const early = tx(-200, 'Groceries', { bookingDate: '2026-05-08' });
+    const credit = tx(200, 'Transfer');
+    const ledgers = [ledger('a', [early]), ledger('b', [latest]), ledger('c', [credit])];
+    expect(findOwnTransfers(ledgers)).toEqual(new Set([latest.id, credit.id]));
+    expect(findOwnTransfers(ledgers.reverse())).toEqual(new Set([latest.id, credit.id]));
+    expect(findOwnTransfers([...ledgers, ledger('d', [tx(-200, 'Other')])])).toEqual(new Set());
+  });
+
+  it('prefers one-sided own IBAN evidence over a closer coincidence', () => {
+    const debit = tx(-200, 'Transfer', { bookingDate: '2026-05-08' });
+    const credit = tx(200, 'Transfer', { counterpartyAccount: 'FI00 1111' });
+    expect(findOwnTransfers([
+      ledger('a', [debit], { iban: 'FI001111' }),
+      ledger('b', [credit], { iban: 'FI002222' }),
+      ledger('c', [tx(-200, 'Cafe')], { iban: 'FI003333' }),
+    ])).toEqual(new Set([debit.id, credit.id]));
+  });
+
+  it('does not use a savings transfer or merchant purchase to learn a card payment', () => {
+    const savings = tx(-150, 'Savings', { counterpartyAccount: 'FI002222' });
+    const shop = tx(-150, 'Market', { merchantCategoryCode: '5411' });
+    const bill = tx(-150, 'Bank', { bookingDate: '2026-05-08' });
+    const settlement = tx(150, undefined);
+    const found = findOwnTransfers([
+      ledger('cash', [savings, shop, bill], { iban: 'FI001111' }),
+      ledger('savings', [], { iban: 'FI002222' }),
+      ledger('card', [settlement], { accountRole: 'credit-card' }),
+    ]);
+    expect(found).toEqual(new Set([savings.id, bill.id, settlement.id]));
+  });
+
+  it('reserves the settlement for a payment to the card IBAN before inferring another debit', () => {
+    const shop = tx(-150, 'Market');
+    const bill = tx(-150, 'Bank', { counterpartyAccount: 'FI00 2222', bookingDate: '2026-05-08' });
+    const settlement = tx(150, undefined);
+    const ledgers = [
+      ledger('cash', [shop, bill], { iban: 'FI001111' }),
+      ledger('card', [settlement], { iban: 'FI002222', accountRole: 'credit-card' }),
+    ];
+    expect(buildSpendingEntries(ledgers, guessOnly).map((e) => e.txId)).toEqual([shop.id]);
+  });
 });
 
 describe('buildSpendingEntries', () => {
+  it('does not suppress a cash purchase for a foreign or pending card payment of the same size', () => {
+    const purchase = tx(-120, 'Shop');
+    for (const payment of [tx(120, undefined, { currency: 'USD' }), tx(120, undefined, { status: 'pending' })]) {
+      const entries = buildSpendingEntries([
+        ledger('cash', [purchase]),
+        ledger('card', [payment], { accountRole: 'credit-card' }),
+      ], guessOnly);
+      expect(entries.map((e) => e.txId)).toEqual([purchase.id]);
+    }
+  });
+
+  it('does not treat unrelated credits as refunds based on a generic label, another currency or an ignored debit', () => {
+    const unnamed = tx(-30, undefined);
+    const purchase = tx(-80, 'Shop');
+    const rows = [unnamed, tx(30, undefined), purchase, tx(20, 'Shop', { currency: 'USD' }),
+      tx(-40, 'Market', { status: 'other' }), tx(40, 'Market')];
+    expect(buildSpendingEntries([ledger('cash', rows)], guessOnly).map((e) => e.txId)).toEqual([unnamed.id, purchase.id]);
+  });
+
   it("counts a card's purchases once and leaves the bill payment out", () => {
     const purchases = [tx(-60, 'Prisma', { bookingDate: '2026-05-02' }), tx(-40, 'Neste', { bookingDate: '2026-05-03' })];
     const entries = buildSpendingEntries(

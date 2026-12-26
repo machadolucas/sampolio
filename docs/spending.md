@@ -19,10 +19,16 @@ current-month actuals, the retrospective and the Plan check. It never rejects: a
 read falls back to guessing, because losing a category must not lose the bank rows behind
 a forecast.
 
-`buildSpendingEntries` turns every non-excluded ledger into purchases and refunds. Left out:
-transfers between the user's own accounts (`findOwnTransfers`: own IBANs, card-bill payments
-through `card-payment-match.ts`, and equal amounts within three days), and money coming in
-from anyone the user never paid. A refund lowers its category. `myShare` holds the viewer's
+`buildSpendingEntries` turns every non-excluded ledger into purchases and refunds.
+`findOwnTransfers` excludes payments to another linked IBAN. The reporting account's
+own IBAN alone is inconclusive. Inferred cash transfers require two booked rows on
+different accounts, opposite amounts in the same currency within three days, no merchant
+codes and no conflicting account numbers. Each side must uniquely prefer the other,
+weighing account evidence before date proximity. Card payments use the matcher in
+[bank-sync.md](bank-sync.md) §10, giving payments to a known card IBAN first claim on
+its settlement. A cash credit counts as a refund only if a purchase shares its currency
+and merchant key from a name or remittance. A refund lowers its category.
+`myShare` holds the viewer's
 own part of a purchase shared in Split, whoever split it (on a joint account that can be the
 other member, [features.md](features.md) §1); `onlyMyShare` applies it.
 

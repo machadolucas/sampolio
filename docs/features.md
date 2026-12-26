@@ -1150,12 +1150,10 @@ current-vs-modified delta view on top, plus:
   (`src/lib/forecast-vs-actual.ts`, pure/tested) joins the *recurring* part of the
   current plan (one-off planned items and injected card/mortgage/budget lines
   excluded; past forecasts aren't stored) with the last retrospective month's actuals
-  by category — actual lines re-categorized from merchant names via
-  `guessItemCategory`, card-settlement lines dropped symmetrically with the plan side.
-  Top-4 off-plan rows render worded verdicts ("€X more/less than planned"), a bullet
-  bar (actual fill, plan tick) and expand to the actual merchant lines; on-plan count
-  and unmatched-spend footers close the view (`onPlanTolerance` = max(€5, 3% of
-  planned)). **This month**: `summarizeMonthProgress` over the actualized current
+  by spending category, falling back to merchant-name guesses. The comparison
+  excludes card settlements and shows positive uncategorized spending separately.
+  Without a categorized baseline or with only uncategorized spending, the card
+  avoids a verdict. See `src/app/(dashboard)/overview/AGENTS.md` for row rules. **This month**: `summarizeMonthProgress` over the actualized current
   month — "€X of €Y" progress per category, never judged, expanding to per-item
   paid/"€X left" tags. Hidden only when there's neither a retrospective nor an
   actualized month.

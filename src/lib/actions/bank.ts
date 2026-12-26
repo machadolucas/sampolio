@@ -29,13 +29,13 @@ import {
   cachedGetUserPreferences,
 } from '@/lib/db/cached';
 import { getLinkedCashBankTransactions } from '@/lib/projection-inputs';
-import { matchCardPaymentsWithFingerprints } from '@/lib/bank/card-payment-match';
+import { bookedCardPaymentCredits, matchCardPaymentsWithFingerprints } from '@/lib/bank/card-payment-match';
 import { beginConnection, beginReconnect } from '@/lib/bank/connect';
 import { runSync } from '@/lib/bank/sync';
 import { redactBankError } from '@/lib/bank/client';
 import { psuContextFrom } from '@/lib/bank/psu-context';
 import { getAspspDetailsCached } from '@/lib/bank/aspsp-info';
-import { computeCardBilling, statementCloseOnOrBefore, transactionsForCycle, toCardTxn, isCardPayment, isCardCycleSpend } from '@/lib/bank/card-billing';
+import { computeCardBilling, statementCloseOnOrBefore, transactionsForCycle, toCardTxn, isCardCycleSpend } from '@/lib/bank/card-billing';
 import { isBankFeatureConfigured, MIN_MANUAL_REFRESH_INTERVAL_MS } from '@/lib/bank/constants';
 import {
   getConsentExpiryInfo,
@@ -582,29 +582,19 @@ export async function getCardStatementBreakdownForAccount(
         // bills anchored to statement due dates near "now", so an arbitrary past
         // `yearMonth` gets nothing above. Reconstruct the month's card payments
         // exactly the way the retrospective line does — by matching this card's
-        // settlement credits against the CASH ledger's debits (±4 days, plus
-        // fingerprint learning). Because the card-side credit often books a day
-        // or two after the cash debit — possibly in the NEXT month for a
-        // month-end payment — bucketing by credit month would miss it. Matching
+        // settlement credits against the CASH ledger's debits (same currency,
+        // ±4 days, plus fingerprint learning). The card-side credit often books
+        // a day or two later, possibly in the next month, so bucketing by credit
+        // month would miss it. Matching
         // runs over ALL booked debits (not just the requested month's) so the
         // fingerprint learned from a recent settlement propagates to an older
         // month whose card ledger no longer serves the settlement credit; the
         // matched debits are then filtered down to `yearMonth`.
         if (!emitted) {
-          const credits = txs
-            .filter((t) => t.status === 'booked' && isCardPayment(toCardTxn(t)))
-            .map((t) => ({ date: t.bookingDate.slice(0, 10), amount: Math.abs(t.amount) }));
+          const credits = bookedCardPaymentCredits(txs);
           if (credits.length > 0) {
             const cashTxs = await getCashTxs();
-            const allDebits = cashTxs
-              .filter((t) => t.status === 'booked' && t.amount < 0)
-              .map((t) => ({
-                id: t.id,
-                bookingDate: t.bookingDate,
-                amount: t.amount,
-                counterpartyName: t.counterpartyName,
-                remittanceInfo: t.remittanceInfo,
-              }));
+            const allDebits = cashTxs.filter((t) => t.status === 'booked' && t.amount < 0);
             const matches = matchCardPaymentsWithFingerprints(allDebits, [{ linkId: link.id, cardName, credits }]);
             const matchedDebits = allDebits.filter(
               (d) => matches.has(d.id) && d.bookingDate.slice(0, 7) === yearMonth

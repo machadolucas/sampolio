@@ -355,7 +355,7 @@ are untouched.
   `bank-actual:{accountId}:{yearMonth}:{kind}:{name}`; `source: 'bank-actual'`.
 - **Card-payment collapse** (optional `cardPayments` input, gathered by
   `getCardPaymentSourcesForAccount` in `projection-inputs.ts`): a debit matching one of
-  the account's cards' settlement credits — exact cents, booking dates within ±4 days
+  the account's cards' booked settlement credits — same currency, exact cents and booking dates within ±4 days
   (`matchCardPaymentsWithFingerprints` over `matchCardPayments`,
   `src/lib/bank/card-payment-match.ts`, pure/greedy/one-to-one; exact matches also teach
   fingerprints for older months — [bank-sync.md](bank-sync.md) §10) —

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { calculateRetrospective } from './retrospective';
 import type { BankTransaction } from '@/types';
 import type { ProjectionAnchor } from './projection';
+import type { CardPaymentSource } from './bank/card-payment-match';
 
 // Anchor = the forecast's first month (normally the current month, re-based on the
 // latest bank-sync snapshot). The retrospective sits to the left of it.
@@ -145,8 +146,8 @@ describe('calculateRetrospective', () => {
       tx({ bookingDate: '2026-05-30', amount: -1450.00, counterpartyName: 'Example Bank Retail Oyj' }),
     ];
     // The matching settlement credit on the CARD ledger, a couple days later.
-    const cardPayments = [
-      { linkId: 'card-op', cardName: 'OP Card', credits: [{ date: '2026-06-01', amount: 1450.00 }] },
+    const cardPayments: CardPaymentSource[] = [
+      { linkId: 'card-op', cardName: 'OP Card', credits: [{ date: '2026-06-01', amount: 1450.00, currency: 'EUR' }] },
     ];
     const [month] = calculateRetrospective({ accountId: 'acc-1', transactions, anchor, cardPayments });
 
@@ -172,13 +173,13 @@ describe('calculateRetrospective', () => {
       tx({ bookingDate: '2026-05-05', amount: -300, counterpartyName: 'Example Bank Retail Oyj' }),
       tx({ bookingDate: '2026-05-25', amount: -700, counterpartyName: 'Example Bank Retail Oyj' }),
     ];
-    const cardPayments = [
+    const cardPayments: CardPaymentSource[] = [
       {
         linkId: 'card-op',
         cardName: 'OP Card',
         credits: [
-          { date: '2026-05-06', amount: 300 },
-          { date: '2026-05-26', amount: 700 },
+          { date: '2026-05-06', amount: 300, currency: 'EUR' },
+          { date: '2026-05-26', amount: 700, currency: 'EUR' },
         ],
       },
     ];
@@ -189,13 +190,15 @@ describe('calculateRetrospective', () => {
     expect(month.totalExpenses).toBe(1000);
   });
 
-  it('leaves debits untouched when no card settlement matches', () => {
+  it.each([
+    { date: '2026-06-01', amount: 100, currency: 'EUR' },
+    { date: '2026-06-01', amount: 1450.00, currency: 'USD' },
+  ] as const)('leaves a debit untouched with a nonmatching settlement of $amount $currency', (credit) => {
     const transactions = [
       tx({ bookingDate: '2026-05-30', amount: -1450.00, counterpartyName: 'Example Bank Retail Oyj' }),
     ];
-    const cardPayments = [
-      // Wrong amount → no match.
-      { linkId: 'card-op', cardName: 'OP Card', credits: [{ date: '2026-06-01', amount: 100 }] },
+    const cardPayments: CardPaymentSource[] = [
+      { linkId: 'card-op', cardName: 'OP Card', credits: [credit] },
     ];
     const [month] = calculateRetrospective({ accountId: 'acc-1', transactions, anchor, cardPayments });
     expect(month.expenseBreakdown.find((i) => i.source === 'credit-card')).toBeUndefined();
@@ -226,8 +229,8 @@ describe('calculateRetrospective', () => {
     ];
     // Only ONE settlement credit is served by the card ledger (July-side, a
     // couple days after the May cash debit).
-    const cardPayments = [
-      { linkId: 'card-one', cardName: 'Card One', credits: [{ date: '2026-06-01', amount: 840.00 }] },
+    const cardPayments: CardPaymentSource[] = [
+      { linkId: 'card-one', cardName: 'Card One', credits: [{ date: '2026-06-01', amount: 840.00, currency: 'EUR' }] },
     ];
     const months = calculateRetrospective({ accountId: 'acc-1', transactions, anchor, cardPayments });
     const april = months.find((m) => m.yearMonth === '2026-04')!;
@@ -268,8 +271,8 @@ describe('calculateRetrospective', () => {
       }),
       tx({ bookingDate: '2026-05-05', amount: 2500, counterpartyName: 'Employer' }),
     ];
-    const cardPayments = [
-      { linkId: 'card-one', cardName: 'Card One', credits: [{ date: '2026-06-02', amount: 840.00 }] },
+    const cardPayments: CardPaymentSource[] = [
+      { linkId: 'card-one', cardName: 'Card One', credits: [{ date: '2026-06-02', amount: 840.00, currency: 'EUR' }] },
     ];
     const months = calculateRetrospective({ accountId: 'acc-1', transactions, anchor, cardPayments });
     expect(months).toHaveLength(1); // June itself is never emitted

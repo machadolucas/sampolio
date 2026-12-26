@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Tag } from "@/components/ui/tag";
 import {
@@ -18,25 +18,19 @@ import {
 } from "@/lib/constants";
 import { plainTerm, helpText } from "@/lib/plain-language";
 import { getCurrentYearMonth } from "@/lib/projection";
+import { UNCATEGORIZED } from "@/lib/spending";
 import { HelpHint } from "@/components/ui/help-hint";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useTheme } from "@/components/providers/theme-provider";
 import { useAppContext } from "@/components/layout/app-layout";
 import type { Currency, MonthlyProjection, ProjectionLineItem } from "@/types";
-import { MdCheckCircleOutline, MdExpandMore } from "react-icons/md";
+import { MdExpandMore } from "react-icons/md";
 
 /** How many ranked rows each view shows. */
 const MAX_DEVIATION_ROWS = 4;
 const MAX_PROGRESS_ROWS = 5;
 /** Items listed inside an expanded row before "+N more". */
 const MAX_EXPANDED_ITEMS = 5;
-/** Below this, an unmatched-spend footer isn't worth the pixels. */
-const MIN_UNMATCHED_FOOTER = 20;
-
-/** A DOM-id-safe panel id for a row key (category names carry spaces/&). */
-function panelIdFor(rowKey: string): string {
-  return `plan-check-${rowKey.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-}
 
 interface RowStyles {
   bodyText: string;
@@ -63,7 +57,6 @@ function PlanCheckRow({
   renderItem,
   open,
   onToggle,
-  panelId,
   styles,
   mutedText,
 }: {
@@ -77,10 +70,11 @@ function PlanCheckRow({
   renderItem: (item: ProjectionLineItem) => React.ReactNode;
   open: boolean;
   onToggle: () => void;
-  panelId: string;
   styles: RowStyles;
   mutedText: string;
 }) {
+  const panelId = useId();
+
   return (
     <div>
       <button
@@ -88,23 +82,23 @@ function PlanCheckRow({
         aria-expanded={open}
         aria-controls={panelId}
         onClick={onToggle}
-        className={`w-full text-left rounded px-1 py-1.5 transition-colors ${styles.rowActive}`}
+        className={`w-full min-h-11 rounded px-1 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent-500 ${styles.rowActive}`}
       >
-        <div className="flex items-center justify-between gap-2 text-sm">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-sm">
           <span className="flex items-center gap-1.5 min-w-0">
             <span
               className="w-2 h-2 rounded-full shrink-0"
               style={{ backgroundColor: getCategoryColor(category) }}
               aria-hidden
             />
-            <span className={`truncate ${styles.bodyText}`}>{category}</span>
+            <span className={`wrap-anywhere ${styles.bodyText}`}>{category}</span>
             <MdExpandMore
               size={14}
               className={`shrink-0 opacity-40 transition-transform ${open ? "rotate-180" : ""}`}
               aria-hidden
             />
           </span>
-          <span className="whitespace-nowrap text-xs">{verdict}</span>
+          <span className="min-w-0 wrap-anywhere text-xs">{verdict}</span>
         </div>
         <div
           className={`relative h-2 rounded mt-1.5 ${styles.trackBg}`}
@@ -134,6 +128,7 @@ function PlanCheckRow({
       >
         <div className="min-h-0 overflow-hidden">
           <div className="pl-4 pr-1 pb-2 space-y-0.5">
+            {items.length === 0 && <p className={`text-xs ${mutedText}`}>No payments matched this category.</p>}
             {items.slice(0, MAX_EXPANDED_ITEMS).map((item) => renderItem(item))}
             {items.length > MAX_EXPANDED_ITEMS && (
               <div className={`text-xs ${mutedText}`}>
@@ -202,8 +197,8 @@ export function PlanCheckCard({
   // "under plan" rows — and injected lines (card bill, mortgage, budget) book
   // under unguessable merchant names, so both stay out.
   const comparisons = useMemo(() => {
-    if (!current || !lastActual) return [];
-    const plan = current.expenseBreakdown.filter(
+    if (!lastActual) return [];
+    const plan = (current?.expenseBreakdown ?? []).filter(
       (i) => i.source === "recurring" || i.source === "planned-repeating",
     );
     // Retrospective line "categories" are raw bank transaction codes —
@@ -240,6 +235,7 @@ export function PlanCheckCard({
   const toggleActive = isDark
     ? "bg-muted text-foreground shadow-sm font-medium"
     : "bg-card text-foreground shadow-sm font-medium";
+  const periodButton = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-3 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-accent-500";
 
   const rowStyles: RowStyles = {
     bodyText,
@@ -250,12 +246,15 @@ export function PlanCheckCard({
   };
 
   // ── Last-month (deviation) view ──────────────────────────────────────────
-  const deviationRows = comparisons
-    .filter((c) => c.status !== "on" && c.category !== "Uncategorized")
-    .slice(0, MAX_DEVIATION_ROWS);
-  const onPlanCount = comparisons.filter((c) => c.status === "on").length;
+  const categorized = comparisons.filter((c) => c.category !== UNCATEGORIZED);
+  const hasCategorizedPlan = categorized.some((c) => c.planned > 0);
   const unmatchedTotal =
-    comparisons.find((c) => c.category === "Uncategorized")?.actual ?? 0;
+    comparisons.find((c) => c.category === UNCATEGORIZED)?.actual ?? 0;
+  const allUnmatched = unmatchedTotal > 0 && !categorized.some((c) => c.actual > 0);
+  const deviationRows = allUnmatched ? [] : categorized
+    .filter((c) => hasCategorizedPlan ? c.status !== "on" : c.actual > 0)
+    .slice(0, MAX_DEVIATION_ROWS);
+  const onPlanCount = allUnmatched ? 0 : categorized.filter((c) => c.status === "on" && c.planned > 0).length;
   const deviationMax = Math.max(
     ...deviationRows.map((r) => Math.max(r.planned, r.actual)),
     1,
@@ -272,7 +271,7 @@ export function PlanCheckCard({
 
   return (
     <Card>
-      <div className="flex items-start justify-between gap-2 flex-wrap">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h2
           className="text-lg font-semibold text-foreground"
         >
@@ -281,13 +280,15 @@ export function PlanCheckCard({
         </h2>
         {showToggle && current && lastActual && (
           <div
-            className={`flex items-center rounded-lg p-0.5 ${isDark ? "bg-card" : "bg-muted"}`}
+            role="group"
+            aria-label="Comparison month"
+            className={`inline-flex flex-wrap items-center rounded-lg p-0.5 ${isDark ? "bg-card" : "bg-muted"}`}
           >
             <button
               type="button"
               aria-pressed={activeView === "month"}
               onClick={() => switchView("month")}
-              className={`text-xs px-2 py-1 rounded-md transition-colors ${activeView === "month" ? toggleActive : mutedText}`}
+              className={`${periodButton} ${activeView === "month" ? toggleActive : mutedText}`}
             >
               {formatYearMonthShort(current.yearMonth)}
             </button>
@@ -295,35 +296,36 @@ export function PlanCheckCard({
               type="button"
               aria-pressed={activeView === "last"}
               onClick={() => switchView("last")}
-              className={`text-xs px-2 py-1 rounded-md transition-colors ${activeView === "last" ? toggleActive : mutedText}`}
+              className={`${periodButton} ${activeView === "last" ? toggleActive : mutedText}`}
             >
               {formatYearMonthShort(lastActual.yearMonth)}
             </button>
           </div>
         )}
       </div>
-      <p className={`text-xs mb-3 ${mutedText}`}>
-        {activeView === "month" ? (
-          current && current.yearMonth !== getCurrentYearMonth()
-            ? `What you paid in ${formatYearMonth(current.yearMonth)}, out of that month's plan.`
-            : "What you've paid so far out of this month's plan."
-        ) : (
-          <>
-            {plainTerm("lastMonthBaseline", isSimple)}
-            <HelpHint text={helpText("lastMonthBaseline")} />
-          </>
-        )}
-      </p>
+      {(activeView === "month" || (hasCategorizedPlan && !allUnmatched)) && (
+        <p className={`mb-3 text-xs ${mutedText}`}>
+          {activeView === "month" ? (
+            current && current.yearMonth !== getCurrentYearMonth()
+              ? `What you paid in ${formatYearMonth(current.yearMonth)}, out of that month's plan.`
+              : "What you've paid so far out of this month's plan."
+          ) : (
+            <>
+              {plainTerm("lastMonthBaseline", isSimple)}
+              <HelpHint text={helpText("lastMonthBaseline")} />
+            </>
+          )}
+        </p>
+      )}
 
       {activeView === "last" ? (
-        deviationRows.length === 0 ? (
-          <EmptyState
-            icon={<MdCheckCircleOutline />}
-            title="Everything was on plan."
-            className="!py-6"
-          />
-        ) : (
-          <>
+        <>
+          {(!hasCategorizedPlan || allUnmatched) && (
+            <p className={`mb-2 text-sm ${mutedText}`}>
+              {!hasCategorizedPlan ? "No categorized plan to compare." : "No payments matched a category."}
+            </p>
+          )}
+          {deviationRows.length > 0 && (
             <div className="space-y-1">
               {deviationRows.map((row) => {
                 const rowMax = Math.max(row.planned, row.actual, 1);
@@ -336,29 +338,30 @@ export function PlanCheckCard({
                     onToggle={() =>
                       setOpenRow(openRow === rowKey ? null : rowKey)
                     }
-                    panelId={panelIdFor(rowKey)}
                     styles={rowStyles}
                     mutedText={mutedText}
                     category={row.category}
-                    verdict={
+                    verdict={hasCategorizedPlan ?
                       <span
                         className={isOver ? "text-red-500" : "text-green-500"}
                       >
                         {formatCurrency(Math.abs(row.delta), currency)}{" "}
                         {plainTerm(isOver ? "overPlan" : "underPlan", isSimple)}
-                      </span>
+                      </span> : formatCurrency(row.actual, currency)
                     }
                     barMaxWidthPct={(rowMax / deviationMax) * 100}
                     fillPct={(row.actual / rowMax) * 100}
-                    tickPct={(row.planned / rowMax) * 100}
-                    subLine={`spent ${formatCurrency(row.actual, currency)} · planned ${formatCurrency(row.planned, currency)}`}
+                    tickPct={hasCategorizedPlan ? (row.planned / rowMax) * 100 : undefined}
+                    subLine={hasCategorizedPlan
+                      ? `spent ${formatCurrency(row.actual, currency)} · planned ${formatCurrency(row.planned, currency)}`
+                      : `Spent in ${formatYearMonth(lastActual.yearMonth)}`}
                     items={row.actualItems}
                     renderItem={(item) => (
                       <div
                         key={item.itemId}
-                        className="flex items-center justify-between gap-2 text-xs"
+                        className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-xs"
                       >
-                        <span className={`truncate ${bodyText}`}>
+                        <span className={`min-w-0 wrap-anywhere ${bodyText}`}>
                           {item.name}
                         </span>
                         <span className={`whitespace-nowrap ${mutedText}`}>
@@ -370,18 +373,22 @@ export function PlanCheckCard({
                 );
               })}
             </div>
-            {onPlanCount > 0 && (
-              <p className={`text-xs mt-3 ${mutedText}`}>
-                {`${onPlanCount} other ${onPlanCount === 1 ? "category" : "categories"} on plan.`}
-              </p>
-            )}
-            {unmatchedTotal >= MIN_UNMATCHED_FOOTER && (
-              <p className={`text-xs mt-1 ${mutedText}`}>
-                {`+ ${formatCurrency(unmatchedTotal, currency)} spending we couldn't match to a category.`}
-              </p>
-            )}
-          </>
-        )
+          )}
+          {onPlanCount > 0 && (
+            <p className={`text-sm ${deviationRows.length > 0 ? "mt-3" : ""} ${mutedText}`}>
+              {onPlanCount} {deviationRows.length > 0 ? "other " : ""}
+              {onPlanCount === 1 ? "category" : "categories"} on plan.
+            </p>
+          )}
+          {unmatchedTotal > 0 && (
+            <dl className="mt-3 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border pt-3 text-sm">
+              <dt className={mutedText}>Uncategorized spending</dt>
+              <dd className="min-w-0 wrap-anywhere font-medium tabular-nums text-foreground">
+                {formatCurrency(unmatchedTotal, currency)}
+              </dd>
+            </dl>
+          )}
+        </>
       ) : progressRows.length === 0 ||
         progressPlannedTotal === 0 ||
         !hasMonthView ? (
@@ -400,7 +407,6 @@ export function PlanCheckCard({
                       : `prog-${row.category}`,
                   )
                 }
-                panelId={panelIdFor(`prog-${row.category}`)}
                 styles={rowStyles}
                 mutedText={mutedText}
                 category={row.category}
@@ -420,11 +426,11 @@ export function PlanCheckCard({
                 renderItem={(item) => (
                   <div
                     key={item.itemId}
-                    className="flex items-center justify-between gap-2 text-xs"
+                    className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-xs"
                   >
                     <span className="flex items-center gap-1 min-w-0 flex-wrap">
                       <span
-                        className={`truncate ${bodyText} ${item.isPaid ? "line-through text-muted-foreground" : ""}`}
+                        className={`wrap-anywhere ${bodyText} ${item.isPaid ? "line-through text-muted-foreground" : ""}`}
                       >
                         {item.name}
                       </span>

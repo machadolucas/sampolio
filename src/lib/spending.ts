@@ -17,7 +17,7 @@ import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { guessItemCategory, nameWords } from '@/lib/category-utils';
 import { txDisplayDate } from '@/lib/bank-utils';
 import { isCardPayment, toCardTxn } from '@/lib/bank/card-billing';
-import { matchCardPaymentsWithFingerprints, type CardPaymentSource } from '@/lib/bank/card-payment-match';
+import { bookedCardPaymentCredits, matchCardPaymentsWithFingerprints, type CardPaymentSource, type CashDebitInput } from '@/lib/bank/card-payment-match';
 import { groupKeyFor } from '@/lib/retrospective';
 import type { BankAccountLink, BankTransaction, Currency, MerchantRule, TransactionCategory, YearMonth } from '@/types';
 
@@ -108,54 +108,103 @@ const normalizeIban = (value: string | undefined) => value?.replace(/\s/g, '').t
 const cents = (amount: number) => Math.round(Math.abs(amount) * 100);
 const TRANSFER_DAYS = 3;
 
+interface TransferSide {
+  id: string;
+  linkId: string;
+  iban: string | null;
+  other: string | null;
+  date: Date;
+  amountKey: string;
+  credit: boolean;
+}
+
+/** Only infer a transfer when each side has the other as its unique best match. */
+function pairCashTransfers(rows: TransferSide[], internal: Set<string>) {
+  const credits = new Map<string, TransferSide[]>();
+  const best = new Map<string, { score: number; match: string | null }>();
+  const consider = (id: string, match: string, score: number) => {
+    const current = best.get(id);
+    if (!current || score < current.score) best.set(id, { score, match });
+    else if (current.score === score && current.match !== match) current.match = null;
+  };
+  for (const row of rows) {
+    if (!row.credit) continue;
+    const bucket = credits.get(row.amountKey);
+    if (bucket) bucket.push(row);
+    else credits.set(row.amountKey, [row]);
+  }
+  for (const debit of rows) {
+    if (debit.credit || (internal.has(debit.id) && !debit.other)) continue;
+    for (const credit of credits.get(debit.amountKey) ?? []) {
+      if (credit.linkId === debit.linkId || (debit.iban && debit.iban === credit.iban)) continue;
+      if ((debit.other && debit.other !== credit.iban) || (credit.other && credit.other !== debit.iban)) continue;
+      const days = Math.abs(differenceInCalendarDays(credit.date, debit.date));
+      if (!Number.isFinite(days) || days > TRANSFER_DAYS) continue;
+      // Explicit account numbers outrank proximity. Keep known transfers in
+      // the pairing so a credit cannot also swallow an unrelated purchase.
+      const score = days + (Number(!debit.other) + Number(!credit.other)) * (TRANSFER_DAYS + 1);
+      consider(debit.id, credit.id, score);
+      consider(credit.id, debit.id, score);
+    }
+  }
+  for (const [id, { match }] of best) {
+    if (match && best.get(match)?.match === id) internal.add(id);
+  }
+}
+
 /** Ids of transactions that only move money between the user's own accounts. */
 export function findOwnTransfers(ledgers: readonly SpendingLedger[]): Set<string> {
   const internal = new Set<string>();
   const ownIbans = new Set(ledgers.map((l) => normalizeIban(l.link.iban)).filter((i): i is string => i !== null));
   const cash = ledgers.filter((l) => l.link.accountRole !== 'credit-card');
   const cards = ledgers.filter((l) => l.link.accountRole === 'credit-card');
-
-  for (const { transactions } of cash) {
+  const cashRows: TransferSide[] = [];
+  const billCandidates: CashDebitInput[] = [];
+  for (const { link, transactions } of cash) {
+    const iban = normalizeIban(link.iban);
     for (const tx of transactions) {
-      const other = normalizeIban(tx.counterpartyAccount);
-      if (other && ownIbans.has(other)) internal.add(tx.id);
+      // The bank mapper can report this ledger's own IBAN when the other
+      // party's number was absent. It provides no evidence of a transfer.
+      const reported = normalizeIban(tx.counterpartyAccount);
+      const other = reported === iban ? null : reported;
+      const knownTransfer = !!other && ownIbans.has(other);
+      if (knownTransfer) internal.add(tx.id);
+      if (tx.status !== 'booked' || tx.amount === 0 || tx.merchantCategoryCode) continue;
+      if (cards.length && tx.amount < 0) {
+        if (!knownTransfer) billCandidates.push(tx);
+        else {
+          // Reserve the settlement even though the debit is already hidden.
+          const destinationCardIds = cards.filter((c) => normalizeIban(c.link.iban) === other).map((c) => c.link.id);
+          if (destinationCardIds.length) billCandidates.push({ ...tx, destinationCardIds });
+        }
+      }
+      if (cash.length < 2 || (other && !knownTransfer)) continue;
+      cashRows.push({
+        id: tx.id, linkId: link.id, iban, other, credit: tx.amount > 0,
+        amountKey: `${tx.currency}:${cents(tx.amount)}`, date: parseISO(tx.bookingDate.slice(0, 10)),
+      });
     }
   }
 
-  // Paying a card bill: the debit on the cash side, the credit on the card side.
   const sources: CardPaymentSource[] = cards.map(({ link, label, transactions }) => ({
     linkId: link.id,
     cardName: label,
-    credits: transactions
-      .filter((t) => isCardPayment(toCardTxn(t)))
-      .map((t) => ({ date: t.bookingDate.slice(0, 10), amount: Math.abs(t.amount) })),
+    credits: bookedCardPaymentCredits(transactions),
   }));
-  for (const id of matchCardPaymentsWithFingerprints(cash.flatMap((l) => l.transactions), sources).keys()) internal.add(id);
+  for (const id of matchCardPaymentsWithFingerprints(billCandidates, sources).keys()) internal.add(id);
   for (const { transactions } of cards) {
     for (const tx of transactions) if (isCardPayment(toCardTxn(tx))) internal.add(tx.id);
   }
 
-  // The same amount leaving one own account and reaching another within days,
-  // for banks that don't report the other account's number.
-  const open = (sign: 1 | -1) =>
-    cash.flatMap(({ link, transactions }) =>
-      transactions
-        .filter((t) => Math.sign(t.amount) === sign && !internal.has(t.id) && !t.merchantCategoryCode)
-        .map((t) => ({ id: t.id, linkId: link.id, cents: cents(t.amount), date: parseISO(t.bookingDate.slice(0, 10)) }))
-    );
-  const credits = new Map<number, ReturnType<typeof open>>();
-  for (const credit of open(1)) credits.set(credit.cents, [...(credits.get(credit.cents) ?? []), credit]);
-  for (const debit of open(-1)) {
-    const match = (credits.get(debit.cents) ?? [])
-      .filter((c) => c.linkId !== debit.linkId && !internal.has(c.id))
-      .map((c) => ({ c, days: Math.abs(differenceInCalendarDays(c.date, debit.date)) }))
-      .filter(({ days }) => days <= TRANSFER_DAYS)
-      .sort((a, b) => a.days - b.days || a.c.id.localeCompare(b.c.id))[0];
-    if (!match) continue;
-    internal.add(debit.id);
-    internal.add(match.c.id);
-  }
+  pairCashTransfers(cashRows, internal);
   return internal;
+}
+
+/** A generic transaction code or "Other" label cannot identify a refund. */
+function refundKey(tx: BankTransaction): string | null {
+  if (!tx.counterpartyName?.trim() && !tx.remittanceInfo?.split('\n')[0]?.trim()) return null;
+  const key = merchantKey(groupKeyFor(tx));
+  return key ? `${tx.currency}:${key}` : null;
 }
 
 /**
@@ -169,20 +218,26 @@ export function buildSpendingEntries(
 ): SpendingEntry[] {
   const active = ledgers.filter((l) => !l.link.isExcluded);
   const internal = findOwnTransfers(active);
-  // Money coming in only counts when it comes back from a shop money went to;
-  // salary and other income never lowers spending.
+  // Cash credits need a purchase at the same merchant in the same currency.
   const paidMerchants = new Set<string>();
   for (const { transactions } of active) {
-    for (const tx of transactions) if (tx.amount < 0 && !internal.has(tx.id)) paidMerchants.add(merchantKey(groupKeyFor(tx)));
+    for (const tx of transactions) {
+      if (tx.amount >= 0 || tx.status === 'other' || internal.has(tx.id)) continue;
+      const key = refundKey(tx);
+      if (key) paidMerchants.add(key);
+    }
   }
 
   const entries: SpendingEntry[] = [];
   for (const { link, label, transactions } of active) {
     for (const tx of transactions) {
       if (tx.amount === 0 || internal.has(tx.id) || tx.status === 'other') continue;
+      if (tx.amount > 0 && link.accountRole !== 'credit-card') {
+        const refund = refundKey(tx);
+        if (!refund || !paidMerchants.has(refund)) continue;
+      }
       const merchant = groupKeyFor(tx);
       const key = merchantKey(merchant);
-      if (tx.amount > 0 && link.accountRole !== 'credit-card' && !paidMerchants.has(key)) continue;
       const { category, source } = categorize(tx);
       const share = tx.amount < 0 ? myShareCents?.get(tx.id) : undefined;
       const date = txDisplayDate(tx).slice(0, 10);
