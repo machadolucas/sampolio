@@ -265,7 +265,8 @@ export function CommandPalette({
             const searchText = [cmd.label, cmd.description, ...(cmd.keywords || [])].join(' ').toLowerCase();
             return searchText.includes(lowerQuery);
         });
-    }, [query, allCommands, onQuickAdd]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- Quick-add descriptions include formatted money.
+    }, [query, allCommands, onQuickAdd, appContext?.demoMasked]);
 
     // Older results stay while the next ones load, unless they can't match.
     const dataCommands: Command[] = searchText.length < 2 || !searchText.startsWith(found.query.slice(0, 2)) ? [] : found.results.map((r) => ({

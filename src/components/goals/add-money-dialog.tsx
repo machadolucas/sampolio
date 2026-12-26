@@ -3,12 +3,12 @@
 import { useId, useState } from 'react';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { DemoMoney } from '@/components/ui/demo-money';
 import { InputNumber } from '@/components/ui/input-number';
 import { Message } from '@/components/ui/message';
 import { SelectButton } from '@/components/ui/select-button';
 import { useToast } from '@/components/providers/toast-provider';
 import { addToGoal } from '@/lib/actions/goals';
-import { formatCurrency } from '@/lib/constants';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import { useOnOpen } from '@/lib/hooks/use-on-open';
@@ -45,7 +45,7 @@ export function AddMoneyDialog({ goal, onHide }: { goal: Goal | null; onHide: ()
     notifyDataChanged();
     toast.success(
       direction === 'add' ? 'Money added' : 'Money taken out',
-      `${goal.name}: ${formatCurrency(res.data?.currentManualAmount ?? 0, goal.currency)}`,
+      <>{goal.name}: <DemoMoney amount={res.data?.currentManualAmount ?? 0} currency={goal.currency} /></>,
     );
     onHide();
   };

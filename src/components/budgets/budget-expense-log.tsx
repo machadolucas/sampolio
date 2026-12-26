@@ -14,6 +14,7 @@ import { DataTable } from "@/components/ui/datatable";
 import { Column } from "@/components/ui/column";
 import { Message } from "@/components/ui/message";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { DemoMoney } from "@/components/ui/demo-money";
 import { MdAccountBalance, MdDelete, MdEdit } from "react-icons/md";
 import Link from "next/link";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
@@ -52,7 +53,7 @@ export function BudgetExpenseLog({
   rollup: BudgetActualsRollup;
   onChanged: (b: Budget) => void;
 }) {
-  const demoMasked = useAppContext()?.demoMasked ?? false;
+  useAppContext(); // Re-render the money cells and footer when Demo mode changes.
   const toast = useToast();
   // Quick-entry row: date and category stick between submits so logging five
   // same-day receipts is type → Enter → type → Enter.
@@ -143,7 +144,7 @@ export function BudgetExpenseLog({
 
   const handleDelete = (entry: BudgetExpenseEntry) =>
     confirmDialog({
-      message: `Delete “${entry.description || entry.category}” (${formatCurrency(entry.amount, budget.currency)})?`,
+      message: <>Delete “{entry.description || entry.category}” (<DemoMoney amount={entry.amount} currency={budget.currency} />)?</>,
       header: "Delete expense",
       acceptLabel: "Delete",
       rejectLabel: "Keep it",
@@ -307,9 +308,6 @@ export function BudgetExpenseLog({
           </ul>}
           {!isMobile && <div>
             <DataTable
-              // Remount when demo mode flips: DataTable's memoized internals keep
-              // stale formatCurrency output across re-renders otherwise.
-              key={demoMasked ? "masked" : "plain"}
               value={entries}
               size="small"
               dataKey="id"

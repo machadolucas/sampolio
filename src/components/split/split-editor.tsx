@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react';
 import { Check } from 'lucide-react';
+import { useAppContext } from '@/components/layout/app-layout';
 import { InputNumber } from '@/components/ui/input-number';
 import { Dropdown } from '@/components/ui/dropdown';
 import { SelectButton } from '@/components/ui/select-button';
@@ -39,24 +40,27 @@ export function useSplitPreview(
   myId: string,
   currency: Currency,
 ): { text: string; positive: boolean } | null {
-  return useMemo(() => {
+  useAppContext();
+  const myNet = useMemo(() => {
     if (!amountCents || amountCents <= 0) return null;
     const { spec } = resolveDraftSpec(draft, members, amountCents, myId);
     if (!spec) return null;
     try {
       const { netByUserId } = resolveSplit(members.map((m) => m.userId), amountCents, spec);
-      const myNet = netByUserId[myId] ?? 0;
-      const twoMember = members.length === 2;
-      const otherName = members.find((m) => m.userId !== myId)?.name ?? 'they';
-      if (myNet > 0)
-        return { text: twoMember ? `${otherName} owes you ${formatCents(myNet, currency)}` : `You are owed ${formatCents(myNet, currency)}`, positive: true };
-      if (myNet < 0)
-        return { text: twoMember ? `You owe ${otherName} ${formatCents(-myNet, currency)}` : `You owe ${formatCents(-myNet, currency)}`, positive: false };
-      return { text: "You're settled on this one", positive: true };
+      return netByUserId[myId] ?? 0;
     } catch {
       return null;
     }
-  }, [draft, members, amountCents, myId, currency]);
+  }, [draft, members, amountCents, myId]);
+
+  if (myNet === null) return null;
+  if (!myNet) return { text: "You're settled on this one", positive: true };
+  // Keep the calculation cached, but format against the current Demo setting.
+  const amount = formatCents(Math.abs(myNet), currency);
+  const otherName = members.length === 2 ? members.find((m) => m.userId !== myId)?.name : undefined;
+  return myNet > 0
+    ? { text: otherName ? `${otherName} owes you ${amount}` : `You are owed ${amount}`, positive: true }
+    : { text: otherName ? `You owe ${otherName} ${amount}` : `You owe ${amount}`, positive: false };
 }
 
 export function SplitEditor({

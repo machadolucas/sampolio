@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   success: vi.fn(), error: vi.fn(), notify: vi.fn(), refresh: undefined as undefined | (() => Promise<void>),
 }));
 vi.mock('@/lib/auth-client', () => ({ useSession: () => ({ data: { user: { id: 'alex' } } }) }));
+vi.mock('@/components/layout/app-layout', () => ({ useAppContext: () => null }));
 vi.mock('@/lib/actions/split-groups', () => ({ getMySplitGroups: mocks.groups, reviewBankRepayment: mocks.review, recordBankRepayment: mocks.record }));
 vi.mock('@/lib/actions/user-preferences', () => ({ getUserPreferences: mocks.preferences }));
 vi.mock('@/components/providers/toast-provider', () => ({ useToast: () => ({ success: mocks.success, error: mocks.error }) }));

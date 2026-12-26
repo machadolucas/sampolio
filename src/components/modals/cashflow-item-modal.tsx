@@ -31,8 +31,10 @@ import { DataTable } from '@/components/ui/datatable';
 import { Column } from '@/components/ui/column';
 import { ProgressSpinner } from '@/components/ui/progress-spinner';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
+import { DemoMoney } from '@/components/ui/demo-money';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import { useToast } from '@/components/providers/toast-provider';
+import { useAppContext } from '@/components/layout/app-layout';
 import { useIsMobile } from '@/lib/hooks/use-media-query';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { useUndoToast } from '@/lib/hooks/use-undo-toast';
@@ -282,6 +284,7 @@ export function CashflowItemModal({
   const uid = useId();
   const isMobile = useIsMobile();
   const toast = useToast();
+  const demoMasked = useAppContext()?.demoMasked;
   const announceDeleted = useUndoToast();
   const [isSaving, setIsSaving] = useState(false);
   const [regularMobileSort, setRegularMobileSort] =
@@ -583,7 +586,8 @@ export function CashflowItemModal({
     });
 
     return items;
-  }, [recurringItems, plannedItems, salaryConfigs, taxedIncomes, currency]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Salary and taxed-income schedules include formatted money.
+  }, [recurringItems, plannedItems, salaryConfigs, taxedIncomes, currency, demoMasked]);
 
   const resetForm = useCallback(() => {
     reset(buildDefaults());
@@ -999,7 +1003,7 @@ export function CashflowItemModal({
       message:
         item.sourceType === 'salary'
           ? `Delete “${item.name}”? This also removes its monthly income from your plan.`
-          : `Delete “${item.name}” (${formatCurrency(item.displayAmount, currency)})?`,
+          : <>Delete “{item.name}” (<DemoMoney amount={item.displayAmount} currency={currency} />)?</>,
       header: 'Delete item',
       icon: <UiTrashIcon size={16} />,
       acceptLabel: 'Delete',

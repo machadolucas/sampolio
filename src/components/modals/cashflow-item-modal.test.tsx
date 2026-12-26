@@ -1,16 +1,22 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test/render';
-import { createMockAccount } from '@/test/mocks';
+import { createMockAccount, createMockTaxedIncome } from '@/test/mocks';
+import { DEMO_MODE_STORAGE_KEY, setDemoMask } from '@/lib/demo-mode';
 import { getCashflowItems, type CashflowItemsData } from '@/lib/actions/cashflow-page';
 import { deleteRecurringItemOccurrenceOverride, upsertRecurringItemOccurrenceOverride } from '@/lib/actions/planned';
 import { createRecurringItem, updateRecurringItem } from '@/lib/actions/recurring';
 import { CashflowItemModal } from './cashflow-item-modal';
 
 const ok = <T,>(data: T) => Promise.resolve({ success: true, data });
+
+vi.mock('@/components/layout/app-layout', async () => {
+  const { useDeviceBoolean } = await import('@/lib/hooks/use-device-boolean');
+  return { useAppContext: () => ({ demoMasked: useDeviceBoolean(DEMO_MODE_STORAGE_KEY, '1')[0] }) };
+});
 
 vi.mock('@/lib/actions/recurring', () => ({
   createRecurringItem: vi.fn(() => ok({})),
@@ -65,6 +71,35 @@ function renderModal(
     />,
   );
 }
+
+it('refreshes gross schedules in the open item list without reloading income', async () => {
+  vi.mocked(getCashflowItems).mockResolvedValue({ success: true, data: {
+    ...noItems,
+    taxedIncomes: [createMockTaxedIncome({ kind: 'recurring', frequency: 'monthly', grossAmount: 485.26 })],
+    salaries: [{
+      id: 'salary', name: 'Salary', accountId: 'acc-1', grossSalary: 815.67, netSalary: 650,
+      benefits: [], taxRate: 20, contributionsRate: 0, otherDeductions: 0, isLinkedToRecurring: false,
+      startDate: '2026-03', isActive: true, createdAt: '', updatedAt: '',
+    }],
+  } });
+  renderModal('income', { autoOpenForm: false });
+  await screen.findByText(/Gross: €815,67/);
+  expect(screen.getByText(/Gross €485,26/)).toBeInTheDocument();
+  const calls = vi.mocked(getCashflowItems).mock.calls.length;
+  try {
+    act(() => {
+      setDemoMask(true);
+      localStorage.setItem(DEMO_MODE_STORAGE_KEY, '1');
+      window.dispatchEvent(new StorageEvent('storage', { key: DEMO_MODE_STORAGE_KEY }));
+    });
+    expect(screen.getAllByText(/Gross:? €✱✱✱,✱✱/)).toHaveLength(2);
+    expect(screen.queryByText(/815,67|485,26/)).not.toBeInTheDocument();
+    expect(getCashflowItems).toHaveBeenCalledTimes(calls);
+  } finally {
+    setDemoMask(false);
+    localStorage.removeItem(DEMO_MODE_STORAGE_KEY);
+  }
+});
 
 describe('CashflowItemModal (quick-add create form)', () => {
   it('opens the create form with the essential fields and hides secondary ones', async () => {

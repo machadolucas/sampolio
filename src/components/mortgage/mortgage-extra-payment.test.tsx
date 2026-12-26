@@ -82,7 +82,7 @@ describe('the list of saved extra payments', () => {
     const onChanged = show([payment, extra({ date: '2027-05', amount: 100, mode: 'lower-payment' })]);
     fireEvent.click(screen.getByRole('button', { name: /^Delete €20.000,00 \(Home loan\)/ }));
     const { message, accept } = mocks.confirm.mock.calls[0][0];
-    expect(message).toMatch(/^Delete the €20.000,00 extra payment \(Home loan\) from Sep 2026\? The loan then ends in May 2046 instead of \w+ 2041, for every member\.$/);
+    expect(render(message).container).toHaveTextContent(/^Delete the €20.000,00 extra payment \(Home loan\) from Sep 2026\? The loan then ends in May 2046 instead of \w+ 2041, for every member\.$/);
     expect(mocks.remove).not.toHaveBeenCalled();
     await accept();
     expect(mocks.remove).toHaveBeenCalledWith(mortgage.id, payment.id);
@@ -94,8 +94,9 @@ describe('the list of saved extra payments', () => {
     mocks.remove.mockResolvedValue({ success: false, error: 'Offline' });
     const onChanged = show([extra({ mode: 'lower-payment' })]);
     fireEvent.click(screen.getByRole('button', { name: /^Delete/ }));
-    expect(mocks.confirm.mock.calls[0][0].message).toMatch(/projection is recalculated without it\.$/);
-    await mocks.confirm.mock.calls[0][0].accept();
+    const { message, accept } = mocks.confirm.mock.calls[0][0];
+    expect(render(message).container).toHaveTextContent(/projection is recalculated without it\.$/);
+    await accept();
     expect(mocks.error).toHaveBeenCalledWith('Could not delete the extra payment', 'Offline');
     expect(onChanged).not.toHaveBeenCalled();
     expect(mocks.notify).not.toHaveBeenCalled();

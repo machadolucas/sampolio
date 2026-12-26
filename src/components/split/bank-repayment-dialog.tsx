@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useSession } from '@/lib/auth-client';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { DemoMoney } from '@/components/ui/demo-money';
 import { Dropdown } from '@/components/ui/dropdown';
 import { Message } from '@/components/ui/message';
 import { useToast } from '@/components/providers/toast-provider';
@@ -145,7 +146,10 @@ export function BankRepaymentDialog({ transaction, onHide, onSaved, initialGroup
         ...(selectedChoice === 'separate' ? { acknowledgedPaymentIds: candidates.map(item => item.id) } : {}),
       });
       if (!result.success || !result.data) throw new Error(result.error ?? 'Could not record repayment');
-      showSuccess(candidate ? 'Repayment linked' : 'Repayment recorded', `${formatCents(amountCents, transfer.currency)} · ${group.name}`);
+      showSuccess(
+        candidate ? 'Repayment linked' : 'Repayment recorded',
+        <><DemoMoney amountCents={amountCents} currency={transfer.currency} /> · {group.name}</>,
+      );
       onSaved(result.data, { id: group.id, name: group.name });
       notifyDataChanged();
       onHide();

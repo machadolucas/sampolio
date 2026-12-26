@@ -1,12 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { MdAdd, MdCheck, MdEdit } from 'react-icons/md';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
+import { DemoMoney } from '@/components/ui/demo-money';
 import { createPlannedItem, deletePlannedItem, updatePlannedItem } from '@/lib/actions/planned';
 import { createRecurringItem, updateRecurringItem } from '@/lib/actions/recurring';
 import type { ScenarioItems } from '@/lib/actions/scenario';
@@ -18,9 +19,9 @@ import type { ApiResponse, Currency, RecurringItem } from '@/types';
 
 interface Step {
   label: string;
-  done: string;
+  done: ReactNode;
   /** Asked first when an item that already exists changes. */
-  confirm?: { header: string; message: string; acceptLabel: string; danger?: boolean };
+  confirm?: { header: string; message: ReactNode; acceptLabel: string; danger?: boolean };
   run: () => Promise<ApiResponse<unknown>>;
 }
 
@@ -63,13 +64,13 @@ export function ApplyChanges({
     if (!item) return null;
 
     if (mod.type === 'modify-amount' && mod.newAmount) {
-      const amount = formatCurrency(mod.newAmount, currency);
+      const amount = <DemoMoney amount={mod.newAmount} currency={currency} />;
       return {
-        label: `Change ${item.name} to ${amount}`,
-        done: `${item.name} is now ${amount}`,
+        label: `Change ${item.name} to ${formatCurrency(mod.newAmount, currency)}`,
+        done: <>{item.name} is now {amount}</>,
         confirm: {
           header: `Change ${item.name}?`,
-          message: `Your plan will use ${amount} from now on.`,
+          message: <>Your plan will use {amount} from now on.</>,
           acceptLabel: 'Change amount',
         },
         run: () => recurring

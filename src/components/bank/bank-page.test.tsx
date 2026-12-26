@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BankPage from '@/app/(dashboard)/bank/page';
 import { renderWithProviders } from '@/test/render';
+import { DEMO_MODE_STORAGE_KEY, setDemoMask } from '@/lib/demo-mode';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import type { SpendingEntry } from '@/lib/spending';
@@ -27,7 +28,15 @@ vi.mock('next/dynamic', async () => {
     },
   };
 });
-vi.mock('@/components/layout/app-layout', () => ({ useAppContext: () => ({ demoMasked: false, openDrawer: h.openDrawer }) }));
+vi.mock('@/components/layout/app-layout', async () => {
+  const { useDeviceBoolean } = await import('@/lib/hooks/use-device-boolean');
+  return {
+    useAppContext: () => ({
+      demoMasked: useDeviceBoolean(DEMO_MODE_STORAGE_KEY, '1')[0],
+      openDrawer: h.openDrawer,
+    }),
+  };
+});
 vi.mock('@/components/providers/toast-provider', () => {
   const toast = { success: vi.fn(), error: h.error, info: vi.fn() };
   return { useToast: () => toast };
@@ -76,9 +85,50 @@ beforeEach(() => {
   }));
   h.ledger.mockImplementation(async (linkId: string) => ({ success: true, data: ledgerOf(linkId) }));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  cleanup();
+  setDemoMask(false);
+  localStorage.removeItem(DEMO_MODE_STORAGE_KEY);
+  vi.unstubAllGlobals();
+});
 
 describe('transactions', () => {
+  it('updates desktop ledger amounts in place while the column controls are in use', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    renderWithProviders(<BankPage />);
+
+    const table = await screen.findByRole('table');
+    const scrollViewport = table.closest<HTMLElement>('[data-slot="table-scroll"]')!;
+    scrollViewport.scrollTop = 42;
+    const amount = within(table).getByText('−€10,00');
+    await userEvent.click(screen.getByRole('button', { name: 'Choose optional columns' }));
+    const date = screen.getByRole('checkbox', { name: 'Date' });
+    await userEvent.click(date);
+    expect(date).toHaveFocus();
+    expect(date).not.toBeChecked();
+    expect(within(table).queryByRole('columnheader', { name: 'Date' })).not.toBeInTheDocument();
+
+    function toggleDemo(on: boolean) {
+      act(() => {
+        setDemoMask(on);
+        localStorage.setItem(DEMO_MODE_STORAGE_KEY, on ? '1' : '0');
+        window.dispatchEvent(new StorageEvent('storage', { key: DEMO_MODE_STORAGE_KEY }));
+      });
+    }
+
+    toggleDemo(true);
+    expect(amount).toHaveTextContent('−€✱✱✱,✱✱');
+    expect(screen.getByRole('table')).toBe(table);
+    expect(scrollViewport.scrollTop).toBe(42);
+    expect(date).toHaveFocus();
+    expect(date).not.toBeChecked();
+    expect(within(table).queryByRole('columnheader', { name: 'Date' })).not.toBeInTheDocument();
+
+    toggleDemo(false);
+    expect(amount).toHaveTextContent('−€10,00');
+    expect(date).toHaveFocus();
+  });
+
   it('loads the page and the first account in one request, others when chosen', async () => {
     renderWithProviders(<BankPage />);
     expect(await screen.findByText('Alepa')).toBeInTheDocument();

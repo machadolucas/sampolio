@@ -22,7 +22,7 @@ export interface ToastMessage {
 }
 interface ToastContextValue {
   show: (message: ToastMessage | ToastMessage[]) => void;
-  success: (summary: string, detail?: string) => void;
+  success: (summary: ReactNode, detail?: ReactNode) => void;
   error: (summary: string, detail?: string) => void;
   info: (summary: string, detail?: string) => void;
 }
@@ -48,7 +48,7 @@ function ToastSurface({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       show,
-      success: (summary: string, detail?: string) =>
+      success: (summary: ReactNode, detail?: ReactNode) =>
         show({ severity: 'success', summary, detail, life: 2000 }),
       error: (summary: string, detail?: string) =>
         show({ severity: 'error', summary, detail, life: 5000 }),

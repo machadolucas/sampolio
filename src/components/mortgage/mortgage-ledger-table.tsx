@@ -93,7 +93,7 @@ export function MortgageLedgerTable({
 }) {
   const cur = (v: number) => formatCurrency(v, currency);
   const currentMonth = getCurrentYearMonth();
-  const demoMasked = useAppContext()?.demoMasked ?? false;
+  useAppContext(); // Re-render the money cells and footers when Demo mode changes.
 
   // The next month still awaiting reconciliation (earliest elapsed forecast),
   // surfaced as a one-click action in the header.
@@ -531,9 +531,7 @@ export function MortgageLedgerTable({
           below lg) — desktop is untouched. */}
       <DataTable
         className="mortgage-ledger"
-        // Remount when demo mode flips: DataTable's memoized internals keep
-        // stale formatCurrency output across re-renders otherwise.
-        key={`ledger-${showBreakdown ? "bd" : "flat"}-${isSimple ? "s" : "a"}-${hasSubsidy ? "sub" : ""}-${mortgage.loans.length}-${mortgage.members.length}-${demoMasked ? "masked" : "plain"}`}
+        key={`ledger-${showBreakdown ? "bd" : "flat"}-${isSimple ? "s" : "a"}-${hasSubsidy ? "sub" : ""}-${mortgage.loans.length}-${mortgage.members.length}`}
         value={shownRows}
         scrollable
         scrollRef={tableScrollRef}

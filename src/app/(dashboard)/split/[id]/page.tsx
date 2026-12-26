@@ -12,6 +12,7 @@ import { format, parseISO } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Menu } from "@/components/ui/menu";
 import { confirmDialog, requestConfirmation } from "@/components/ui/confirm-dialog";
+import { DemoMoney } from "@/components/ui/demo-money";
 import {
   MdArrowBack,
   MdAdd,
@@ -630,12 +631,13 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     deletingRef.current = true;
     try {
       const title = row.kind === "expense" ? row.title : "this payment";
-      const amount = formatCents(row.amountCents, row.currency ?? group?.currency ?? "EUR");
       const confirmed = await requestConfirmation({
         header: "Delete entry?",
         message: (
           <>
-            <p className="[overflow-wrap:anywhere]">Delete {title} ({amount})?</p>
+            <p className="[overflow-wrap:anywhere]">
+              Delete {title} (<DemoMoney amountCents={row.amountCents} currency={row.currency ?? group?.currency ?? "EUR"} />)?
+            </p>
             {row.bankLink && (
               <p className="mt-2">The original bank transaction will remain.</p>
             )}

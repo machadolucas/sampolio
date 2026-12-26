@@ -181,6 +181,7 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
                 axisLabel: {
                     color: textColor,
                     formatter: (v: number) => {
+                        if (demoMasked) return formatCurrency(v, currency);
                         if (Math.abs(v) >= 1000) return `${(v / 1000).toFixed(0)}k`;
                         return v.toString();
                     },
@@ -272,7 +273,6 @@ export function CashflowWaterfallChart({ data, currency, height = '420px', nowMo
                 },
             ],
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
     }, [data, currency, isDark, reducedMotion, demoMasked]);
 
     // Explain / plain-words / guided tour

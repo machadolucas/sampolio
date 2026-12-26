@@ -4,6 +4,7 @@ import { TriangleAlert } from 'lucide-react';
 
 import { Card } from '@/components/ui/card';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
+import { DemoMoney } from '@/components/ui/demo-money';
 import { SubEntityList } from '@/components/ui/form-primitives';
 import { useToast } from '@/components/providers/toast-provider';
 import { deleteMortgageExtraPayment, type MortgageProjectionInputsResult } from '@/lib/actions/shared-mortgages';
@@ -58,7 +59,12 @@ export function MortgageExtraPayments({
         : "Every member's mortgage projection is recalculated without it.";
     confirmDialog({
       header: 'Delete extra payment?',
-      message: `Delete the ${amountOf(payment)} extra payment (${loanOf(payment)?.label ?? 'loan'}) from ${formatYearMonthShort(payment.date)}? ${result}`,
+      message: (
+        <>
+          Delete the <DemoMoney amount={payment.amount} currency={mortgage.currency} /> extra payment{' '}
+          ({loanOf(payment)?.label ?? 'loan'}) from {formatYearMonthShort(payment.date)}? {result}
+        </>
+      ),
       icon: <TriangleAlert size={16} />,
       acceptLabel: 'Delete',
       rejectLabel: 'Cancel',

@@ -100,7 +100,7 @@ export function CashflowHeader({
     };
   }, [collapsed]);
 
-  const demoMasked = useAppContext()?.demoMasked ?? false;
+  useAppContext(); // Re-render the balance labels when Demo mode changes.
   const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
   const balance = accountBalances.get(selectedAccountId);
   const addTooltip = addDisabled && months.length > 0
@@ -153,8 +153,6 @@ export function CashflowHeader({
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <Dropdown
-              // Recreate the selected-value template when money masking changes.
-              key={demoMasked ? "masked" : "plain"}
               value={selectedAccountId}
               aria-label="Cash account"
               options={accounts.map((a) => ({ label: a.name, value: a.id }))}

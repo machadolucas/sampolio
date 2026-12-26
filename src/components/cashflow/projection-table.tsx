@@ -29,7 +29,7 @@ const SIMPLE_TAIL_MONTHS = 12;
 export function ProjectionTable({ displayMonths, nowMonth, selectedMonth, selectedProjection, onSelectMonth, currency, isSimple = false }: ProjectionTableProps) {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
-    const demoMasked = useAppContext()?.demoMasked ?? false;
+    useAppContext(); // Re-render the money cells when Demo mode changes.
     const isMobile = useIsMobile();
     const desktopTableRef = useRef<HTMLDivElement>(null);
     const mobileListRef = useRef<HTMLDivElement>(null);
@@ -71,9 +71,6 @@ export function ProjectionTable({ displayMonths, nowMonth, selectedMonth, select
             {!isMobile && <div>
                 <DataTable
                     scrollRef={desktopTableRef}
-                    // Remount when demo mode flips: DataTable's memoized internals
-                    // keep stale formatCurrency output across re-renders otherwise.
-                    key={demoMasked ? 'masked' : 'plain'}
                     value={trimmed}
                     scrollable
                     scrollHeight="400px"

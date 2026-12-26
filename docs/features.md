@@ -1215,11 +1215,14 @@ only their axis/label/tooltip text masks. Mechanism (`src/lib/demo-mode.ts`):
   amounts after a toggle. Either list `demoMasked` in the deps or format at render time,
   as `StatusHeroCard` (`src/components/ui/status-hero-card.tsx`) does for the Overview
   hero's summary text.
-- **Money-widget freshness**: app-owned TanStack tables and Base UI selectors still carry a
-  demo remount key where money is baked into cell/option templates (projection-table,
-  bank-ledger-table, budget-expense-log, mortgage-ledger-table, and the cashflow account
-  picker). Preserve this boundary or explicitly include `demoMasked` in every formatter
-  cache dependency; changing a library does not remove the privacy requirement.
+- **Tables and selectors** update in place. The Bank and Mortgage ledgers, projection
+  table, budget log and Cashflow account picker subscribe to AppContext. The shared
+  `DataTable` and `Dropdown` invoke their cell and option templates during render, so Demo
+  changes preserve optional columns, scroll position and open choices.
+- **Retained messages** carry `DemoMoney` elements (`src/components/ui/demo-money.tsx`).
+  They subscribe to AppContext and format the amount when displayed. This covers queued
+  confirmations, success messages assembled before an async save, and Base UI's separate
+  alert announcement. Keep editable amounts in the original draft.
 - **Toggle surfaces**: the user-menu item (`nav-config.tsx`) and the command palette
   (`action-demo-mode`). A "Demo" indicator pill (eye-off icon, click to exit) shows while it
   is on: at `lg`+ AppLayout renders it fixed at the top right (z-45, above the chrome,

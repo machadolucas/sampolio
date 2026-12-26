@@ -452,11 +452,15 @@ for (const theme of ["light", "dark"] as const) {
           const row = page.locator(
             `.bank-tx-row-${data.linkedTransactionId}:visible`,
           );
-          if (page.viewportSize()!.width >= 1024)
+          if (page.viewportSize()!.width >= 1024) {
+            await page.getByRole("button", { name: "Choose optional columns" }).click();
+            await page.getByRole("checkbox", { name: "Status", exact: true }).uncheck();
+            await page.keyboard.press("Escape");
+            await expect(main.getByRole("columnheader", { name: "Status" })).toHaveCount(0);
             await row
               .getByRole("button", { name: "Expand row", exact: true })
               .click();
-          else
+          } else
             await row
               .getByRole("button", {
                 name: /^Show details for Synthetic linked groceries,/,
@@ -476,6 +480,8 @@ for (const theme of ["light", "dark"] as const) {
         await expect(main).toContainText("✱✱✱");
         await expect(page).toHaveURL(url);
         if (path === "/bank") {
+          if (page.viewportSize()!.width >= 1024)
+            await expect(main.getByRole("columnheader", { name: "Status" })).toHaveCount(0);
           await expect(
             page.getByRole("textbox", { name: "Search transactions" }),
           ).toHaveValue("Synthetic linked groceries");
@@ -510,6 +516,35 @@ for (const theme of ["light", "dark"] as const) {
         for (const sample of original)
           if (path !== "/bank") expect(restored).toContain(sample);
         await expect(page).toHaveURL(url);
+      }
+    });
+
+    test("Demo updates a Split confirmation and the unsaved draft behind it across tabs", async ({ page }) => {
+      await page.goto(`/split/${fixture().groupId}`);
+      const row = page.locator("[data-expense-id]").filter({ hasText: "Synthetic linked groceries" });
+      await row.getByRole("button").first().click();
+      const edit = page.getByRole("dialog", { name: "Edit expense", exact: true });
+      await edit.getByLabel("Description", { exact: true }).fill("Synthetic draft");
+      await expect(edit).toContainText("€25,00");
+      await edit.getByRole("button", { name: "Delete expense", exact: true }).click();
+      const confirm = page.getByRole("alertdialog", { name: "Delete entry?" });
+      await expect(confirm).toContainText("€50,00");
+      const control = await page.context().newPage();
+      try {
+        await control.goto("/");
+        await command(control);
+        await expect(confirm).toContainText("€✱✱✱,✱✱");
+        await expect(confirm).not.toContainText("€50,00");
+        await expect(confirm).toContainText("The original bank transaction will remain.");
+        await confirm.getByRole("button", { name: "Cancel" }).click();
+        await expect(edit.getByLabel("Description", { exact: true })).toHaveValue("Synthetic draft");
+        await expect(edit).not.toContainText("€25,00");
+        await expect(edit).toContainText("€✱✱✱,✱✱");
+        await noOverflow(page);
+        await command(control);
+        await expect(edit).toContainText("€25,00");
+      } finally {
+        await control.close();
       }
     });
 

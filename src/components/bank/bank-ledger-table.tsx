@@ -183,7 +183,7 @@ export function BankLedgerTable({
   highlightTxId?: string;
 }) {
   const router = useRouter();
-  const demoMasked = useAppContext()?.demoMasked ?? false;
+  useAppContext(); // Re-render the money cells when Demo mode changes.
   const [expanded, setExpanded] = useState<DataTableExpandedRows>({});
   const [expandedMobile, setExpandedMobile] = useState<Record<string, boolean>>(
     {},
@@ -305,7 +305,7 @@ export function BankLedgerTable({
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
     return () => scroller.removeEventListener("scroll", onScroll);
-  }, [transactions, filtered.length, hasMoreRows, demoMasked, isDesktop]);
+  }, [transactions, filtered.length, hasMoreRows, isDesktop]);
 
   // Mobile infinite scroll: auto-load older months when the sentinel below the
   // list enters the viewport (the mobile list scrolls with the page, not an
@@ -607,9 +607,6 @@ export function BankLedgerTable({
           at their natural height. */}
       {isDesktop && <div>
         <DataTable
-          // Remount when demo mode flips: DataTable's memoized internals keep
-          // stale formatCurrency output across re-renders otherwise.
-          key={demoMasked ? "masked" : "plain"}
           value={desktopRows.slice(0, visibleRows)}
           scrollable
           scrollRef={desktopScrollRef}

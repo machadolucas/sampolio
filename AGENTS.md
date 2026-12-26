@@ -112,9 +112,8 @@ Simple mode collapses detail without removing access. It is resolved by
 `AppLayout`, uses `plainTerm`, and controls nav through `nav-config.tsx` and
 `bottom-nav-prefs.ts`; Home's feature grid and the command palette remain full.
 Demo mode is device-local UI masking: it masks display formatting only, never
-inputs or exports. Formatters use the `globalThis` flag; money-bearing memoized
-widgets and ECharts options follow the remount/dependency rules in
-`docs/features.md` §10.
+inputs or exports. Formatters use the `globalThis` flag. Retained messages use
+`DemoMoney`. Follow the memo and chart rules in `docs/features.md` §10.
 
 ## Adding things
 

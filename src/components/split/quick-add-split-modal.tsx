@@ -14,6 +14,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { Button } from '@/components/ui/button';
 import { Message } from '@/components/ui/message';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
+import { DemoMoney } from '@/components/ui/demo-money';
 import { MdAdd } from 'react-icons/md';
 import { useToast } from '@/components/providers/toast-provider';
 import { useCelebration } from '@/components/providers/celebration-provider';
@@ -254,12 +255,16 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
     }
   };
 
-  const entryDetails = (entry: SplitDuplicateCandidate | BankSplitMatch) => [
-    entry.groupName,
-    dateLabel(entry.date),
-    formatCurrency(entry.amountCents / 100, entry.currency as Currency),
-    entry.addedBy && `added by ${entry.addedBy}`,
-  ].filter(Boolean).join(' · ');
+  const entryDetails = (entry: SplitDuplicateCandidate | BankSplitMatch) => {
+    const location = [entry.groupName, dateLabel(entry.date)].filter(Boolean).join(' · ');
+    return (
+      <>
+        {location && `${location} · `}
+        <DemoMoney amountCents={entry.amountCents} currency={entry.currency as Currency} />
+        {entry.addedBy && ` · added by ${entry.addedBy}`}
+      </>
+    );
+  };
 
   const duplicateDetails = (candidate: SplitDuplicateCandidate) => (
       <div key={candidate.expenseId} className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm dark:border-amber-900/60 dark:bg-amber-950/20">
