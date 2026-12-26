@@ -21,7 +21,10 @@ vi.mock('@/components/ui/input-text', () => ({
   InputText: ({ value, onChange }: React.InputHTMLAttributes<HTMLInputElement>) => <input value={value} onChange={onChange} />,
 }));
 vi.mock('@/components/ui/input-textarea', () => ({ InputTextarea: () => <textarea aria-label="Notes" readOnly /> }));
-vi.mock('@/components/ui/input-number', () => ({ InputNumber: () => <input aria-label="Number" readOnly /> }));
+vi.mock('@/components/ui/input-number', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/input-number')>(),
+  InputNumber: () => <input aria-label="Number" readOnly />,
+}));
 vi.mock('@/components/ui/dropdown', () => ({ Dropdown: () => <span /> }));
 vi.mock('@/components/ui/select-button', () => ({ SelectButton: () => <span /> }));
 vi.mock('@/components/ui/calendar', () => ({ Calendar: () => <span /> }));
