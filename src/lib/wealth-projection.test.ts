@@ -7,6 +7,7 @@ import {
   createMockInvestment,
   createMockContribution,
   createMockReceivable,
+  createMockRepayment,
   createMockReferenceRate,
   createMockExtraPayment,
   createMockSnapshot,
@@ -242,6 +243,57 @@ describe('calculateWealthProjection', () => {
   });
 
   describe('coverage-tail fallbacks (regression)', () => {
+    it('keeps scheduled, installment and early debt payoffs at zero when all rows precede the chart', () => {
+      const base = { initialPrincipal: 1000, interestModelType: 'none' as const, startDate: '2026-01' };
+      const regular = createMockDebt({ ...base, monthlyPayment: 500 });
+      const installments = createMockDebt({ ...base, debtType: 'fixed-installment', totalInstallments: 2, installmentAmount: 500 });
+      const early = createMockDebt({ ...base, monthlyPayment: 50 });
+      const data = buildWealthData({
+        debts: [regular, installments, early],
+        debtExtraPayments: new Map([[early.id, [createMockExtraPayment({ debtId: early.id, date: '2026-02', amount: 900 })]]]),
+      });
+      const full = calculateWealthProjection(data, '2026-01', '2026-04');
+      const late = calculateWealthProjection(data, '2026-03', '2026-04');
+      expect(full.map((m) => m.debtsTotal)).toEqual([1950, 0, 0, 0]);
+      expect(late).toEqual(full.slice(2));
+    });
+
+    it('does not restore principal after a zero check-in, even when no visible payment was needed', () => {
+      const debt = createMockDebt({ startDate: '2026-01', initialPrincipal: 750 });
+      const rec = createMockReceivable({ startDate: '2026-01', currentBalance: 320 });
+      const data = buildWealthData({
+        debts: [debt], receivables: [rec],
+        debtSnapshots: new Map([[debt.id, createMockSnapshot({
+          entityId: debt.id, entityType: 'debt', actualBalance: 0, yearMonth: '2026-03',
+        })]]),
+        receivableSnapshots: new Map([[rec.id, createMockSnapshot({
+          entityId: rec.id, entityType: 'receivable', actualBalance: 0, yearMonth: '2026-03',
+        })]]),
+      });
+      const startingInApril = calculateWealthProjection(data, '2026-04', '2026-05');
+      expect(startingInApril.map((m) => [m.debtsTotal, m.receivablesTotal])).toEqual([[0, 0], [0, 0]]);
+      const crossingAnchor = calculateWealthProjection(data, '2026-02', '2026-04');
+      expect(crossingAnchor.map((m) => [m.debtsTotal, m.receivablesTotal])).toEqual([[750, 320], [0, 0], [0, 0]]);
+    });
+
+    it('applies recorded pre-window repayments without assuming missed expected payments were made', () => {
+      const paid = createMockReceivable({ startDate: '2026-01', initialPrincipal: 500, currentBalance: -25 });
+      const active = createMockReceivable({ startDate: '2026-01', initialPrincipal: 800, currentBalance: 800, expectedMonthlyRepayment: 100 });
+      const data = buildWealthData({
+        receivables: [paid, active],
+        receivableRepayments: new Map([[paid.id, [createMockRepayment({ receivableId: paid.id, date: '2026-02', amount: 525 })]]]),
+      });
+      const months = calculateWealthProjection(data, '2026-04', '2026-05');
+      expect(months.map((m) => m.receivablesBreakdown.map((r) => r.balance))).toEqual([[0, 700], [0, 600]]);
+    });
+
+    it('keeps a nonzero balance when the month safety bound cuts a schedule short', () => {
+      const debt = createMockDebt({ startDate: '1800-01', initialPrincipal: 9000, monthlyPayment: 1, interestModelType: 'none' });
+      const months = calculateWealthProjection(buildWealthData({ debts: [debt] }), '2026-01', '2026-02');
+      const lastKnown = 9000 - (MAX_MONTH_ITERATIONS + 1);
+      expect(months.map((m) => m.debtsTotal)).toEqual([lastKnown, lastKnown]);
+    });
+
     it('carries forward the last projected cash balance past projection coverage', () => {
       // Cash account with a genesis of 1000 but rows only for 3 months, ending
       // at 25000. Over a 6-month wealth window, months 4-6 fall past coverage.

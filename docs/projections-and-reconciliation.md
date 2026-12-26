@@ -492,7 +492,9 @@ maps (`investmentSnapshots`/`receivableSnapshots`/`debtSnapshots`), optional
 `cardLiabilities` (`{ linkId, name, outstanding, billYearMonth? }[]`), and optional
 `splitNetTotal` (a scalar — positive = owed to the user).
 
-Sub-engines (all anchored via `resolveAnchor`):
+`indexMonths` builds one lookup per series before walking the forecast. Each source
+keeps its first row for a duplicate month. The entity calculations anchor on
+`resolveAnchor`.
 
 - **Investments** (`calculateInvestmentProjection`): monthly growth rate =
   `(1 + annualGrowthRate/100)^(1/12) − 1`; each month adds growth + contributions −
@@ -500,8 +502,8 @@ Sub-engines (all anchored via `resolveAnchor`):
   logic).
 - **Receivables** (`calculateReceivableProjection`): monthly interest =
   `annualInterestRate/100/12` when `hasInterest`; a month uses the recorded repayments
-  if any, else `expectedMonthlyRepayment`; balance floors at 0 and the projection stops
-  when repaid.
+  if any. Expected repayments apply only from the requested forecast start onward.
+  The balance floors at 0 and the projection stops when repaid.
 - **Debts** (`calculateDebtAmortization`): anchor resolved with `negate = true` (debt
   snapshots are stored negative). Rate via `getEffectiveRate`: `none` → 0, `fixed` →
   `fixedInterestRate`, variable → most recent `DebtReferenceRate` at/before the month +
@@ -515,34 +517,37 @@ Per month, `WealthProjectionMonth` carries exactly: `cashAccountsTotal`/`Breakdo
 `investmentsTotal`/`Breakdown`, `receivablesTotal`/`Breakdown` and
 `debtsTotal`/`Breakdown` (debt principal positive here; it is subtracted in the sum),
 plus the optional `mortgageEquityTotal`, `mortgageLiabilityTotal`, `mortgageStakeTotal`,
-`mortgagesBreakdown`, `cardLiabilitiesTotal`, `cardLiabilitiesBreakdown`, and
+`mortgagesBreakdown`, `cardLiabilitiesTotal`, `cardLiabilitiesBreakdown`, `splitNetTotal`, and
 `netWorth`:
 
 ```
 netWorth = cash + investments + receivables − debts
          + (mortgageEquityTotal ?? 0)          // guarded: only when data.mortgageProjections && data.currentUserId
          − (cardLiabilitiesTotal ?? 0)          // a card's outstanding drops to 0 at/after its billYearMonth
-         + (data.splitNetTotal ?? 0)            // input-side scalar; NOT a WealthProjectionMonth field
+         + (splitNetTotal ?? 0)                 // signed member balance, constant in the forecast
 ```
 
 Mortgage equity is the current member's `equity` (= `stake − liability`) from each
-`MortgageProjectionMonth.members` row. The card-liability drop at `billYearMonth`
+`MortgageProjectionMonth.members` row. `assembleWealthProjection` derives the current
+mortgage slice from the first aggregate month. A future mortgage contributes zero
+until its first projected row. The card-liability drop at `billYearMonth`
 prevents double counting with the injected cashflow bill line: once the bill month
 arrives the cash projection has paid it, so the liability leaves net worth in the same
 month. `splitNetTotal` folds in flat (constant across months).
 
-Past-coverage fallbacks (per entity, when the wealth horizon outruns that entity's own
-projection rows) all follow the same pattern:
+When months fall outside an entity's projection rows, the source matters.
 
 - A **cash account** past its own projection coverage carries forward the **last
   projected `endingBalance`** flat (never the genesis `startingBalance`, which would
   collapse accumulated cash in the tail months); a month before coverage still falls
   back to `startingBalance`.
-- A **fully-repaid receivable** contributes 0 for months after its projection rows end
-  (`calculateReceivableProjection` stops at balance ≤ 0); only a month before the
-  projection starts falls back to `currentBalance`.
-- A **paid-off debt** contributes 0 for months after its amortization rows end (not
-  `initialPrincipal`).
+- For **debts and receivables**, `projectDebt` and `projectReceivable` keep the
+  terminal balance even if no rows fall in the requested range. `indexSchedule`
+  uses that balance after coverage ends. A payoff or a zero check-in therefore
+  stays at zero. If the month safety bound cuts a schedule short, its remaining
+  balance still counts. Months before the anchor fall back to `initialPrincipal`
+  for debts and `currentBalance` for receivables. The exported check-in and drawer
+  helpers return only the schedule rows.
 
 ## 9. Reconciliation
 

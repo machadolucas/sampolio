@@ -181,13 +181,19 @@ export function calculateInvestmentProjection(
  * Calculate receivable projection. Exported for the monthly check-in prefill
  * (src/lib/reconcile-prefill.ts).
  */
-export function calculateReceivableProjection(
+export function calculateReceivableProjection(...args: Parameters<typeof projectReceivable>): ReceivableProjectionRow[] {
+  return projectReceivable(...args).rows;
+}
+
+// The aggregate also needs the final balance when repayment precedes the
+// requested range and consequently no visible row exists.
+function projectReceivable(
   receivable: Receivable,
   repayments: ReceivableRepayment[],
   startDate: YearMonth,
   endDate: YearMonth,
   latestSnapshot?: BalanceSnapshot | null
-): ReceivableProjectionRow[] {
+) {
   const rows: ReceivableProjectionRow[] = [];
 
   // Build repayment map
@@ -244,7 +250,7 @@ export function calculateReceivableProjection(
     if (currentBalance <= 0) break;
   }
 
-  return rows;
+  return { rows, anchorMonth: anchor.startMonth, finalBalance: currentBalance };
 }
 
 // ============================================================
@@ -262,13 +268,8 @@ function getEffectiveRate(
   if (debt.interestModelType === 'none') return 0;
   if (debt.interestModelType === 'fixed') return debt.fixedInterestRate ?? 0;
 
-  // Variable rate: find the applicable reference rate
-  const sortedRates = [...referenceRates].sort((a, b) =>
-    b.yearMonth.localeCompare(a.yearMonth)
-  );
-
-  // Find the most recent rate that's <= yearMonth
-  const applicableRate = sortedRates.find(
+  // The schedule supplies reference rates newest first.
+  const applicableRate = referenceRates.find(
     (r) => compareYearMonths(r.yearMonth, yearMonth) <= 0
   );
 
@@ -280,15 +281,20 @@ function getEffectiveRate(
  * Calculate debt amortization schedule. Exported for the debt progress
  * framing (getDebtPayoffInfo + DebtProgressCard) in the entity drawer.
  */
-export function calculateDebtAmortization(
+export function calculateDebtAmortization(...args: Parameters<typeof projectDebt>): DebtAmortizationRow[] {
+  return projectDebt(...args).rows;
+}
+
+function projectDebt(
   debt: Debt,
   referenceRates: DebtReferenceRate[],
   extraPayments: DebtExtraPayment[],
   startDate: YearMonth,
   endDate: YearMonth,
   latestSnapshot?: BalanceSnapshot | null
-): DebtAmortizationRow[] {
+) {
   const rows: DebtAmortizationRow[] = [];
+  const sortedRates = [...referenceRates].sort((a, b) => compareYearMonths(b.yearMonth, a.yearMonth));
 
   // Build extra payments map
   const extraPaymentsByMonth = new Map<YearMonth, number>();
@@ -312,7 +318,7 @@ export function calculateDebtAmortization(
 
   while (compareYearMonths(currentDate, endDate) <= 0 && remainingPrincipal > 0) {
     const startingPrincipal = remainingPrincipal;
-    const annualRate = getEffectiveRate(debt, referenceRates, currentDate);
+    const annualRate = getEffectiveRate(debt, sortedRates, currentDate);
     const monthlyRate = annualRate / 100 / 12;
 
     let interestPaid = 0;
@@ -360,7 +366,7 @@ export function calculateDebtAmortization(
     currentDate = next;
   }
 
-  return rows;
+  return { rows, anchorMonth: anchor.startMonth, finalBalance: remainingPrincipal };
 }
 
 // ============================================================
@@ -397,6 +403,28 @@ export interface WealthProjectionData {
   splitNetTotal?: number;
 }
 
+/** Index once per series. Preserve the first row for duplicate input months. */
+function indexMonths<Row extends { yearMonth: YearMonth }>(rows: readonly Row[]): Map<YearMonth, Row> {
+  const index = new Map<YearMonth, Row>();
+  for (const row of rows) {
+    if (!index.has(row.yearMonth)) index.set(row.yearMonth, row);
+  }
+  return index;
+}
+
+/** Missing rows before the anchor use the stored value. After the anchor use
+ * the actual last balance, including zero on payoff and any residual when
+ * the bounded month stepper stops early. */
+function indexSchedule<Row extends { yearMonth: YearMonth }>(
+  { rows, anchorMonth, finalBalance }: { rows: Row[]; anchorMonth: YearMonth; finalBalance: number },
+  beforeAnchor: number,
+) {
+  return {
+    byMonth: indexMonths(rows),
+    fallback: (month: YearMonth) => compareYearMonths(month, anchorMonth) < 0 ? beforeAnchor : finalBalance,
+  };
+}
+
 /**
  * Calculate unified wealth projection across all asset types
  */
@@ -407,34 +435,30 @@ export function calculateWealthProjection(
 ): WealthProjectionMonth[] {
   const months: WealthProjectionMonth[] = [];
 
-  // Pre-calculate all individual projections
-  const investmentProjections = new Map<string, InvestmentProjectionRow[]>();
-  for (const inv of data.investments) {
-    const contribs = data.investmentContributions.get(inv.id) || [];
-    investmentProjections.set(
-      inv.id,
-      calculateInvestmentProjection(inv, contribs, startDate, endDate, data.investmentSnapshots?.get(inv.id))
-    );
-  }
-
-  const receivableProjections = new Map<string, ReceivableProjectionRow[]>();
-  for (const rec of data.receivables) {
-    const repayments = data.receivableRepayments.get(rec.id) || [];
-    receivableProjections.set(
-      rec.id,
-      calculateReceivableProjection(rec, repayments, startDate, endDate, data.receivableSnapshots?.get(rec.id))
-    );
-  }
-
-  const debtProjections = new Map<string, DebtAmortizationRow[]>();
-  for (const debt of data.debts) {
-    const rates = data.debtReferenceRates.get(debt.id) || [];
-    const extras = data.debtExtraPayments.get(debt.id) || [];
-    debtProjections.set(
-      debt.id,
-      calculateDebtAmortization(debt, rates, extras, startDate, endDate, data.debtSnapshots?.get(debt.id))
-    );
-  }
+  const cash = data.cashAccounts.map((account) => {
+    const rows = data.cashProjections.get(account.id) ?? [];
+    return { account, byMonth: indexMonths(rows), last: rows.at(-1) };
+  });
+  const investments = data.investments.map((inv) => ({
+    inv,
+    byMonth: indexMonths(calculateInvestmentProjection(
+      inv, data.investmentContributions.get(inv.id) ?? [], startDate, endDate, data.investmentSnapshots?.get(inv.id)
+    )),
+  }));
+  const receivables = data.receivables.map((rec) => ({
+    rec,
+    ...indexSchedule(projectReceivable(
+      rec, data.receivableRepayments.get(rec.id) ?? [], startDate, endDate, data.receivableSnapshots?.get(rec.id)
+    ), rec.currentBalance),
+  }));
+  const debts = data.debts.map((debt) => ({
+    debt,
+    ...indexSchedule(projectDebt(
+      debt, data.debtReferenceRates.get(debt.id) ?? [], data.debtExtraPayments.get(debt.id) ?? [],
+      startDate, endDate, data.debtSnapshots?.get(debt.id)
+    ), debt.initialPrincipal),
+  }));
+  const mortgages = data.mortgageProjections?.map(indexMonths);
 
   // Generate month-by-month wealth projection
   let currentDate = startDate;
@@ -446,20 +470,10 @@ export function calculateWealthProjection(
     const cashAccountsBreakdown: WealthProjectionMonth['cashAccountsBreakdown'] = [];
     let cashAccountsTotal = 0;
 
-    for (const account of data.cashAccounts) {
-      const projections = data.cashProjections.get(account.id) || [];
-      const monthProjection = projections.find((p) => p.yearMonth === currentDate);
-      // Mirror the debt fallback (see below): when the wealth horizon runs past
-      // a cash account's own projection coverage, carry forward the LAST
-      // projected ending balance — not the genesis startingBalance, which would
-      // collapse accumulated cash in the tail months. A month before coverage
-      // still falls back to startingBalance.
-      const balance = monthProjection
-        ? monthProjection.endingBalance
-        : projections.length > 0 &&
-            compareYearMonths(currentDate, projections[projections.length - 1].yearMonth) > 0
-          ? projections[projections.length - 1].endingBalance
-          : account.startingBalance;
+    for (const { account, byMonth, last } of cash) {
+      // Carry the last projected balance past the account's own horizon.
+      const balance = byMonth.get(currentDate)?.endingBalance ??
+        (last && compareYearMonths(currentDate, last.yearMonth) > 0 ? last.endingBalance : account.startingBalance);
       cashAccountsBreakdown.push({
         accountId: account.id,
         name: account.name,
@@ -472,10 +486,8 @@ export function calculateWealthProjection(
     const investmentsBreakdown: WealthProjectionMonth['investmentsBreakdown'] = [];
     let investmentsTotal = 0;
 
-    for (const inv of data.investments) {
-      const projections = investmentProjections.get(inv.id) || [];
-      const monthProjection = projections.find((p) => p.yearMonth === currentDate);
-      const valuation = monthProjection?.endingValuation ?? (inv.currentValuation ?? inv.startingValuation);
+    for (const { inv, byMonth } of investments) {
+      const valuation = byMonth.get(currentDate)?.endingValuation ?? inv.currentValuation ?? inv.startingValuation;
       investmentsBreakdown.push({
         accountId: inv.id,
         name: inv.name,
@@ -488,19 +500,8 @@ export function calculateWealthProjection(
     const receivablesBreakdown: WealthProjectionMonth['receivablesBreakdown'] = [];
     let receivablesTotal = 0;
 
-    for (const rec of data.receivables) {
-      const projections = receivableProjections.get(rec.id) || [];
-      const monthProjection = projections.find((p) => p.yearMonth === currentDate);
-      // Mirror the debt fallback (see below): receivable rows stop early once
-      // the balance hits 0 (calculateReceivableProjection breaks at ≤ 0), so a
-      // month past the last row means the receivable is fully repaid → 0. Only a
-      // month before the projection starts falls back to currentBalance.
-      const balance = monthProjection
-        ? monthProjection.endingBalance
-        : projections.length > 0 &&
-            compareYearMonths(currentDate, projections[projections.length - 1].yearMonth) > 0
-          ? 0
-          : rec.currentBalance;
+    for (const { rec, byMonth, fallback } of receivables) {
+      const balance = byMonth.get(currentDate)?.endingBalance ?? fallback(currentDate);
       receivablesBreakdown.push({
         receivableId: rec.id,
         name: rec.name,
@@ -513,15 +514,9 @@ export function calculateWealthProjection(
     const debtsBreakdown: WealthProjectionMonth['debtsBreakdown'] = [];
     let debtsTotal = 0;
 
-    for (const debt of data.debts) {
-      const projections = debtProjections.get(debt.id) || [];
-      const monthProjection = projections.find((p) => p.yearMonth === currentDate);
-      // If projection rows exist but none matches this month, the debt is paid off (principal = 0)
-      // Only fall back to initialPrincipal if the month is before the projection starts
-      const principal = monthProjection ? monthProjection.endingPrincipal
-        : (projections.length > 0 && compareYearMonths(currentDate, projections[projections.length - 1].yearMonth) > 0)
-          ? 0
-          : debt.initialPrincipal;
+    for (const { debt, byMonth, fallback } of debts) {
+      const monthProjection = byMonth.get(currentDate);
+      const principal = monthProjection?.endingPrincipal ?? fallback(currentDate);
       debtsBreakdown.push({
         debtId: debt.id,
         name: debt.name,
@@ -540,13 +535,13 @@ export function calculateWealthProjection(
     let mortgageStakeTotal: number | undefined;
     let mortgagesBreakdown: WealthProjectionMonth['mortgagesBreakdown'];
 
-    if (data.mortgageProjections && data.currentUserId) {
+    if (mortgages && data.currentUserId) {
       mortgageEquityTotal = 0;
       mortgageLiabilityTotal = 0;
       mortgageStakeTotal = 0;
       mortgagesBreakdown = [];
-      data.mortgageProjections.forEach((projection, idx) => {
-        const monthRow = projection.find((p) => p.yearMonth === currentDate);
+      mortgages.forEach((projection, idx) => {
+        const monthRow = projection.get(currentDate);
         const pos = monthRow?.members.find((m) => m.userId === data.currentUserId);
         if (!pos) return;
         mortgageEquityTotal! += pos.equity;

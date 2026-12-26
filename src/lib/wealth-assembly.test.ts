@@ -9,6 +9,7 @@ import {
   type WealthInputs,
 } from './wealth-assembly';
 import { snapshotEntityKey } from './latest-snapshots';
+import { addMonths, getCurrentYearMonth } from './projection';
 import {
   createMockAccount,
   createMockBudget,
@@ -16,6 +17,7 @@ import {
   createMockBudgetLine,
   createMockDebt,
   createMockInvestment,
+  createMockMortgageLoan,
   createMockMortgageRate,
   createMockSharedMortgage,
   createMockSnapshot,
@@ -113,6 +115,44 @@ describe('assembleWealthProjection', () => {
     // Equity is net of Alex's loan share.
     expect(result.mortgageSlice!.equity).toBeCloseTo(result.mortgageSlice!.stake - result.mortgageSlice!.liability, 6);
     expect(result.months[0].netWorth).toBeCloseTo(result.mortgageSlice!.equity, 6);
+  });
+
+  it.each([
+    { scenario: 'alone', activeNames: [] },
+    { scenario: 'alongside an active mortgage', activeNames: ['Home'] },
+  ])('excludes a future mortgage from the current slice $scenario', ({ activeNames }) => {
+    const startDate = getCurrentYearMonth();
+    const futureStart = addMonths(startDate, 2);
+    const active = activeNames.map((name) => ({
+      name,
+      inputs: {
+        mortgage: createMockSharedMortgage(),
+        rates: [createMockMortgageRate()],
+        costs: [], extraPayments: [], snapshots: [], actuals: [],
+      },
+    }));
+    const future = {
+      name: 'Next home',
+      inputs: {
+        mortgage: createMockSharedMortgage({
+          id: 'future-mortgage',
+          loans: [createMockMortgageLoan({ startDate: futureStart })],
+        }),
+        rates: [], costs: [], extraPayments: [], snapshots: [], actuals: [],
+      },
+    };
+
+    const result = assembleWealthProjection(emptyInputs({ mortgages: [...active, future] }), 'alex', startDate, 6);
+
+    const current = result.months[0];
+    expect(current.mortgagesBreakdown?.map(({ name }) => name)).toEqual(activeNames);
+    expect(result.mortgageSlice).toEqual({
+      equity: current.mortgageEquityTotal,
+      liability: current.mortgageLiabilityTotal,
+      stake: current.mortgageStakeTotal,
+    });
+    expect(result.months.find((month) => month.yearMonth === futureStart)?.mortgagesBreakdown)
+      .toContainEqual(expect.objectContaining({ name: future.name }));
   });
 
   it('has no member slice for a viewer who is not a member', () => {

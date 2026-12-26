@@ -134,19 +134,18 @@ export function assembleWealthProjection(
     if (due.due && !euriborDue) euriborDue = { name, lastResetDate: due.lastResetDate };
   }
 
-  let mortgageSlice: WealthAssembly['mortgageSlice'] = null;
-  if (data.mortgageProjections!.length > 0 && currentUserId) {
-    let equity = 0, liability = 0, stake = 0;
-    for (const proj of data.mortgageProjections!) {
-      const row = proj.find((p) => p.yearMonth === startDate) ?? proj[proj.length - 1];
-      const pos = row?.members.find((p) => p.userId === currentUserId);
-      if (pos) { equity += pos.equity; liability += pos.liability; stake += pos.stake; }
-    }
-    mortgageSlice = { equity, liability, stake };
-  }
+  const months = calculateWealthProjection(data, startDate, endDate);
+  const current = months[0];
+  const mortgageSlice = inputs.mortgages.length > 0 && currentUserId
+    ? {
+        equity: current?.mortgageEquityTotal ?? 0,
+        liability: current?.mortgageLiabilityTotal ?? 0,
+        stake: current?.mortgageStakeTotal ?? 0,
+      }
+    : null;
 
   return {
-    months: calculateWealthProjection(data, startDate, endDate),
+    months,
     startDate,
     endDate,
     euriborDue,
