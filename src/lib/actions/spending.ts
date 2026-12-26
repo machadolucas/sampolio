@@ -4,20 +4,19 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { format } from 'date-fns';
 import {
-  cachedGetAccountProjectionData, cachedGetAccounts, cachedGetBankConnections, cachedGetBankTransactions,
+  cachedGetAccountProjectionData, cachedGetAccounts, cachedGetBankConnections,
   cachedGetMerchantRules, cachedGetUserPreferences,
 } from '@/lib/db/cached';
-import { deleteMerchantRule as dbDeleteMerchantRule, setMerchantRule, setTransactionCategory } from '@/lib/db/spending';
+import { deleteReviewedMerchantRule, saveBankTransactionCategory } from '@/lib/db/spending';
 import { updateTag } from '@/lib/cache-tags';
 import { nameWords, resolveItemCategories } from '@/lib/category-utils';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
-import { groupKeyFor } from '@/lib/retrospective';
 import { idSchema } from '@/lib/schemas/id.schema';
-import { categorizeTransactionSchema, spendingRangeSchema } from '@/lib/schemas/spending.schema';
-import { merchantKey, type SpendingEntry } from '@/lib/spending';
+import { categorizeTransactionSchema, reviewedMerchantRuleSchema, spendingRangeSchema } from '@/lib/schemas/spending.schema';
+import type { SpendingEntry } from '@/lib/spending';
 import { gatherSpending } from '@/lib/spending-inputs';
 import { detectSubscriptions, type Subscription } from '@/lib/subscriptions';
-import type { ApiResponse, MerchantRule } from '@/types';
+import type { ApiResponse, Deleted, MerchantRule } from '@/types';
 
 export interface SpendingData {
   entries: SpendingEntry[];
@@ -112,26 +111,18 @@ export async function categorizeTransaction(
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     const userId = session.user.id;
-    const { linkedAccountId, txId, category, applyToShop } = categorizeTransactionSchema.parse(data);
-
-    // The shop's name comes from the user's own ledger, never from the caller.
-    const connections = await cachedGetBankConnections(userId);
-    if (!connections.some((c) => c.linkedAccounts.some((l) => l.id === linkedAccountId))) {
-      return { success: false, error: 'Account not found' };
-    }
-    const tx = (await cachedGetBankTransactions(userId, linkedAccountId)).find((t) => t.id === txId);
-    if (!tx) return { success: false, error: 'Transaction not found' };
-    const merchantName = groupKeyFor(tx);
-
-    if (applyToShop && category) {
-      await setMerchantRule(userId, { merchantKey: merchantKey(merchantName), merchantName, category });
-      // The rule covers this purchase too; an older single choice would hide it.
-      await setTransactionCategory(userId, linkedAccountId, txId, null);
-    } else {
-      await setTransactionCategory(userId, linkedAccountId, txId, category);
+    const result = saveBankTransactionCategory(userId, categorizeTransactionSchema.parse(data));
+    if (result.status !== 'saved') {
+      const errors = {
+        'account-missing': 'This linked account is no longer available.',
+        'transaction-missing': 'This transaction is no longer available.',
+        'shop-unavailable': 'The bank did not identify this shop. Choose “Just this purchase” to save.',
+        'duplicate-rules': 'This shop has more than one saved rule. Remove the duplicates under “Shops you sorted” and try again.',
+      };
+      return { success: false, error: errors[result.status] };
     }
     updateTag(`user:${userId}:spending`);
-    return { success: true, data: { merchantName } };
+    return { success: true, data: { merchantName: result.merchantName } };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     console.error('Categorize transaction error:', error);
@@ -139,14 +130,19 @@ export async function categorizeTransaction(
   }
 }
 
-export async function removeMerchantRule(ruleId: string): Promise<ApiResponse<void>> {
+export async function removeMerchantRule(
+  ruleId: string,
+  expected: Pick<MerchantRule, 'merchantKey' | 'category' | 'updatedAt'>
+): Promise<ApiResponse<Deleted>> {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     const id = idSchema.parse(ruleId);
-    if (!(await dbDeleteMerchantRule(session.user.id, id))) return { success: false, error: 'Rule not found' };
+    const result = deleteReviewedMerchantRule(session.user.id, id, reviewedMerchantRuleSchema.parse(expected));
+    if (result === 'missing') return { success: false, error: 'This shop rule was already removed.' };
+    if (result === 'changed') return { success: false, error: 'This shop rule changed. Review the current rule and try again.' };
     updateTag(`user:${session.user.id}:spending`);
-    return { success: true };
+    return { success: true, data: result };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: 'Invalid rule' };
     console.error('Remove merchant rule error:', error);

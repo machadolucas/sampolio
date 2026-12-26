@@ -6,12 +6,12 @@ const h = vi.hoisted(() => ({
   connections: [] as unknown[],
   ledgers: {} as Record<string, unknown[]>,
   items: [] as unknown[],
-  setRule: vi.fn(), setCategory: vi.fn(), deleteRule: vi.fn(), updateTag: vi.fn(),
+  saveCategory: vi.fn(), deleteRule: vi.fn(), updateTag: vi.fn(),
 }));
 vi.mock('@/lib/auth', () => ({ auth: async () => (h.userId ? { user: { id: h.userId } } : null) }));
 vi.mock('@/lib/cache-tags', () => ({ updateTag: h.updateTag }));
 vi.mock('@/lib/db/spending', () => ({
-  setMerchantRule: h.setRule, setTransactionCategory: h.setCategory, deleteMerchantRule: h.deleteRule,
+  saveBankTransactionCategory: h.saveCategory, deleteReviewedMerchantRule: h.deleteRule,
 }));
 vi.mock('@/lib/db/split-groups', () => ({ getBankLinkedSplitRows: async () => [] }));
 vi.mock('@/lib/db/cached', () => ({
@@ -37,7 +37,8 @@ beforeEach(() => {
   h.items = [];
   h.connections = [{ id: 'c', linkedAccounts: [{ id: 'card', accountRole: 'credit-card', currency: 'EUR', name: 'Visa' }] }];
   h.ledgers = { card: [tx('t1', 'PRISMA MALLILA 123', '2026-12-10', -40), tx('old', 'PRISMA', '2025-01-10', -10)] };
-  h.deleteRule.mockResolvedValue(true);
+  h.saveCategory.mockReturnValue({ status: 'saved', merchantName: 'PRISMA MALLILA 123' });
+  h.deleteRule.mockReturnValue({ undoId: 'undo-1' });
   return () => vi.useRealTimers();
 });
 
@@ -57,23 +58,31 @@ describe('getSpendingData', () => {
 });
 
 describe('categorizeTransaction', () => {
-  it('stores a choice for one purchase', async () => {
-    expect((await categorizeTransaction({ linkedAccountId: 'card', txId: 't1', category: 'Pets' })).success).toBe(true);
-    expect(h.setCategory).toHaveBeenCalledWith('alex', 'card', 't1', 'Pets');
-    expect(h.setRule).not.toHaveBeenCalled();
+  it('passes validated data to the category writer and invalidates spending on success', async () => {
+    const request = { linkedAccountId: 'card', txId: 't1', category: 'Pets' };
+    expect(await categorizeTransaction(request)).toEqual({ success: true, data: { merchantName: 'PRISMA MALLILA 123' } });
+    expect(h.saveCategory).toHaveBeenCalledWith('alex', { ...request, applyToShop: false });
     expect(h.updateTag).toHaveBeenCalledWith('user:alex:spending');
   });
 
-  it('stores a rule for the shop, named from the ledger, and drops the single choice', async () => {
-    await categorizeTransaction({ linkedAccountId: 'card', txId: 't1', category: 'Pets', applyToShop: true });
-    expect(h.setRule).toHaveBeenCalledWith('alex', expect.objectContaining({ merchantKey: 'prisma mallila', category: 'Pets' }));
-    expect(h.setCategory).toHaveBeenCalledWith('alex', 'card', 't1', null);
+  it.each([
+    ['account-missing', /linked account is no longer available/],
+    ['transaction-missing', /transaction is no longer available/],
+    ['shop-unavailable', /Just this purchase/],
+    ['duplicate-rules', /Remove the duplicates/],
+  ])('reports %s without invalidating spending', async (status, error) => {
+    h.saveCategory.mockReturnValueOnce({ status });
+    expect(await categorizeTransaction({ linkedAccountId: 'card', txId: 't1', category: 'Pets', applyToShop: true }))
+      .toEqual({ success: false, error: expect.stringMatching(error) });
+    expect(h.updateTag).not.toHaveBeenCalled();
   });
 
-  it('refuses accounts and transactions that are not the caller\'s', async () => {
-    expect(await categorizeTransaction({ linkedAccountId: 'other', txId: 't1', category: 'Pets' })).toEqual({ success: false, error: 'Account not found' });
-    expect(await categorizeTransaction({ linkedAccountId: 'card', txId: 'nope', category: 'Pets' })).toEqual({ success: false, error: 'Transaction not found' });
-    expect(h.setCategory).not.toHaveBeenCalled();
+  it('keeps invalid or unauthenticated requests out of the category writer', async () => {
+    const request = { linkedAccountId: 'card', txId: 't1', category: 'Pets' };
+    expect((await categorizeTransaction({ ...request, txId: '../x' })).success).toBe(false);
+    h.userId = null;
+    expect(await categorizeTransaction(request)).toEqual({ success: false, error: 'Unauthorized' });
+    expect(h.saveCategory).not.toHaveBeenCalled();
   });
 });
 
@@ -99,10 +108,25 @@ describe('getSubscriptions', () => {
 });
 
 describe('removeMerchantRule', () => {
-  it('removes a rule and reports an unknown one', async () => {
-    expect((await removeMerchantRule('rule-1')).success).toBe(true);
-    h.deleteRule.mockResolvedValue(false);
-    expect((await removeMerchantRule('rule-1')).success).toBe(false);
-    expect((await removeMerchantRule('../x')).error).toBe('Invalid rule');
+  const expected = { merchantKey: 'zoo', category: 'Pets', updatedAt: '2026-12-24T12:00:00.000Z' };
+
+  it('removes the reviewed rule and invalidates spending', async () => {
+    expect(await removeMerchantRule('rule-1', expected)).toEqual({ success: true, data: { undoId: 'undo-1' } });
+    expect(h.deleteRule).toHaveBeenCalledWith('alex', 'rule-1', expected);
+    expect(h.updateTag).toHaveBeenCalledWith('user:alex:spending');
+  });
+
+  it('can remove an older rule with an empty key and timestamp', async () => {
+    const old = { ...expected, merchantKey: '', updatedAt: '' };
+    expect((await removeMerchantRule('rule-1', old)).success).toBe(true);
+    expect(h.deleteRule).toHaveBeenCalledWith('alex', 'rule-1', old);
+  });
+
+  it('reports a changed or missing rule without invalidating spending', async () => {
+    h.deleteRule.mockReturnValueOnce('changed').mockReturnValueOnce('missing');
+    expect((await removeMerchantRule('rule-1', expected)).error).toMatch(/Review the current rule/);
+    expect((await removeMerchantRule('rule-1', expected)).error).toMatch(/already removed/);
+    expect((await removeMerchantRule('../x', expected)).error).toBe('Invalid rule');
+    expect(h.updateTag).not.toHaveBeenCalled();
   });
 });

@@ -18,7 +18,7 @@ import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import type { DataExport, ImportOptions } from '@/lib/schemas/data-transfer.schema';
 
 type BackupCounts = ImportSummary['counts'];
-type BackupCandidate = { fileName: string; payload: DataExport; counts: BackupCounts };
+type BackupCandidate = { fileName: string; payload: DataExport; counts: BackupCounts; warnings: string[] };
 type Operation = 'export' | 'read' | 'confirm' | 'import';
 
 const COUNT_LABELS = [
@@ -155,7 +155,7 @@ export function PersonalBackupCard({ onResult }: { onResult: (result: ImportSumm
 
       onResult(null);
       setReplace(false);
-      setCandidate({ fileName: file.name, payload: result.data, counts: getFileCounts(result.data) });
+      setCandidate({ fileName: file.name, payload: result.data, counts: getFileCounts(result.data), warnings: result.warnings });
     } catch {
       showError('Import failed', 'Could not read the backup. Try choosing the file again.');
     } finally {
@@ -311,6 +311,7 @@ export function PersonalBackupCard({ onResult }: { onResult: (result: ImportSumm
               Expenses linked to a credit card missing here will become direct cash expenses.
               {replace && ' If a cash account is removed or archived, a bank balance or card bill may need to be linked to a different account.'}
             </p>
+            {candidate.warnings.map((warning) => <Message key={warning} severity="warn" text={warning} />)}
             {isImporting && <p role="status" className="text-sm font-medium">Importing your personal backup…</p>}
             {error && <Message severity="error" className="[overflow-wrap:anywhere]" text={error} />}
             <div>

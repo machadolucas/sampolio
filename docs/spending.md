@@ -8,7 +8,7 @@ documented in [bank-sync.md](bank-sync.md), Split links in [features.md](feature
 One place decides a transaction's category: `createCategorizer` (`src/lib/spending.ts`,
 pure). First match wins:
 
-1. the user's choice for that transaction (`transaction_category`);
+1. the user's choice for that linked account and transaction (`transaction_category`),
 2. the user's rule for the shop (`merchant_rule`), keyed by `merchantKey(name)`: lower-case
    words without numbers and company forms, so receipt numbers don't make new shops;
 3. the card network's merchant category code (`categoryForMerchantCode`, ISO 18245);
@@ -34,8 +34,16 @@ other member, [features.md](features.md) §1); `onlyMyShare` applies it.
 
 Reads and writes: `src/lib/actions/spending.ts` (`getSpendingData`, `getSubscriptions`,
 `categorizeTransaction`, `removeMerchantRule`), tag `user:{userId}:spending`. The shop name of
-a rule always comes from the user's own ledger, never from the caller. Rules travel in the
-JSON backup; single choices don't, since they belong to one bank connection.
+a rule comes from the user's own ledger. `saveBankTransactionCategory` in
+`src/lib/db/spending.ts` checks the current, included account and the exact row in the
+transaction that saves the choice. Choosing a shop rule clears that purchase’s override.
+Other individual choices still take priority. JSON backups carry rules only.
+
+`shopRuleKey` requires a name or the first line of remittance with a letter after
+normalization. A generic bank code, “Other”, punctuation or a bare number can still
+appear as an individual purchase. These labels cannot identify a shop for category
+rules, cash refunds, subscriptions or usual-price comparisons. A large payment can
+still trigger an alert without a shop name.
 
 ## 2. The Bank page (`/bank`)
 
@@ -55,7 +63,11 @@ stay out of the address.
 - **Spending** (`spending-view.tsx`): month total against a usual month (median of up to six
   finished months, `typicalByCategory`), a 13-month chart, then category → shop → purchase.
   Months before the first synced purchase are unknown, not zero. Only the most used currency
-  is counted; the page says how many purchases that leaves out.
+  is counted and the page says how many purchases that leaves out. `CategorizeDialog`
+  shows the original amount and any different personal share. `ShopRules` stays available
+  with no purchases and below the connection prompt after the last disconnect. Legacy
+  duplicates show which rule takes precedence. Remove duplicates before reassigning
+  that shop. Removal checks the reviewed version and offers Undo.
 - **Subscriptions** (`subscriptions-view.tsx`): `detectSubscriptions` (`src/lib/subscriptions.ts`)
   finds charges that keep a monthly, quarterly or yearly rhythm on any account or card, needs
   three of them (two for yearly), and drops shops also visited in between and anything that

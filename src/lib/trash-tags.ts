@@ -21,6 +21,7 @@ function tagsFor(table: string, keys: Record<string, unknown>): string[] {
     case 'budget': return [`${user}:budgets`];
     case 'goal': return [`${user}:goals`];
     case 'trip': return [`${user}:trips`];
+    case 'merchant_rule': return [`${user}:spending`];
     default: throw new Error(`No cache tags for ${table}`);
   }
 }

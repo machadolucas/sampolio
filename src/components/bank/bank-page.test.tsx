@@ -13,7 +13,7 @@ import type { SubscriptionRow } from '@/lib/actions/spending';
 import type { BankConnection, BankTransaction } from '@/types';
 
 const h = vi.hoisted(() => ({
-  params: '', replace: vi.fn(), push: vi.fn(), openDrawer: vi.fn(), info: vi.fn(), success: vi.fn(),
+  show: vi.fn(), removeRule: vi.fn(), params: '', replace: vi.fn(), push: vi.fn(), openDrawer: vi.fn(), info: vi.fn(), success: vi.fn(),
   pageData: vi.fn(), ledger: vi.fn(), spending: vi.fn(), subscriptions: vi.fn(), categorize: vi.fn(), error: vi.fn(), addToBudget: vi.fn(),
 }));
 const router = { replace: h.replace, push: h.push };
@@ -39,13 +39,13 @@ vi.mock('@/components/layout/app-layout', async () => {
   };
 });
 vi.mock('@/components/providers/toast-provider', () => {
-  const toast = { success: h.success, error: h.error, info: h.info };
+  const toast = { show: h.show, success: h.success, error: h.error, info: h.info };
   return { useToast: () => toast };
 });
 vi.mock('@/lib/actions/bank-page', () => ({ getBankPageData: h.pageData, getBankLedger: h.ledger }));
 vi.mock('@/lib/actions/bank', () => ({ refreshBankConnection: vi.fn(), reconnectBankConnection: vi.fn() }));
 vi.mock('@/lib/actions/spending', () => ({
-  getSpendingData: h.spending, getSubscriptions: h.subscriptions, categorizeTransaction: h.categorize, removeMerchantRule: vi.fn(),
+  getSpendingData: h.spending, getSubscriptions: h.subscriptions, categorizeTransaction: h.categorize, removeMerchantRule: h.removeRule,
 }));
 vi.mock('@/lib/actions/budgets', () => ({ addTransactionToBudget: h.addToBudget }));
 vi.mock('@/lib/actions/recurring', () => ({ createRecurringItem: vi.fn() }));
@@ -301,6 +301,49 @@ describe('spending', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Change category' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(h.categorize).toHaveBeenCalledWith({ linkedAccountId: 'visa', txId: 'b', category: 'Pets', applyToShop: true }));
+  });
+
+  it('shows the full and shared amounts and limits a generic bank label to one purchase', async () => {
+    h.categorize.mockResolvedValue({ success: true, data: { merchantName: 'Card' } });
+    await show([entry('a', 'Card', 'Pets', 100, { myShare: 40, unidentifiedMerchant: true })]);
+    await userEvent.click(screen.getByRole('button', { name: /^Pets/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Card/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Change category of Card/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Change category' });
+    expect(dialog).toHaveTextContent(/€100,00.*Your share €40,00/);
+    expect(dialog).toHaveTextContent('Only this purchase will change');
+    expect(dialog).not.toHaveTextContent('All at this shop');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(h.categorize).toHaveBeenCalledWith({ linkedAccountId: 'visa', txId: 'a', category: 'Pets', applyToShop: false });
+  });
+
+  const rule = { id: 'saved', merchantKey: 'zoo', merchantName: 'Zoo', category: 'Pets', updatedAt: '2026-03-01' };
+
+  it('offers Undo for rules even after the last disconnect', async () => {
+    const data = { connections: [], ledger: null, suggestions: [], budgets: [], savedRules: [rule] };
+    h.pageData.mockResolvedValueOnce({ success: true, data }).mockResolvedValue({ success: true, data: { ...data, savedRules: [] } });
+    h.removeRule.mockResolvedValueOnce({ success: true, data: { undoId: 'undo-id' } });
+    renderWithProviders(<BankPage />);
+    await userEvent.click(await screen.findByText('Shops you sorted (1)'));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove rule for Zoo, Pets' }));
+    expect(h.removeRule).toHaveBeenCalledWith('saved', { merchantKey: 'zoo', category: 'Pets', updatedAt: rule.updatedAt });
+    expect(h.show).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }));
+    await waitFor(() => expect(screen.queryByText('Shops you sorted (1)')).not.toBeInTheDocument());
+    expect(screen.getByText('No bank connected yet')).toBeInTheDocument();
+  });
+
+  it('reloads a stale rule on an empty ledger before letting the user try again', async () => {
+    h.params = 'view=spending';
+    const data = { entries: [], rules: [rule], categories: ['Education', 'Pets'], hasBank: true };
+    h.spending.mockResolvedValueOnce({ success: true, data })
+      .mockResolvedValue({ success: true, data: { ...data, rules: [{ ...rule, category: 'Education' }] } });
+    h.removeRule.mockResolvedValueOnce({ success: false, error: 'Rule changed' });
+    renderWithProviders(<BankPage />);
+    await userEvent.click(await screen.findByText('Shops you sorted (1)'));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove rule for Zoo, Pets' }));
+    expect(h.error).toHaveBeenCalledWith("Couldn't remove the rule", 'Rule changed');
+    expect(await screen.findByRole('button', { name: 'Remove rule for Zoo, Education' })).toBeVisible();
+    expect(h.show).not.toHaveBeenCalled();
   });
 
   it('keeps the month in the address', async () => {

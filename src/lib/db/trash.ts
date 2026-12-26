@@ -21,6 +21,7 @@ import {
   goal,
   investment,
   investmentContribution,
+  merchantRule,
   plannedItem,
   receivable,
   receivableRepayment,
@@ -30,7 +31,7 @@ import {
   trash,
   trip,
 } from './sqlite/schema';
-import type { Debt, DebtExtraPayment, DebtReferenceRate, PlannedItem, SplitExpense } from '@/types';
+import type { Debt, DebtExtraPayment, DebtReferenceRate, MerchantRule, PlannedItem, SplitExpense } from '@/types';
 import { debtPaymentMonth } from '@/lib/debt-payment-month';
 
 export const TRASH_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -38,7 +39,7 @@ export const TRASH_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** Tables Undo may write to — all owned by the user whose trash it is. */
 const RESTORABLE: SQLiteTable[] = [
   finAccount, recurringItem, plannedItem, salaryConfig, taxedIncome, investment, investmentContribution,
-  debt, debtReferenceRate, debtExtraPayment, receivable, receivableRepayment, budget, goal, trip,
+  debt, debtReferenceRate, debtExtraPayment, receivable, receivableRepayment, budget, goal, trip, merchantRule,
 ];
 const TABLE_BY_NAME = new Map(RESTORABLE.map((t) => [getTableName(t), t]));
 
@@ -50,11 +51,19 @@ export interface TrashEntry {
   rows: { table: string; keys: Keys; doc: unknown }[];
   /** Standalone payments inherit their currency and start month from the debt. */
   paymentParent?: Pick<Debt, 'currency' | 'startDate'>;
+  /** Older backups can contain several rules for a single shop. */
+  shopPeers?: Pick<MerchantRule, 'id' | 'merchantName' | 'category' | 'updatedAt'>[];
   /** A row of a shared Split group, restored through the group's own code. */
   splitExpense?: { groupId: string; row: SplitExpense };
 }
 
 const trashKey = (userId: string, id: string) => ({ userId: assertSafeId(userId, 'userId'), id: assertSafeId(id) });
+
+function otherShopRules(owner: string, key: string) {
+  return listDocs<MerchantRule>(merchantRule, { userId: owner })
+    .filter((rule) => rule.merchantKey === key)
+    .map(({ id, merchantName, category, updatedAt }) => ({ id, merchantName, category, updatedAt }));
+}
 
 function store(userId: string, entry: Omit<TrashEntry, 'id' | 'deletedAt'>): string {
   const id = uuidv4();
@@ -86,7 +95,9 @@ export function moveToTrash(
     }
     if (rows.length === 0) return null;
     const { name } = rows[0].doc as { name?: string };
-    return store(owner, { label: label ?? name ?? 'Item', rows, paymentParent });
+    const shopPeers = rows[0].table === getTableName(merchantRule)
+      ? otherShopRules(owner, (rows[0].doc as MerchantRule).merchantKey) : undefined;
+    return store(owner, { label: label ?? name ?? 'Item', rows, paymentParent, shopPeers });
   });
 }
 
@@ -112,6 +123,7 @@ function occurrenceKey(item: PlannedItem) {
 }
 
 export class DebtRestoreConflict extends Error {}
+export class ShopRuleRestoreConflict extends Error {}
 
 function checkDebtChild(owner: string, entry: TrashEntry, table: SQLiteTable, keys: Keys, doc: unknown) {
   const debtId = assertSafeId(keys.debtId, 'debtId');
@@ -146,6 +158,12 @@ export function restoreFromTrash(userId: string, id: string, now: Date = new Dat
     for (const { table: name, keys, doc } of entry.rows) {
       const table = TABLE_BY_NAME.get(name);
       if (!table || keys.userId !== owner) return null;
+      if (table === merchantRule) {
+        const peers = otherShopRules(owner, (doc as MerchantRule).merchantKey);
+        if (peers.length && JSON.stringify(peers) !== JSON.stringify(entry.shopPeers)) {
+          throw new ShopRuleRestoreConflict('This shop already has a rule that was added or changed. The current category was kept.');
+        }
+      }
       if (getRawData(table, keys) !== undefined) return [];
       if ((table === debtReferenceRate || table === debtExtraPayment) && !restoredDebts.has(keys.debtId)) {
         checkDebtChild(owner, entry, table, keys, doc);

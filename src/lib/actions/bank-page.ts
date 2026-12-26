@@ -6,11 +6,11 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { getMySplitLinkCandidates } from '@/lib/actions/split-groups';
 import { ALL_ACCOUNTS_ID, sortConnectionsByAccountOrder, txDisplayDate } from '@/lib/bank-utils';
-import { cachedGetAccounts, cachedGetBudgets, cachedGetUserPreferences } from '@/lib/db/cached';
+import { cachedGetAccounts, cachedGetBudgets, cachedGetMerchantRules, cachedGetUserPreferences } from '@/lib/db/cached';
 import { createBankDataLoader, type BankDataLoader } from '@/lib/projection-inputs';
 import { gatherRecurringSuggestions, type AccountRecurringSuggestion } from '@/lib/recurring-suggestions';
 import { idSchema } from '@/lib/schemas/id.schema';
-import type { ApiResponse, BankConnection, BankTransaction, Budget, SplitLinkCandidate } from '@/types';
+import type { ApiResponse, BankConnection, BankTransaction, Budget, MerchantRule, SplitLinkCandidate } from '@/types';
 
 export interface BankLedger {
   /** The linked account, or `ALL_ACCOUNTS_ID`. */
@@ -28,6 +28,8 @@ export interface BankPageBudget extends Pick<Budget, 'id' | 'name' | 'currency' 
 export interface BankPageData {
   connections: BankConnection[];
   accountOrder?: string[];
+  /** When no banks remain, the connection prompt replaces the Spending tab. */
+  savedRules?: MerchantRule[] | null;
   suggestions: AccountRecurringSuggestion[];
   /** Budgets a payment can be added to. */
   budgets: BankPageBudget[];
@@ -97,6 +99,7 @@ export async function getBankPageData(linkId?: string | null): Promise<ApiRespon
       success: true,
       data: {
         connections,
+        ...(connections.length === 0 && { savedRules: await cachedGetMerchantRules(userId).catch(() => null) }),
         accountOrder: prefs?.bankAccountOrder,
         suggestions: suggestions.flat(),
         budgets: budgets.filter((b) => !b.isArchived).map(({ id, name, currency, startMonth, endMonth, expenseEntries }) => ({

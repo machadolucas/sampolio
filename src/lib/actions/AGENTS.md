@@ -36,7 +36,7 @@ frozen net). Covered by `partial-updates.test.ts`.
 | File | Entity | Operations |
 |------|--------|------------|
 | `bank-page.ts` / `cashflow-page.ts` / `split-page.ts` / `onboarding.ts` / `recap.ts` | Page reads | One request per page or step, like `dashboard-data.ts`; no tags of their own |
-| `spending.ts` / `search.ts` | Spending categories, search box | `searchEverything` keeps healthy matches and flags partial reads. See `docs/spending.md` §3. |
+| `spending.ts` / `search.ts` | Spending categories, search box | `categorizeTransaction` checks the live account and purchase in the write transaction. `removeMerchantRule` requires the reviewed values. `searchEverything` keeps healthy matches and flags partial reads. See `docs/spending.md` §§1–3. |
 | `undo.ts` | Undo | `undoDelete(undoId)` restores personal batches through `undoPersonalDelete`. Split entries delegate to `restoreSplitExpense` for a fresh membership check under the group lock. Only committed restores invalidate tags. |
 | `accounts.ts` | Cash accounts | CRUD with rolling durations or a fixed end month. `getCashAccountDetails` includes the balance source and snapshot month. |
 | `recurring.ts` | Recurring income/expenses | CRUD (scoped to account) |

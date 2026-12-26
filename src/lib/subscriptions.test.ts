@@ -9,6 +9,12 @@ const charge = (merchant: string, date: string, amount: number, over: Partial<Sp
 });
 
 describe('detectSubscriptions', () => {
+  it('does not infer subscriptions from a repeated bank code without a shop name', () => {
+    const unnamed = ['2026-10-15', '2026-11-15', '2026-12-15'].map((date) =>
+      charge('PMNT', date, 10, { unidentifiedMerchant: true }));
+    expect(detectSubscriptions(unnamed, TODAY)).toEqual([]);
+  });
+
   it('finds monthly, quarterly and yearly charges with their yearly cost', () => {
     const found = detectSubscriptions([
       charge('Stream', '2026-10-15', 12.99), charge('Stream', '2026-11-15', 12.99), charge('Stream', '2026-12-16', 12.99),

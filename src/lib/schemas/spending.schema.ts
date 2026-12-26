@@ -12,4 +12,11 @@ export const categorizeTransactionSchema = z.object({
   applyToShop: z.boolean().default(false),
 });
 
+// Compare the saved values verbatim, including older rules with an empty key.
+export const reviewedMerchantRuleSchema = z.object({
+  merchantKey: z.string().max(200),
+  category: z.string().max(100),
+  updatedAt: z.string(),
+});
+
 export const spendingRangeSchema = z.number().int().min(1).max(24);

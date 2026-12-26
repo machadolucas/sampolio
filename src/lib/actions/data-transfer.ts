@@ -7,6 +7,7 @@ import { getBankConnections } from '@/lib/db/bank-connections';
 import { canBillCard } from '@/lib/bank/card-assignment';
 import {
   DebtImportConflict,
+  MerchantRuleImportConflict,
   readUserDataForExport,
   ReconciliationImportConflict,
   writeUserDataFromExport,
@@ -91,7 +92,7 @@ export async function importUserData(
     const data = parsed.data;
     const { mode } = parsedOptions.data;
 
-    const warnings: string[] = [];
+    const warnings = [...parsed.warnings];
     if (data.entities.trips === undefined) {
       warnings.push('This backup omits trips. Your existing trips were kept.');
     }
@@ -139,7 +140,7 @@ export async function importUserData(
 
     return { success: true, data: { counts, warnings, reviewBankLinks: missingAccount || needsCardSetup || strippedTotal > 0 } };
   } catch (error) {
-    if (error instanceof ReconciliationImportConflict || error instanceof DebtImportConflict) {
+    if (error instanceof ReconciliationImportConflict || error instanceof DebtImportConflict || error instanceof MerchantRuleImportConflict) {
       return { success: false, error: error.message };
     }
     console.error('Import data error:', error);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildSpendingEntries, categoryForMerchantCode, createCategorizer, findOwnTransfers, merchantKey, onlyMyShare,
-  totalsByCategory, totalsByMerchant, typicalByCategory, UNCATEGORIZED, type SpendingLedger,
+  shopRuleKey, totalsByCategory, totalsByMerchant, typicalByCategory, UNCATEGORIZED, type SpendingLedger,
 } from './spending';
 import { ITEM_CATEGORIES } from './constants';
 import type { BankTransaction, MerchantRule } from '@/types';
@@ -30,6 +30,29 @@ describe('merchantKey', () => {
 
 describe('createCategorizer', () => {
   const pharmacyCode = { merchantCategoryCode: '5912' };
+
+  it('distinguishes a shop name from an anonymous bank code and ignores broad legacy rules', () => {
+    const categorize = createCategorizer([rule('Other', 'Pets'), rule('Card payment', 'Pets'), rule('...', 'Travel')], []);
+    const unnamed = tx(-20, undefined, { bankTransactionCode: 'Card payment' });
+    const named = tx(-20, 'Card payment');
+    const entries = buildSpendingEntries([ledger('cash', [unnamed, named])], categorize);
+    expect(totalsByMerchant(entries)).toHaveLength(2);
+    expect(entries.find((e) => e.txId === unnamed.id)).toMatchObject({ unidentifiedMerchant: true });
+    expect(categorize(named)).toEqual({ category: 'Pets', source: 'rule' });
+    for (const row of [unnamed, tx(-30, undefined), tx(-1, '...'), tx(-1, undefined, { remittanceInfo: '12345' })]) {
+      expect(shopRuleKey(row)).toBeNull();
+      expect(categorize(row).source).not.toBe('rule');
+    }
+    expect(shopRuleKey(tx(-1, undefined, { remittanceInfo: 'Alepa 123\nReceipt' }))).toBe('alepa');
+    expect(categorize({ ...unnamed, ...pharmacyCode }).source).toBe('merchant-code');
+  });
+
+  it('keeps individual choices scoped to their linked account', () => {
+    const purchase = tx(-12, 'Bookshop', { id: 'one' });
+    const categorize = createCategorizer([], [{ txId: purchase.id, linkedAccountId: 'cash', category: 'Pets', updatedAt: '' }]);
+    expect(categorize(purchase).category).toBe('Pets');
+    expect(categorize({ ...purchase, linkedAccountId: 'second' }).source).not.toBe('choice');
+  });
 
   it('prefers the choice, then the shop rule, the card code and the guess', () => {
     const shop = tx(-10, 'Prisma Mallila', { id: 'a', ...pharmacyCode });

@@ -41,7 +41,7 @@ import { getBalanceSnapshots, getAllAdjustments, getReconciliationSessions } fro
 import { findReconciliationConflict, getFileCounts, mergeById } from '@/lib/data-transfer-utils';
 import { debtPaymentMonth } from '@/lib/debt-payment-month';
 import { isYearMonth } from '@/lib/safe-id';
-import type { Debt, DebtExtraPayment, DebtReferenceRate, ImportCounts } from '@/types';
+import type { Debt, DebtExtraPayment, DebtReferenceRate, ImportCounts, MerchantRule } from '@/types';
 import type { DataExport } from '@/lib/schemas/data-transfer.schema';
 
 // Writes an export payload back as rows, in one transaction. Bypasses the db
@@ -166,6 +166,31 @@ export class DebtImportConflict extends Error {
   override name = 'DebtImportConflict';
 }
 
+export class MerchantRuleImportConflict extends Error {
+  override name = 'MerchantRuleImportConflict';
+}
+
+/** Preserve rules already in a legacy backup while preventing collisions with retained rows. */
+function assertMerchantRuleMerge(user: { userId: string }, incoming: MerchantRule[]): void {
+  if (!incoming.length) return;
+  const incomingIds = new Set(incoming.map((rule) => rule.id));
+  const existing = listRows<MerchantRule>(merchantRule, user);
+  const existingById = new Map(existing.map(({ keys, doc }) => [keys.id, doc]));
+  const retainedKeys = new Set(existing.filter(({ keys }) => !incomingIds.has(String(keys.id)))
+    .map(({ doc }) => doc.merchantKey));
+
+  for (const [index, rule] of incoming.entries()) {
+    const stored = existingById.get(rule.id);
+    const label = `Shop rule ${index + 1} (${rule.merchantName.slice(0, 100)})`;
+    if (stored && stored.merchantKey !== rule.merchantKey) {
+      throw new MerchantRuleImportConflict(`${label} uses the ID of an existing rule for a different shop. Review the existing rule in Bank → Spending before merging. Nothing was imported.`);
+    }
+    if (retainedKeys.has(rule.merchantKey)) {
+      throw new MerchantRuleImportConflict(`${label} matches an existing shop rule with a different ID. Review the existing rule in Bank → Spending before merging. Nothing was imported.`);
+    }
+  }
+}
+
 /** Merge keeps children omitted from the backup. Check those against the incoming terms and rates. */
 function assertDebtMerge(user: { userId: string }, incoming: DataExport['entities']['debts']): void {
   if (!incoming.length) return;
@@ -242,7 +267,10 @@ export async function writeUserDataFromExport(
         `Reconciliation ${conflict.group} row ${conflict.index + 1}. ${conflict.message} Nothing was imported.`
       );
     }
-    if (merging) assertDebtMerge(user, e.debts);
+    if (merging) {
+      assertDebtMerge(user, e.debts);
+      assertMerchantRuleMerge(user, e.merchantRules ?? []);
+    }
 
     if (mode === 'replace') {
       const groups = [...EXPORTED_GROUPS];

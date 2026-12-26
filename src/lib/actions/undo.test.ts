@@ -17,6 +17,8 @@ import { getPlannedItems } from '@/lib/db/planned-items';
 import { createRecurringItem, getRecurringItems } from '@/lib/db/recurring-items';
 import { addExpense, createSplitGroup, getAllExpenses, getSplitGroupSummary } from '@/lib/db/split-groups';
 import { getTrashEntry } from '@/lib/db/trash';
+import { getMerchantRules, setMerchantRule } from '@/lib/db/spending';
+import { removeMerchantRule } from './spending';
 import { withGroupLock } from '@/lib/split-group-lock';
 import { deleteAccount } from './accounts';
 import { deleteDebt } from './debts';
@@ -273,5 +275,27 @@ describe('undoing a deleted Split expense', () => {
     await addExpense(group.id, { ...linked, id: 'again', createdAt: later, updatedAt: later });
     expect((await undoDelete(data!.undoId!)).error).toMatch(/already in another/);
     expect((await getAllExpenses(group.id)).map((r) => r.id).sort()).toEqual(['again', row.id].sort());
+  });
+});
+
+describe('shop rule Undo', () => {
+  it('brings back an owned shop rule only while the shop has no replacement', async () => {
+    const original = await setMerchantRule('alex', { merchantKey: 'bookshop', merchantName: 'Bookshop', category: 'Education' });
+    const removed = await removeMerchantRule(original.id, original);
+    const undoId = removed.data!.undoId!;
+    h.userId = 'sam';
+    expect((await undoDelete(undoId)).success).toBe(false);
+    h.userId = 'alex';
+    const newRule = await setMerchantRule('alex', { merchantKey: 'bookshop', merchantName: 'Bookshop', category: 'Shopping' });
+    h.updateTag.mockClear();
+    expect((await undoDelete(undoId)).error).toMatch(/already has a rule/);
+    expect(h.updateTag).not.toHaveBeenCalled();
+    expect(await getMerchantRules('alex')).toEqual([newRule]);
+    const second = await removeMerchantRule(newRule.id, newRule);
+    h.updateTag.mockClear();
+    expect((await undoDelete(undoId)).success).toBe(true);
+    expect(h.updateTag).toHaveBeenCalledExactlyOnceWith('user:alex:spending');
+    expect(await getMerchantRules('alex')).toEqual([original]);
+    expect((await undoDelete(second.data!.undoId!)).success).toBe(false);
   });
 });

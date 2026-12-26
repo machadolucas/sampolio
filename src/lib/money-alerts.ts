@@ -21,7 +21,7 @@ import { withoutCache } from '@/lib/db/read-mode';
 import { getUserPreferences } from '@/lib/db/user-preferences';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { gatherSpending } from '@/lib/spending-inputs';
-import type { SpendingEntry } from '@/lib/spending';
+import { merchantKey, type SpendingEntry } from '@/lib/spending';
 import { getSplitNotifyConfig, postWebhook } from '@/lib/split-notify';
 import type { BankConnection, MoneyAlertKind, MonthlyProjection, User, UserPreferences, YearMonth } from '@/types';
 
@@ -119,7 +119,9 @@ export function unusualCharges(entries: readonly SpendingEntry[], today: string)
   for (const e of purchases) {
     if (age(e) > RECENT_DAYS || age(e) < 0) continue;
     const comparable = history.filter((h) => h.currency === e.currency);
-    const here = comparable.filter((h) => h.merchantKey === e.merchantKey).map((h) => h.amount).sort((a, b) => a - b);
+    const here = e.unidentifiedMerchant ? [] : comparable
+      .filter((h) => !h.unidentifiedMerchant && h.merchantKey === e.merchantKey)
+      .map((h) => h.amount).sort((a, b) => a - b);
     const usual = here[Math.floor(here.length / 2)];
     const muchMore =
       here.length >= KNOWN_SHOP_CHARGES &&
@@ -133,11 +135,15 @@ export function unusualCharges(entries: readonly SpendingEntry[], today: string)
       comparable.every((h) => h.amount < e.amount);
     if (!muchMore && !bigAndNew) continue;
     // Not the transaction id: a pending payment gets a new one when it is booked.
-    const identity = `${e.linkedAccountId}|${e.merchantKey}|${Math.round(e.amount * 100)}`;
+    // Keep the existing identity for bank-code labels so old alerts stay dismissed.
+    const shop = e.unidentifiedMerchant ? merchantKey(e.merchant) : e.merchantKey;
+    const identity = `${e.linkedAccountId}|${shop}|${Math.round(e.amount * 100)}`;
     alerts.push({
       kind: 'unusual-charge',
       key: `charge-${createHash('sha256').update(identity).digest('hex').slice(0, 32)}`,
-      message: muchMore
+      message: e.unidentifiedMerchant
+        ? 'You made an unusually large payment. Was it you?'
+        : muchMore
         ? `A payment to ${e.merchant} is much larger than usual. Was it you?`
         : `You made an unusually large payment to ${e.merchant}. Was it you?`,
       path: `/bank?account=${e.linkedAccountId}&tx=${e.txId}`,

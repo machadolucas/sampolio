@@ -1,0 +1,38 @@
+import { test, expect } from './fixtures';
+
+test('a spending rule shows its scope and can be removed and undone', async ({ page }) => {
+  await page.goto('/bank?view=spending');
+  await page.getByRole('button', { name: /^Not sorted yet/ }).click();
+  await page.getByRole('button', { name: /^Synthetic pending shop/ }).click();
+  await page.getByRole('button', { name: /^Change category of Synthetic pending shop/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Change category' });
+  await expect(dialog).toContainText('Synthetic current account');
+  await expect(dialog).toContainText('10,00');
+  await dialog.getByLabel('Category', { exact: true }).click();
+  await page.getByRole('option', { name: 'Education', exact: true }).click();
+  const one = dialog.getByText('Just this purchase', { exact: true });
+  const all = dialog.getByText('All at this shop', { exact: true });
+  await one.click();
+  await expect(dialog.getByText(/Applies to past and future/)).toHaveCount(0);
+  await all.click();
+  await expect(dialog.getByText(/Applies to past and future/)).toBeVisible();
+  expect((await one.boundingBox())!.y).toBeCloseTo((await all.boundingBox())!.y, 0);
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('shop-rule.png') });
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  const summary = page.getByText('Shops you sorted (1)', { exact: true });
+  const remove = page.getByRole('button', { name: 'Remove rule for Synthetic pending shop, Education' });
+  await summary.click();
+  await remove.click();
+  await expect(summary).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await summary.click();
+  await expect(remove).toBeVisible();
+  await remove.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await expect(remove).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('saved-shop.png') });
+  await remove.click();
+  await expect(summary).toHaveCount(0);
+});

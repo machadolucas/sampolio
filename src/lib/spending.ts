@@ -57,20 +57,30 @@ export function categoryForMerchantCode(code: string | undefined): string | null
 
 type CategorizableTransaction = Pick<
   BankTransaction,
-  'id' | 'counterpartyName' | 'remittanceInfo' | 'bankTransactionCode' | 'merchantCategoryCode'
+  'id' | 'linkedAccountId' | 'counterpartyName' | 'remittanceInfo' | 'bankTransactionCode' | 'merchantCategoryCode'
 >;
+
+/** A bank code is a display fallback shared by unrelated purchases. A
+ * reference number or punctuation alone cannot identify a shop either. */
+export function shopRuleKey(tx: Pick<BankTransaction, 'counterpartyName' | 'remittanceInfo'>): string | null {
+  const label = tx.counterpartyName?.trim() || tx.remittanceInfo?.split('\n')[0]?.trim();
+  if (!label) return null;
+  const key = merchantKey(label);
+  return /\p{L}/u.test(key) && key !== 'other' ? key : null;
+}
 
 export type Categorize = (tx: CategorizableTransaction) => { category: string | null; source: CategorySource };
 
 /** The one place that decides a transaction's spending category. */
 export function createCategorizer(rules: readonly MerchantRule[], choices: readonly TransactionCategory[]): Categorize {
-  const byTx = new Map(choices.map((c) => [c.txId, c.category]));
+  const byTx = new Map(choices.map((c) => [`${c.linkedAccountId}:${c.txId}`, c.category]));
   const byMerchant = new Map(rules.map((r) => [r.merchantKey, r.category]));
   return (tx) => {
-    const choice = byTx.get(tx.id);
+    const choice = byTx.get(`${tx.linkedAccountId}:${tx.id}`);
     if (choice) return { category: choice, source: 'choice' };
     const name = groupKeyFor(tx as BankTransaction);
-    const rule = byMerchant.get(merchantKey(name));
+    const key = byMerchant.size ? shopRuleKey(tx) : null;
+    const rule = key && byMerchant.get(key);
     if (rule) return { category: rule, source: 'rule' };
     const coded = categoryForMerchantCode(tx.merchantCategoryCode);
     if (coded) return { category: coded, source: 'merchant-code' };
@@ -94,6 +104,8 @@ export interface SpendingEntry {
   month: YearMonth;
   merchant: string;
   merchantKey: string;
+  /** This row can be categorized individually, but it has no usable shop name. */
+  unidentifiedMerchant?: true;
   /** Positive = spent, negative = refunded. */
   amount: number;
   /** The viewer's own part of a purchase shared in Split; absent = all of it. */
@@ -202,8 +214,7 @@ export function findOwnTransfers(ledgers: readonly SpendingLedger[]): Set<string
 
 /** A generic transaction code or "Other" label cannot identify a refund. */
 function refundKey(tx: BankTransaction): string | null {
-  if (!tx.counterpartyName?.trim() && !tx.remittanceInfo?.split('\n')[0]?.trim()) return null;
-  const key = merchantKey(groupKeyFor(tx));
+  const key = shopRuleKey(tx);
   return key ? `${tx.currency}:${key}` : null;
 }
 
@@ -237,7 +248,7 @@ export function buildSpendingEntries(
         if (!refund || !paidMerchants.has(refund)) continue;
       }
       const merchant = groupKeyFor(tx);
-      const key = merchantKey(merchant);
+      const key = shopRuleKey(tx);
       const { category, source } = categorize(tx);
       const share = tx.amount < 0 ? myShareCents?.get(tx.id) : undefined;
       const date = txDisplayDate(tx).slice(0, 10);
@@ -248,7 +259,8 @@ export function buildSpendingEntries(
         date,
         month: date.slice(0, 7),
         merchant,
-        merchantKey: key,
+        merchantKey: key ?? `unknown:${merchantKey(merchant)}`,
+        ...(key ? {} : { unidentifiedMerchant: true as const }),
         amount: -tx.amount,
         ...(share !== undefined ? { myShare: Math.min(share / 100, -tx.amount) } : {}),
         currency: tx.currency,

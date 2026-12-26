@@ -61,10 +61,12 @@ function latestRun(charges: SpendingEntry[], today: Date) {
 export function detectSubscriptions(entries: readonly SpendingEntry[], today: string): Subscription[] {
   const byShop = new Map<string, SpendingEntry[]>();
   for (const e of entries) {
-    if (e.amount <= 0) continue;
+    if (e.amount <= 0 || e.unidentifiedMerchant) continue;
     // Two plans at one company on different cards are two subscriptions.
     const key = `${e.merchantKey}|${e.linkedAccountId}|${e.currency}`;
-    byShop.set(key, [...(byShop.get(key) ?? []), e]);
+    const charges = byShop.get(key);
+    if (charges) charges.push(e);
+    else byShop.set(key, [e]);
   }
 
   const now = parseISO(today);

@@ -6,6 +6,7 @@ import { closeDb } from '@/lib/db/sqlite/client';
 import { parseBackup, EXPORT_VERSION } from '@/lib/schemas/data-transfer.schema';
 import { createMockDebt, createMockExtraPayment, createMockRecurringItem, createMockReferenceRate, createMockSnapshot } from '@/test/mocks';
 import { useTempDataDir } from '@/test/temp-data-dir';
+import type { MerchantRule } from '@/types';
 import { exportUserData, importUserData } from './data-transfer';
 
 const h = vi.hoisted(() => ({ auth: vi.fn(), tag: vi.fn() }));
@@ -26,6 +27,11 @@ async function seed(owner: string) {
   const file = (await exportUserData()).data!;
   return { file, account, opening };
 }
+
+const shopRule: MerchantRule = {
+  id: 'local-prisma', userId: 'original-user', merchantName: 'Prisma 2', merchantKey: 'prisma', category: 'Shopping',
+  createdAt: '2026-03-01T00:00:00.000Z', updatedAt: '2026-03-01T00:00:00.000Z',
+};
 
 describe('Personal JSON backups', () => {
   it('authenticates before parsing and checks the requested mode', async () => {
@@ -128,6 +134,83 @@ describe('Personal JSON backups', () => {
     });
     expect((await exportUserData()).data?.entities.debts[0].referenceRates).toMatchObject([referenceRate]);
     expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed shop rules and duplicate rule IDs before replacing data', async () => {
+    const { file, account } = await seed('shop-preview');
+    const check = async (merchantRules: unknown[], path: string) => {
+      const payload = { ...file, entities: { ...file.entities, accounts: [], merchantRules } };
+      const preview = parseBackup(payload);
+      expect(preview).toMatchObject({ success: false, error: expect.stringContaining(`entities.merchantRules.${path}`) });
+      expect(await importUserData(payload, { mode: 'replace' })).toEqual(preview);
+    };
+
+    for (const merchantName of [undefined, '', '  ', 3]) {
+      await check([{ ...shopRule, merchantName }], '0.merchantName');
+    }
+    for (const merchantKey of ['', 'Prisma', 'prisma 2', 'different shop']) {
+      await check([{ ...shopRule, merchantKey }], '0.merchantKey');
+    }
+    await check([{ ...shopRule, category: '  ' }], '0.category');
+    await check([shopRule, { ...shopRule, merchantName: 'Alepa', merchantKey: 'alepa' }], '1.id');
+    expect(await getAccounts('shop-preview')).toEqual([account]);
+    expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it('rejects shop key and rule ID collisions before merging anything', async () => {
+    const { file, account } = await seed('shop-merge');
+    file.entities.merchantRules = [shopRule];
+    expect(await importUserData(file, { mode: 'replace' })).toMatchObject({ success: true });
+    h.tag.mockClear();
+
+    const collisions = [
+      { rule: { ...shopRule, id: 'import-prisma', merchantName: 'Prisma 1' }, error: /Prisma 1.*different ID/ },
+      { rule: { ...shopRule, merchantName: 'Alepa', merchantKey: 'alepa' }, error: /Alepa.*different shop/ },
+    ];
+    for (const { rule, error } of collisions) {
+      const payload = {
+        ...file,
+        entities: {
+          ...file.entities,
+          accounts: [{ ...file.entities.accounts[0], name: 'Updated Cash' }],
+          merchantRules: [rule],
+        },
+      };
+      expect(parseBackup(payload).success).toBe(true);
+      const result = await importUserData(payload, { mode: 'merge' });
+      expect(result).toMatchObject({ success: false, error: expect.stringMatching(error) });
+      expect(result.error).toContain('Bank → Spending');
+      expect(result.error).toContain('Nothing was imported.');
+    }
+
+    expect(await getAccounts('shop-merge')).toEqual([account]);
+    expect((await exportUserData()).data?.entities.merchantRules).toEqual([{ ...shopRule, userId: 'shop-merge' }]);
+    expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it.each(['merge', 'replace'] as const)('restores legacy duplicate shop keys with a warning in %s mode', async (mode) => {
+    const owner = `legacy-shops-${mode}`;
+    const { file } = await seed(owner);
+    const older = {
+      id: 'older-prisma', userId: shopRule.userId, merchantName: 'Prisma 1', merchantKey: 'prisma', category: 'Groceries',
+      createdAt: shopRule.createdAt,
+    };
+    const punctuation = { ...shopRule, id: 'symbols', merchantName: '***', merchantKey: '' };
+    const payload = { ...file, entities: { ...file.entities, merchantRules: [older, shopRule, punctuation] } };
+    const preview = parseBackup(payload);
+    if (!preview.success) throw new Error(preview.error);
+    expect(preview.warnings).toEqual([expect.stringContaining('Bank → Spending')]);
+    expect(await importUserData(payload, { mode })).toMatchObject({
+      success: true, data: { counts: { merchantRules: 3 }, warnings: preview.warnings },
+    });
+    const restored = (await exportUserData()).data!;
+    expect(restored.entities.merchantRules).toHaveLength(3);
+    expect(restored.entities.merchantRules).toEqual(expect.arrayContaining(
+      [older, shopRule, punctuation].map((rule) => ({ ...rule, userId: owner })),
+    ));
+    expect(await importUserData(restored, { mode: 'merge' })).toMatchObject({
+      success: true, data: { counts: { merchantRules: 3 }, warnings: preview.warnings },
+    });
   });
 
   it('accepts absent legacy options but rejects a broken preferences list before replacing accounts', async () => {

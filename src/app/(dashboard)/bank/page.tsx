@@ -35,6 +35,7 @@ import type { BankAccountLink, BankConnection, BankTransaction, SplitExpense } f
 
 // Only the open tab is downloaded.
 const viewLoading = () => <div className="h-96 animate-pulse rounded-xl bg-muted" />;
+const ShopRules = dynamic(() => import('@/components/bank/shop-rules').then((m) => m.ShopRules), { ssr: false });
 const SpendingView = dynamic(() => import('@/components/bank/spending-view').then((m) => m.SpendingView), { ssr: false, loading: viewLoading });
 const SubscriptionsView = dynamic(() => import('@/components/bank/subscriptions-view').then((m) => m.SubscriptionsView), { ssr: false, loading: viewLoading });
 
@@ -382,6 +383,7 @@ function BankPageInner() {
     return (
       <div className={shell}>
         {header}
+        {loadFailed && <LoadError what="your latest bank data" stale onRetry={load} />}
         <Card>
           <EmptyState
             icon={<MdAccountBalance />}
@@ -390,6 +392,8 @@ function BankPageInner() {
             action={{ label: 'Connect a bank', onClick: () => router.push('/settings?tab=banking') }}
           />
         </Card>
+        {data.savedRules === null && <LoadError what="your shop rules" onRetry={load} />}
+        {!!data.savedRules?.length && <ShopRules rules={data.savedRules} onRefresh={load} />}
       </div>
     );
   }

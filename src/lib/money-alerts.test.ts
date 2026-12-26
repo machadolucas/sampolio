@@ -34,6 +34,15 @@ const entry = (merchant: string, date: string, amount: number): SpendingEntry =>
 });
 
 describe('what is worth an alert', () => {
+  it('does not compare unrelated unnamed purchases as repeat visits to a shop', () => {
+    const unnamed = (date: string, amount: number) => ({ ...entry('PMNT', date, amount), unidentifiedMerchant: true as const });
+    const older = ['2026-09-01', '2026-10-01', '2026-11-01'].map((day) => unnamed(day, 40));
+    const current = unnamed('2026-12-24', 400);
+    expect(unusualCharges([...older, current], '2026-12-24')).toEqual([]);
+    const history = Array.from({ length: 30 }, (_, i) => entry(`Shop ${i}`, '2026-11-01', 10));
+    expect(unusualCharges([...older, ...history, current], '2026-12-24')[0].message).toBe('You made an unusually large payment. Was it you?');
+  });
+
   it('warns about the first month below zero within two months', () => {
     const account = { id: 'a1', name: 'Everyday' };
     const months = [month('2026-12', 500, 100), month('2027-01', 100, -20), month('2027-02', -20, -400)];

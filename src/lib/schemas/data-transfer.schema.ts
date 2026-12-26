@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CURRENCY_VALUES } from '@/lib/constants';
 import { findReconciliationConflict } from '@/lib/data-transfer-utils';
+import { merchantKey } from '@/lib/spending';
 import { idSchema, yearMonthSchema } from './id.schema';
 import type {
   FinancialAccount,
@@ -157,7 +158,25 @@ const debtsSchema = rows(debtRow).superRefine((debts, ctx) => {
 });
 const receivableRow = entityRow.extend({ repayments: rows(entityRow) });
 
-const merchantRuleRow = entityRow.extend({ merchantKey: z.string().min(1).max(200), category: z.string().min(1).max(100) });
+const merchantRuleRow = entityRow.extend({
+  merchantName: z.string().refine((name) => name.trim().length > 0, 'Enter a shop name.'),
+  merchantKey: z.string().max(200),
+  updatedAt: z.string().optional(),
+  category: z.string().max(100).refine((category) => category.trim().length > 0, 'Enter a category.'),
+}).refine((rule) => rule.merchantKey === merchantKey(rule.merchantName), {
+  path: ['merchantKey'],
+  message: 'The shop key does not match the shop name.',
+});
+
+const merchantRulesSchema = rows(merchantRuleRow).superRefine((rules, ctx) => {
+  const ids = new Set<string>();
+  for (const [index, rule] of rules.entries()) {
+    if (ids.has(rule.id)) {
+      ctx.addIssue({ code: 'custom', path: [index, 'id'], message: 'A shop rule ID appears twice.' });
+    }
+    ids.add(rule.id);
+  }
+});
 
 // Older snapshots can predate source and bank provenance. Historical rows
 // may still refer to a removed account or snapshot. Neither needs a live target.
@@ -240,7 +259,7 @@ export const dataExportSchema = z.object({
     goals: rows(entityRow),
     budgets: rows(budgetRow),
     trips: rows(tripRow).optional(),
-    merchantRules: rows(merchantRuleRow).optional(),
+    merchantRules: merchantRulesSchema.optional(),
     reconciliation: reconciliationSchema,
     preferences: preferencesRow.nullable(),
   }).refine((e) => countImportRows(e) <= MAX_IMPORT_ROWS_TOTAL, {
@@ -309,7 +328,8 @@ export interface DataExport {
 }
 
 /** Used locally before review and independently on the server before writing. */
-export function parseBackup(payload: unknown): { success: true; data: DataExport } | { success: false; error: string } {
+export function parseBackup(payload: unknown):
+  { success: true; data: DataExport; warnings: string[] } | { success: false; error: string } {
   const envelope = z.object({ format: z.literal(EXPORT_FORMAT), version: z.number().int().positive() }).safeParse(payload);
   if (envelope.success && envelope.data.version > EXPORT_VERSION) {
     return { success: false, error: `This backup uses export v${envelope.data.version}. Update Sampolio first.` };
@@ -320,7 +340,11 @@ export function parseBackup(payload: unknown): { success: true; data: DataExport
     const where = issue?.path.length ? ` at ${issue.path.join('.')}` : '';
     return { success: false, error: `Invalid Sampolio backup${where}. ${issue?.message ?? 'Check the file format.'}` };
   }
-  return { success: true, data: parsed.data as unknown as DataExport };
+  const rules = parsed.data.entities.merchantRules ?? [];
+  const warnings = new Set(rules.map((rule) => rule.merchantKey)).size < rules.length
+    ? ['This backup contains multiple rules for the same shop. Review the duplicate rules in Bank → Spending.']
+    : [];
+  return { success: true, data: parsed.data as unknown as DataExport, warnings };
 }
 
 export const importOptionsSchema = z.object({

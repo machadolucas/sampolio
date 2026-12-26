@@ -203,6 +203,8 @@ rows (`src/lib/trash-tags.ts`). Settings cleanup groups its overrides into one e
 `checkDebtChild` requires a parent debt for a standalone restore and a free month
 for a reference rate. A deleted extra payment carries its debt's currency and start
 month so Undo can reject incompatible changes. Older entries can lack this context.
+Restoring a shop rule requires a free shop key or the same remaining rules as when
+a legacy duplicate was removed (see [spending.md](spending.md) §2).
 Shared Split entries have separate restore checks in [features.md](features.md) §1.
 Undo excludes Split groups, mortgages, entries inside a budget, bank connections and
 deletion of a sign-in account.

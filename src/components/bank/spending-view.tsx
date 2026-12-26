@@ -2,19 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Pencil, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Pencil } from 'lucide-react';
 import { CategorizeDialog } from '@/components/bank/categorize-dialog';
 import { useAppContext } from '@/components/layout/app-layout';
-import { useToast } from '@/components/providers/toast-provider';
+import { ShopRules } from '@/components/bank/shop-rules';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { DelayedSkeleton } from '@/components/ui/delayed-loading';
 import { EmptyState } from '@/components/ui/empty-state';
 import { InputSwitch } from '@/components/ui/input-switch';
 import { LoadError } from '@/components/ui/load-error';
-import { getSpendingData, removeMerchantRule, type SpendingData } from '@/lib/actions/spending';
+import { getSpendingData, type SpendingData } from '@/lib/actions/spending';
 import { formatCurrency, formatDayMonth, formatYearMonth, getCategoryColor } from '@/lib/constants';
-import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { useDeviceBoolean } from '@/lib/hooks/use-device-boolean';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import {
@@ -40,14 +40,12 @@ function mostUsedCurrency(entries: SpendingEntry[]): Currency {
 /** Where the money went, month by month: categories, then shops, then purchases. */
 export function SpendingView({ month, onMonthChange }: { month: YearMonth; onMonthChange: (month: YearMonth) => void }) {
   useAppContext(); // re-render when Demo mode masks amounts
-  const toast = useToast();
   const [data, setData] = useState<SpendingData | null>(null);
   const [failed, setFailed] = useState(false);
   const [wholePrice, setWholePrice] = useDeviceBoolean('sampolio-spending-whole-price');
   const [category, setCategory] = useState<string | null>(null);
   const [openShop, setOpenShop] = useState<string | null>(null);
   const [editing, setEditing] = useState<SpendingEntry | null>(null);
-  const [removing, setRemoving] = useState<string | null>(null);
   const latest = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -69,13 +67,13 @@ export function SpendingView({ month, onMonthChange }: { month: YearMonth; onMon
     const current = getCurrentYearMonth();
     const months = Array.from({ length: MONTHS_SHOWN }, (_, i) => addMonths(current, i - MONTHS_SHOWN + 1));
     // Months before the first synced purchase aren't "zero", they're unknown.
-    const firstMonth = all.reduce((min, e) => (e.month < min ? e.month : min), current);
+    const firstMonth = sameCurrency.reduce((min, e) => (e.month < min ? e.month : min), current);
     const known = months.filter((m) => m >= firstMonth);
     const usualMonths = known.filter((m) => m < current).slice(-MONTHS_FOR_USUAL);
     return {
       currency, entries, current, known,
       otherCurrencies: all.length - sameCurrency.length,
-      hasShared: all.some((e) => e.myShare !== undefined),
+      hasShared: sameCurrency.some((e) => e.myShare !== undefined),
       usualByCategory: typicalByCategory(entries, usualMonths),
       usualTotal: typicalByCategory(entries.map((e) => ({ ...e, category: '' })), usualMonths).get('') ?? 0,
     };
@@ -90,11 +88,11 @@ export function SpendingView({ month, onMonthChange }: { month: YearMonth; onMon
   }
   if (data.entries.length === 0) {
     return (
-      <EmptyState
-        icon="🧾"
-        title="No purchases yet"
-        body="Once your bank has sent some transactions, you'll see here what the money went to."
-      />
+      <div className="space-y-4">
+        {failed && <LoadError what="your latest spending" stale onRetry={load} />}
+        <EmptyState icon="🧾" title="No purchases yet" body="Purchases from the last 13 months appear here after your bank sends them." />
+        <ShopRules rules={data.rules} onRefresh={load} />
+      </div>
     );
   }
 
@@ -122,18 +120,6 @@ export function SpendingView({ month, onMonthChange }: { month: YearMonth; onMon
       headingRef.current?.focus({ preventScroll: true });
       headingRef.current?.scrollIntoView({ block: 'nearest' });
     });
-  };
-
-  const removeRule = async (ruleId: string, name: string) => {
-    setRemoving(ruleId);
-    const res = await removeMerchantRule(ruleId).catch(() => null);
-    setRemoving(null);
-    if (!res?.success) {
-      toast.error("Couldn't remove the rule", res?.error ?? 'Check your connection and try again.');
-      return;
-    }
-    notifyDataChanged();
-    toast.success(`${name} is sorted automatically again`);
   };
 
   return (
@@ -248,7 +234,7 @@ export function SpendingView({ month, onMonthChange }: { month: YearMonth; onMon
                   {open && (
                     <ul className="mb-2 space-y-1 rounded-lg bg-muted px-3 py-1">
                       {shown.filter((e) => e.merchantKey === shop.merchantKey).map((e) => (
-                        <li key={e.txId} className="flex min-h-11 items-center gap-2 text-sm">
+                        <li key={`${e.linkedAccountId}:${e.txId}`} className="flex min-h-11 items-center gap-2 text-sm">
                           <span className="min-w-0 flex-1 truncate">
                             {formatDayMonth(e.date)} <span className="text-muted-foreground">· {e.accountLabel}</span>
                           </span>
@@ -257,7 +243,8 @@ export function SpendingView({ month, onMonthChange }: { month: YearMonth; onMon
                             icon={<Pencil size={15} />}
                             text
                             aria-label={`Change category of ${e.merchant}, ${formatDayMonth(e.date)}`}
-                            onClick={() => setEditing(data.entries.find((x) => x.txId === e.txId) ?? e)}
+                            onClick={() => setEditing(data.entries.find((row) =>
+                              row.linkedAccountId === e.linkedAccountId && row.txId === e.txId) ?? e)}
                           />
                         </li>
                       ))}
@@ -270,26 +257,7 @@ export function SpendingView({ month, onMonthChange }: { month: YearMonth; onMon
         </Card>
       )}
 
-      {data.rules.length > 0 && (
-        <details className="rounded-xl border border-border bg-card px-4 py-1">
-          <summary className="flex min-h-11 cursor-pointer items-center font-medium">Shops you sorted ({data.rules.length})</summary>
-          <ul className="divide-y divide-border pb-2">
-            {data.rules.map((rule) => (
-              <li key={rule.id} className="flex min-h-12 items-center gap-2 text-sm">
-                <span className="min-w-0 flex-1 truncate">{rule.merchantName} <span className="text-muted-foreground">→ {rule.category}</span></span>
-                <Button
-                  icon={<X size={16} />}
-                  text
-                  severity="secondary"
-                  loading={removing === rule.id}
-                  aria-label={`Sort ${rule.merchantName} automatically again`}
-                  onClick={() => void removeRule(rule.id, rule.merchantName)}
-                />
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <ShopRules rules={data.rules} onRefresh={load} />
 
       <CategorizeDialog entry={editing} categories={data.categories} onHide={() => setEditing(null)} />
     </div>
