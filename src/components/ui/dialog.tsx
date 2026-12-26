@@ -2,6 +2,7 @@
 import { Dialog as Primitive } from '@base-ui/react/dialog';
 import { Maximize2, Minimize2, X } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useToast } from '../providers/toast-provider';
 import { Button } from './button';
 import { requestConfirmation } from './confirmation';
 import { cn } from './cn';
@@ -66,6 +67,12 @@ export function Dialog({
   'aria-label': label,
 }: DialogProps) {
   const [max, setMax] = useState(false);
+  const { dismissRoutineSuccess } = useToast();
+  // Clear a previous save's confirmation when opening a dialog. Saves within
+  // an already open form, such as Save & add another, keep their confirmation.
+  useEffect(() => {
+    if (visible) dismissRoutineSuccess?.();
+  }, [visible, dismissRoutineSuccess]);
   // Compared from the first interaction, not from opening: forms fill in
   // defaults right after they open.
   const untouched = useRef<string | null>(null);

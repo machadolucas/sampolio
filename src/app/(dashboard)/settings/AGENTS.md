@@ -28,6 +28,7 @@ be toggled before the saved value arrives.
 - Accounts management: open the accounts drawer to view/create/edit/archive cash accounts
 
 ### Finance
+- **Recently deleted** uses `getRecentlyDeleted` and `undoDelete` for the signed-in user. Restore rules are in `docs/architecture.md` §6.
 - **Categories management**: view active categories (built-in defaults + custom), remove defaults (moved to a "removed" list), add custom, restore removed. Saved via `updatePreferences()`. Defaults in `src/lib/constants.ts` (`ITEM_CATEGORIES`); every item form offers the result through `resolveItemCategories` (`src/lib/category-utils.ts`).
 - **Tax & contribution defaults**: tax rate (%), contributions rate (%), other deductions (fixed). Saved in `UserPreferences.taxDefaults`; used as defaults for new salary configs.
 

@@ -88,10 +88,11 @@ Home's outlook, Coming up and recap-offer cards; the recap dialog; What If's `ap
 ### `providers/`
 Context providers wrapped around the app:
 - `theme-provider.tsx` — SSR-safe dark/light mode and device-local reduced-transparency stores; root prepaint resolves saved theme/OS preference before hydration, with memory fallback if storage is denied.
-- `toast-provider.tsx` — app-wide toast surface. Mounts one Base UI Toast provider and viewport (bottom-center) in `AppLayout`; use `useToast()` (`success`/`error`/`info`/`show`) instead of per-component `<Toast>` refs. Fire it after every mutation.
+- `toast-provider.tsx` — one Base UI Toast provider in `AppLayout`. Use `success` for routine confirmations, `show` for independent lifetimes and actions such as Undo. Shared `Dialog` clears the routine slot on opening. See `docs/architecture.md` §17.
 - `celebration-provider.tsx` — `useCelebration().celebrate('checkmark' | 'confetti')`: the celebration overlays (split-expense create / settle-up; see `docs/architecture.md` §17 Motion guidance). The checkmark is a ~900ms badge-pop with an expanding ring + 6-dot burst + check draw (every keyframe uses `forwards` since the overlay unmounts). Mounted inside `ToastProvider` in `AppLayout`; returns `false` under reduced motion so callers fall back to flash-highlight + toast.
 
 ### `settings/`
+- `recently-deleted.tsx` — drops expired rows at the next deadline, ignores stale reads and refreshes the list after restore attempts.
 - `personal-backup-card.tsx` — `PersonalBackupCard` validates the selected file and previews the restore. `PersonalBackupResult` stays above the tabs if imported preferences change the display mode.
 - `history-cleanup-card.tsx` — shows expired edits by account and month range. Rechecks an open preview on data changes and offers Undo for the confirmed batch.
 - `account-panel.tsx` — Settings → Account: profile picture, change-password form, `PasskeysPanel`, danger zone (start fresh / delete account); dynamic-imported by the settings page.

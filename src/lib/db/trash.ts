@@ -11,7 +11,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { getTableName } from 'drizzle-orm';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { assertSafeId } from './encryption';
-import { deleteRows, getDoc, getRawData, inTx, listDocs, listRows, putDoc, type Keys } from './sqlite/docs';
+import { deleteRows, getDoc, getRawData, inTx, insertDoc, listDocs, listRows, putDoc, type Keys } from './sqlite/docs';
 import {
   budget,
   debt,
@@ -30,7 +30,7 @@ import {
   trash,
   trip,
 } from './sqlite/schema';
-import type { SplitExpense } from '@/types';
+import type { PlannedItem, SplitExpense } from '@/types';
 
 export const TRASH_RETENTION_MS = 24 * 60 * 60 * 1000;
 
@@ -94,7 +94,7 @@ export function rememberSplitExpense(userId: string, label: string, groupId: str
 /** The user's own entry, or null when it is gone or older than a day. */
 export function getTrashEntry(userId: string, id: string, now: Date = new Date()): TrashEntry | null {
   const entry = getDoc<TrashEntry>(trash, trashKey(userId, id));
-  if (!entry || now.getTime() - Date.parse(entry.deletedAt) > TRASH_RETENTION_MS) return null;
+  if (!entry || !(Date.parse(entry.deletedAt) + TRASH_RETENTION_MS > now.getTime())) return null;
   return entry;
 }
 
@@ -102,26 +102,43 @@ export function discardTrashEntry(userId: string, id: string): void {
   deleteRows(trash, trashKey(userId, id));
 }
 
-/**
- * Put an entry's rows back and drop the entry. A row that exists again in the
- * meantime is left alone. Returns the restored table names, or null when there
- * is nothing to restore.
- */
+function occurrenceKey(item: PlannedItem) {
+  return item.isRecurringOverride && item.linkedRecurringItemId && item.scheduledDate
+    ? JSON.stringify([item.linkedRecurringItemId, item.scheduledDate]) : null;
+}
+
+/** Restore a personal batch in full. Null means unavailable, [] means a
+ * conflict with a newer row. In either case leave all rows and Undo alone. */
 export function restoreFromTrash(userId: string, id: string, now: Date = new Date()): string[] | null {
   const owner = assertSafeId(userId, 'userId');
   return inTx(() => {
     const entry = getTrashEntry(owner, id, now);
-    if (!entry) return null;
-    const restored = new Set<string>();
+    if (!entry?.rows.length || entry.splitExpense) return null;
+    const occurrences = new Map<string, Set<string | null>>();
+    const rows = [];
     for (const { table: name, keys, doc } of entry.rows) {
       const table = TABLE_BY_NAME.get(name);
-      if (!table || keys.userId !== owner) continue;
-      if (getRawData(table, keys) !== undefined) continue;
-      putDoc(table, keys, doc);
-      restored.add(name);
+      if (!table || keys.userId !== owner) return null;
+      if (getRawData(table, keys) !== undefined) return [];
+      // Re-editing a cleaned-up month creates a different id. Projection
+      // uses one override per series/month, so restoring both would lose one.
+      if (table === plannedItem) {
+        const key = occurrenceKey(doc as PlannedItem);
+        if (key) {
+          const accountId = assertSafeId(keys.accountId, 'accountId');
+          let existing = occurrences.get(accountId);
+          if (!existing) {
+            existing = new Set(listDocs<PlannedItem>(plannedItem, { userId: owner, accountId }).map(occurrenceKey));
+            occurrences.set(accountId, existing);
+          }
+          if (existing.has(key)) return [];
+        }
+      }
+      rows.push({ table, keys, doc });
     }
+    for (const { table, keys, doc } of rows) insertDoc(table, keys, doc);
     discardTrashEntry(owner, id);
-    return [...restored];
+    return [...new Set(entry.rows.map(row => row.table))];
   });
 }
 
@@ -130,7 +147,7 @@ export function pruneTrash(now: Date = new Date()): number {
   const cutoff = new Date(now.getTime() - TRASH_RETENTION_MS).toISOString();
   return inTx(() =>
     listRows<TrashEntry>(trash).reduce(
-      (removed, { keys, doc }) => (doc.deletedAt < cutoff ? removed + deleteRows(trash, keys) : removed),
+      (removed, { keys, doc }) => (doc.deletedAt <= cutoff ? removed + deleteRows(trash, keys) : removed),
       0
     )
   );

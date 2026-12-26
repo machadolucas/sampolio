@@ -501,13 +501,15 @@
     position: fixed;
     z-index: 160;
     bottom: calc(6rem + env(safe-area-inset-bottom));
-    left: 50%;
+    left: max(0.75rem, env(safe-area-inset-left));
+    right: max(0.75rem, env(safe-area-inset-right));
     display: flex;
-    width: min(26rem, calc(100vw - 1.5rem));
-    transform: translateX(-50%);
+    max-width: 26rem;
+    margin-inline: auto;
     flex-direction: column;
     gap: 0.5rem;
     outline: none;
+    pointer-events: none;
   }
   .ui-toast {
     border: 1px solid var(--glass-border);
@@ -518,6 +520,8 @@
     box-shadow: var(--glass-shadow);
     -webkit-backdrop-filter: blur(var(--glass-blur));
     backdrop-filter: blur(var(--glass-blur));
+    /* A tap on a visible card stays with the card, including swipe gestures. */
+    pointer-events: auto;
   }
   .ui-toast[data-limited] {
     display: none;

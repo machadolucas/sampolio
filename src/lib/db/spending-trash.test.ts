@@ -101,7 +101,8 @@ describe('trash', () => {
 
   it('expires after a day and is pruned', async () => {
     const [entry] = listTrash(userId);
-    const later = new Date(Date.parse(entry.deletedAt) + TRASH_RETENTION_MS + 1000);
+    const later = new Date(Date.parse(entry.deletedAt) + TRASH_RETENTION_MS);
+    expect(getTrashEntry(userId, entry.id, new Date(later.getTime() - 1))).not.toBeNull();
     expect(restoreFromTrash(userId, entry.id, later)).toBeNull();
     expect(pruneTrash()).toBe(0);
     expect(pruneTrash(later)).toBeGreaterThan(0);

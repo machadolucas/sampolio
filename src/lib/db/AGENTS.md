@@ -60,6 +60,10 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 | `split_group` / `split_group_summary` | `id` / `groupId` | `SplitGroup` (members + rules embedded) / `SplitGroupSummary` | `split-groups.ts` |
 | `split_expense` | `groupId, id` + `yearMonth` (storage month) + `seq` (position in that month) | `SplitExpense` | `split-groups.ts` |
 
+`undo.ts` wraps `restoreFromTrash` and synchronous salary recalculation in one
+transaction. The shared Split paths `deleteLocatedExpenseToTrash` and
+`restoreTrashedSplitExpense` update the summary and Undo entry in the row transaction.
+
 `user-data.ts` groups the user-scoped tables the way the old sub-directories were (`USER_DATA_GROUPS`: `accounts` includes every account's items, `bank` all four bank tables, …); backup replace mode (`data-transfer.ts`) and "Start fresh" (`resetMyData`) delete by group, hard delete removes them all.
 
 `accounts.ts` validates changed cash horizons against the merged account inside

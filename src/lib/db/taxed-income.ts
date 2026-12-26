@@ -6,7 +6,7 @@ import type {
   SalaryConfig,
 } from '@/types';
 import { assertSafeId } from './encryption';
-import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
 import { taxedIncome } from './sqlite/schema';
 import { readSalaryConfigs } from './salary-configs';
@@ -189,10 +189,10 @@ export async function deleteTaxedIncome(
  * config → nothing to derive from, returns 0 (never rewrites). Persists only
  * the rows whose numbers actually changed; returns the changed count.
  */
-export async function recomputeSalaryLinkedTaxedIncomes(
+export function recomputeSalaryLinkedTaxedIncomes(
   userId: string,
   accountId: string
-): Promise<number> {
+): number {
   return inTx(() => {
     const defaultSettings = getDefaultTaxSettings(userId, accountId);
     if (!defaultSettings) return 0;

@@ -148,8 +148,16 @@ test('a deleted goal comes back with Undo', async ({ page }) => {
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(card).toBeHidden();
   await page.goto('/settings?tab=finance');
-  await expect(page.getByRole('button', { name: `Restore ${name}` })).toBeVisible();
+  const restore = page.getByRole('button', { name: `Restore ${name}` });
+  await expect(restore).toBeVisible();
   await check(page, 'recently-deleted');
+  await restore.click();
+  await expect(restore).toHaveCount(0);
+  await page.goto('/goals');
+  await expect(card).toBeVisible();
+  await card.getByRole('button', { name: 'Delete goal' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card).toBeHidden();
 });
 
 test('the search box finds a bill and a shared expense', async ({ page }) => {

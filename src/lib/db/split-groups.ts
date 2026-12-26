@@ -47,6 +47,7 @@ import {
 } from './sqlite/docs';
 import { splitExpense, splitGroup, splitGroupMemberIndex, splitGroupSummary } from './sqlite/schema';
 import { getSqlite } from './sqlite/client';
+import { discardTrashEntry, getTrashEntry, rememberSplitExpense } from './trash';
 import { pruneOccurrencesAfter } from '@/lib/split-utils';
 
 // ============================================================
@@ -541,17 +542,38 @@ export async function replaceLocatedExpense(groupId: string, loc: LocatedExpense
 }
 
 function deleteLocated(groupId: string, loc: LocatedExpense): SplitExpense {
+  const [removed] = loc.rows.splice(loc.index, 1);
+  writeMonth(groupId, loc.ym, loc.rows);
+  applySummaryDelta(groupId, removed, null);
+  return removed;
+}
+
+/** Delete an already-located row and save Undo together. Caller holds the group lock. */
+export function deleteLocatedExpenseToTrash(groupId: string, loc: LocatedExpense, userId: string) {
   return inTx(() => {
-    const [removed] = loc.rows.splice(loc.index, 1);
-    writeMonth(groupId, loc.ym, loc.rows);
-    applySummaryDelta(groupId, removed, null);
-    return removed;
+    const row = deleteLocated(groupId, loc);
+    const undoId = rememberSplitExpense(userId, row.kind === 'expense' ? row.title : 'Payment', groupId, row);
+    return { row, undoId };
   });
 }
 
-/** Delete an already-located row (caller holds the group lock). Returns the removed row. */
-export async function deleteLocatedExpense(groupId: string, loc: LocatedExpense): Promise<SplitExpense> {
-  return deleteLocated(groupId, loc);
+/** Caller holds the group lock and has checked membership. The token can
+ * expire while resolving the bank copies, so read it again before writing. */
+export function restoreTrashedSplitExpense(groupId: string, userId: string, undoId: string, bankCopyIds: readonly string[]) {
+  return inTx(() => {
+    const entry = getTrashEntry(userId, undoId);
+    if (entry?.splitExpense?.groupId !== groupId) return { status: 'unavailable' } as const;
+    const { row } = entry.splitExpense;
+    if (getDoc<SplitExpense>(splitExpense, { ...expenseScope(groupId), id: assertSafeId(row.id) })) {
+      discardTrashEntry(userId, undoId);
+      return { status: 'already-present' } as const;
+    }
+    // Older duplicates are allowed so Undo can put back one half of a double entry.
+    if (row.bankLink && bankTransactionInUse(bankCopyIds, entry.deletedAt)) return { status: 'bank-conflict' } as const;
+    appendExpense(groupId, row);
+    discardTrashEntry(userId, undoId);
+    return { status: 'restored', row } as const;
+  });
 }
 
 /** Replace a row by id; may move it across months. Delta-updates the summary. */

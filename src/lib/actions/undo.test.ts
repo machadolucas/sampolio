@@ -7,20 +7,22 @@ vi.mock('@/lib/cache-tags', () => ({ updateTag: h.updateTag }));
 vi.mock('next/cache', () => ({ cacheTag: vi.fn(), cacheLife: vi.fn(), updateTag: vi.fn() }));
 vi.mock('@/lib/split-notify', async (original) => ({ ...(await original<object>()), notifySplitActivity: h.notify }));
 
-import { closeDb } from '@/lib/db/sqlite/client';
+import { closeDb, getSqlite } from '@/lib/db/sqlite/client';
 import { createAccount } from '@/lib/db/accounts';
 import { createDebt, createExtraPayment, getDebts, getExtraPayments } from '@/lib/db/debts';
 import { getPlannedItems } from '@/lib/db/planned-items';
 import { createRecurringItem, getRecurringItems } from '@/lib/db/recurring-items';
 import { addExpense, createSplitGroup, getAllExpenses, getSplitGroupSummary } from '@/lib/db/split-groups';
+import { getTrashEntry } from '@/lib/db/trash';
+import { withGroupLock } from '@/lib/split-group-lock';
 import { deleteAccount } from './accounts';
 import { deleteDebt } from './debts';
 import { deleteRecurringItem } from './recurring';
 import { upsertRecurringItemOccurrenceOverride } from './planned';
 import { deleteSalaryConfig, createSalaryConfig, getSalaryConfigs } from './salary';
-import { deleteSplitExpense } from './split-groups';
+import { deleteSplitExpense, removeSplitGroupMember } from './split-groups';
 import { getRecentlyDeleted, undoDelete } from './undo';
-import type { SplitExpenseItem } from '@/types';
+import type { SplitExpenseItem, SplitPayment } from '@/types';
 
 let tmp: ReturnType<typeof useTempDataDir>;
 beforeAll(() => { closeDb(); tmp = useTempDataDir('sampolio-undo-test-'); });
@@ -113,6 +115,110 @@ describe('undoing a deleted Split expense', () => {
     expect(await getAllExpenses(group.id)).toEqual([row]);
     expect((await getSplitGroupSummary(group.id)).netByUserId).toMatchObject({ alex: 1000, sam: -1000 });
     expect(h.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'expense.created' }));
+  });
+
+  it('only restores and announces the same entry once when two requests overlap', async () => {
+    const { group, row } = await setup();
+    const { data } = await deleteSplitExpense(group.id, row.id);
+    const undoId = data!.undoId!;
+    h.notify.mockClear();
+
+    const results = await Promise.all([undoDelete(undoId), undoDelete(undoId)]);
+    expect(await getAllExpenses(group.id)).toEqual([row]);
+    expect((await getSplitGroupSummary(group.id)).netByUserId).toMatchObject({ alex: 1000, sam: -1000 });
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'expense.created' }));
+    expect(results.filter((result) => result.success)).toHaveLength(1);
+  });
+
+  it('rolls back a Split delete or restore if the Undo record cannot be written or consumed', async () => {
+    const { group, row } = await setup();
+    const db = getSqlite();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      db.exec("CREATE TEMP TRIGGER fail_delete BEFORE INSERT ON trash BEGIN SELECT RAISE(ABORT, 'test'); END");
+      expect((await deleteSplitExpense(group.id, row.id)).success).toBe(false);
+      expect(await getAllExpenses(group.id)).toEqual([row]);
+      expect((await getSplitGroupSummary(group.id)).netByUserId.alex).toBe(1000);
+      expect(h.notify).not.toHaveBeenCalled();
+      db.exec('DROP TRIGGER fail_delete');
+      const { data } = await deleteSplitExpense(group.id, row.id);
+      h.notify.mockClear();
+      db.exec("CREATE TEMP TRIGGER fail_restore BEFORE DELETE ON trash BEGIN SELECT RAISE(ABORT, 'test'); END");
+      expect((await undoDelete(data!.undoId!)).success).toBe(false);
+      expect(await getAllExpenses(group.id)).toEqual([]);
+      expect((await getSplitGroupSummary(group.id)).netByUserId.alex ?? 0).toBe(0);
+      expect(getTrashEntry('alex', data!.undoId!)).not.toBeNull();
+      expect(h.notify).not.toHaveBeenCalled();
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS fail_delete; DROP TRIGGER IF EXISTS fail_restore');
+      log.mockRestore();
+    }
+  });
+
+  it('does not restore a balance for a member removed ahead of a queued Undo', async () => {
+    const { group, row } = await setup();
+    const { data } = await deleteSplitExpense(group.id, row.id);
+    const undoId = data!.undoId!;
+    h.notify.mockClear();
+
+    const { promise: waitForRelease, resolve: release } = Promise.withResolvers<void>();
+    const blocker = withGroupLock(group.id, () => waitForRelease);
+    const removal = removeSplitGroupMember(group.id, 'sam');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const restore = undoDelete(undoId);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    release();
+
+    await blocker;
+    const [removed, restored] = await Promise.all([removal, restore]);
+    expect(removed.success).toBe(true);
+    expect(restored).toMatchObject({ success: false, error: 'Someone in it has left the group since' });
+    expect(await getAllExpenses(group.id)).toEqual([]);
+    expect(getTrashEntry('alex', undoId)).not.toBeNull();
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer entry with the same id and consumes the stale Undo without announcing it', async () => {
+    const { group, row } = await setup();
+    const { data } = await deleteSplitExpense(group.id, row.id);
+    const undoId = data!.undoId!;
+    const newer = { ...row, title: 'Apples', date: '2026-12-02' };
+    await addExpense(group.id, newer);
+    h.notify.mockClear();
+
+    expect(await undoDelete(undoId)).toMatchObject({ success: false, error: 'That Split entry is already present' });
+    expect(await getAllExpenses(group.id)).toEqual([newer]);
+    expect(getTrashEntry('alex', undoId)).toBeNull();
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
+  it('checks a departed participant even if their own share netted to zero', async () => {
+    const { group, row } = await setup();
+    await deleteSplitExpense(group.id, row.id);
+    await addExpense(group.id, { ...row, id: 'zero', paidBy: row.owed, netByUserId: {} });
+    const { data } = await deleteSplitExpense(group.id, 'zero');
+    expect((await removeSplitGroupMember(group.id, 'sam')).success).toBe(true);
+    h.notify.mockClear();
+    expect((await undoDelete(data!.undoId!)).error).toMatch(/has left/);
+    expect(await getAllExpenses(group.id)).toEqual([]);
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
+  it('restores a payment and its balance without sending an expense notice', async () => {
+    const { group, row } = await setup();
+    const payment: SplitPayment = {
+      id: 'repayment', groupId: group.id, kind: 'payment', date: row.date, currency: 'EUR', amountCents: 500,
+      fromUserId: 'sam', toUserId: 'alex', netByUserId: { alex: -500, sam: 500 }, source: 'manual',
+      createdByUserId: 'alex', createdAt: row.createdAt, updatedAt: row.updatedAt,
+    };
+    await addExpense(group.id, payment);
+    const { data } = await deleteSplitExpense(group.id, payment.id);
+    expect((await getSplitGroupSummary(group.id)).netByUserId).toMatchObject({ alex: 1000, sam: -1000 });
+
+    expect((await undoDelete(data!.undoId!)).data?.label).toBe('Payment');
+    expect(await getAllExpenses(group.id)).toEqual([row, payment]);
+    expect((await getSplitGroupSummary(group.id)).netByUserId).toMatchObject({ alex: 500, sam: -500 });
+    expect(h.notify).not.toHaveBeenCalled();
   });
 
   it('refuses when its bank transaction was used again meanwhile', async () => {

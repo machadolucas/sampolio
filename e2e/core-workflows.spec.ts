@@ -66,7 +66,13 @@ test('cashflow saves typed money on Enter, then preserves nested selector and ca
 }) => {
   const title = `Synthetic core cashflow ${test.info().project.name}`;
   await page.goto('/cashflow');
-  await page.getByRole('button', { name: 'Add Expense', exact: true }).click();
+  // Waiting for the forecast before starting the action avoids Playwright's
+  // scroll alignment retries on a disabled button collapsing the sticky bar.
+  const add = page.getByRole('button', { name: 'Add Expense', exact: true });
+  await expect(add).toBeEnabled();
+  await expect(add).toBeInViewport();
+  if (test.info().project.use.hasTouch) await add.tap();
+  else await add.click();
   const create = page.getByRole('dialog', { name: 'Add Item', exact: true });
   await create.getByLabel('Name', { exact: true }).fill(title);
   await create.getByLabel('Amount (EUR)', { exact: true }).fill('12,34');
@@ -650,6 +656,8 @@ test('investment edits keep zero growth and custom contribution schedules', asyn
   await list.getByRole('button', { name: 'Show Contributions' }).click();
   await list.getByRole('button', { name: 'Add Contribution' }).click();
   const row = page.getByRole('dialog', { name: 'New Contribution' });
+  await expect(row).toBeVisible();
+  await expect(page.locator('.ui-toast[data-tone="success"]')).toHaveCount(0, { timeout: 700 });
   await row.getByLabel('Amount', { exact: true }).fill('50');
   await row.getByLabel('Kind', { exact: true }).click();
   await page.getByRole('option', { name: 'Recurring' }).click();
@@ -657,7 +665,10 @@ test('investment edits keep zero growth and custom contribution schedules', asyn
   await page.getByRole('option', { name: 'Custom Interval' }).click();
   await row.getByLabel('Interval (months)').fill('6');
   await row.getByLabel('Description (optional)').fill('Synthetic deposit');
-  await row.getByLabel('End Date (optional)').fill(`${new Date().getFullYear() + 1}-12`);
+  const endDate = row.getByLabel('End Date (optional)');
+  if (test.info().project.use.hasTouch) await endDate.tap();
+  else await endDate.click();
+  await endDate.fill(`${new Date().getFullYear() + 1}-12`);
   await expectAccessibleModal(page);
   expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('custom-contribution.png') });

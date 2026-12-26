@@ -7,7 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { auth } from '@/lib/auth';
 import { updateTag } from '@/lib/cache-tags';
 import { findUserByEmail } from '@/lib/db/users';
-import { chunkMonthSchema } from '@/lib/schemas/id.schema';
+import { chunkMonthSchema, idSchema } from '@/lib/schemas/id.schema';
 import { updateUserPreferences as dbUpdateUserPreferences } from '@/lib/db/user-preferences';
 import {
   createSplitGroup as dbCreateSplitGroup,
@@ -17,12 +17,12 @@ import {
   removeSplitGroupMember as dbRemoveMember,
   updateSplitGroupMemberRole as dbUpdateMemberRole,
   addExpense as dbAddExpense,
-  isBankTransactionLinked as dbIsBankTransactionLinked,
   updateExpense as dbUpdateExpense,
   getExpenseById as dbGetExpenseById,
   locateExpense as dbLocateExpense,
   replaceLocatedExpense as dbReplaceLocatedExpense,
-  deleteLocatedExpense as dbDeleteLocatedExpense,
+  deleteLocatedExpenseToTrash as dbDeleteLocatedExpenseToTrash,
+  restoreTrashedSplitExpense as dbRestoreTrashedSplitExpense,
   getSplitGroupById as dbGetSplitGroupById,
   getSplitGroupSummary as dbGetSplitGroupSummary,
   getAllExpenses as dbGetAllExpenses,
@@ -47,7 +47,7 @@ import {
 } from '@/lib/db/cached';
 import { getBankTransactions } from '@/lib/db/bank-transactions';
 import { getBankConnections } from '@/lib/db/bank-connections';
-import { discardTrashEntry, getTrashEntry, rememberSplitExpense } from '@/lib/db/trash';
+import { getTrashEntry } from '@/lib/db/trash';
 import { createLedgerCopies, idsInEveryCopy } from '@/lib/bank/ledger-copies';
 import { ALL_ACCOUNTS_ID, txDisplayDate } from '@/lib/bank-utils';
 import {
@@ -950,55 +950,75 @@ export async function updateSplitExpense(
 }
 
 export async function deleteSplitExpense(groupId: string, expenseId: string): Promise<ApiResponse<Deleted>> {
-  const loaded = await loadGroupForMember(groupId);
-  if (!loaded.ok) return { success: false, error: loaded.error };
-  // One locate under the lock; the removed row doubles as the notification
-  // snapshot (title/amount). Payment rows are deleted through this same
-  // action and deliberately notify nothing.
-  const deleted = await withGroupLock(groupId, async () => {
-    const loc = await dbLocateExpense(groupId, expenseId);
-    if (!loc) return null;
-    const row = await dbDeleteLocatedExpense(groupId, loc);
-    return { row, undoId: rememberSplitExpense(loaded.userId, row.kind === 'expense' ? row.title : 'Payment', groupId, row) };
-  });
-  if (!deleted) return { success: false, error: 'Expense not found' };
-  const removed = deleted.row;
-  invalidateGroup(loaded.group, { months: [ymOf(removed.date)] });
-  if (removed.kind === 'expense') {
-    notifySplitActivity({ event: 'expense.deleted', group: loaded.group, authorUserId: loaded.userId, expense: removed });
+  const session = await auth();
+  if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+  const userId = session.user.id;
+  if (!idSchema.safeParse(groupId).success) return { success: false, error: 'Group not found' };
+  if (!idSchema.safeParse(expenseId).success) return { success: false, error: 'Expense not found' };
+  try {
+    const deleted = await withGroupLock(groupId, async () => {
+      const group = await dbGetSplitGroupById(groupId);
+      if (!group) return { ok: false, error: 'Group not found' } as const;
+      if (!group.members.some((member) => member.userId === userId)) {
+        return { ok: false, error: 'You do not have access to this group' } as const;
+      }
+      const loc = await dbLocateExpense(groupId, expenseId);
+      if (!loc) return { ok: false, error: 'Expense not found' } as const;
+      return { ok: true, group, ...dbDeleteLocatedExpenseToTrash(groupId, loc, userId) } as const;
+    });
+    if (!deleted.ok) return { success: false, error: deleted.error };
+    const { group, row, undoId } = deleted;
+    invalidateGroup(group, { months: [ymOf(row.date)] });
+    if (row.kind === 'expense') {
+      notifySplitActivity({ event: 'expense.deleted', group, authorUserId: userId, expense: row });
+    }
+    return { success: true, data: { undoId } };
+  } catch (error) {
+    console.error('Delete split expense error:', error);
+    return { success: false, error: 'Failed to delete the entry' };
   }
-  return { success: true, data: { undoId: deleted.undoId } };
 }
 
 /** Undo of `deleteSplitExpense`, for whoever deleted the row (see `undoDelete`). */
 export async function restoreSplitExpense(undoId: string): Promise<ApiResponse<void>> {
   const session = await auth();
   if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-  const entry = isSafeId(undoId) ? getTrashEntry(session.user.id, undoId) : null;
-  if (!entry?.splitExpense) return { success: false, error: 'It can no longer be brought back' };
-  const { groupId, row } = entry.splitExpense;
-  const loaded = await loadGroupForMember(groupId);
-  if (!loaded.ok) return { success: false, error: loaded.error };
+  const userId = session.user.id;
+  const unavailable = 'It can no longer be brought back';
   try {
-    const members = new Set(loaded.group.members.map((m) => m.userId));
-    if (Object.entries(row.netByUserId).some(([id, cents]) => cents !== 0 && !members.has(id))) {
-      return { success: false, error: 'Someone in it has left the group since' };
-    }
-    const problem = await withGroupLock(groupId, async () => {
-      if (await dbLocateExpense(groupId, row.id)) return null; // already back
-      // Only a use since the deletion: undoing one half of a double entry must work.
-      if (row.bankLink && (await dbIsBankTransactionLinked(await idsInEveryCopy(row.bankLink), entry.deletedAt))) {
-        return 'Its bank transaction is already in another Split entry';
+    const groupId = idSchema.safeParse(undoId).success ? getTrashEntry(userId, undoId)?.splitExpense?.groupId : undefined;
+    if (!isSafeId(groupId)) return { success: false, error: unavailable };
+    const restored = await withGroupLock(groupId, async () => {
+      const entry = getTrashEntry(userId, undoId);
+      if (entry?.splitExpense?.groupId !== groupId) return { ok: false, error: unavailable } as const;
+      const { row } = entry.splitExpense;
+      const group = await dbGetSplitGroupById(groupId);
+      if (!group) return { ok: false, error: 'Group not found' } as const;
+      const members = new Set(group.members.map((member) => member.userId));
+      if (!members.has(userId)) return { ok: false, error: 'You do not have access to this group' } as const;
+      // Imported expenses only have net balances. Native shares also
+      // include people whose payment exactly cancelled their own share.
+      const parties = row.kind === 'payment' ? [row.fromUserId, row.toUserId]
+        : [...(row.paidBy ?? []), ...(row.owed ?? [])].map(share => share.userId);
+      if (parties.some(id => !members.has(id)) ||
+        Object.entries(row.netByUserId).some(([id, cents]) => cents !== 0 && !members.has(id))) {
+        return { ok: false, error: 'Someone in it has left the group since' } as const;
       }
-      await dbAddExpense(groupId, row);
-      return null;
+      const bankCopyIds = row.bankLink ? await idsInEveryCopy(row.bankLink) : [];
+      const result = dbRestoreTrashedSplitExpense(groupId, userId, undoId, bankCopyIds);
+      switch (result.status) {
+        case 'restored': return { ok: true, group, row: result.row } as const;
+        case 'already-present': return { ok: false, error: 'That Split entry is already present' } as const;
+        case 'bank-conflict': return { ok: false, error: 'Its bank transaction is already in another Split entry' } as const;
+        case 'unavailable': return { ok: false, error: unavailable } as const;
+      }
     });
-    if (problem) return { success: false, error: problem };
-    discardTrashEntry(loaded.userId, undoId);
-    invalidateGroup(loaded.group, { months: [ymOf(row.date)] });
+    if (!restored.ok) return { success: false, error: restored.error };
+    const { group, row } = restored;
+    invalidateGroup(group, { months: [ymOf(row.date)] });
     // The others were told it was deleted; tell them it is back.
     if (row.kind === 'expense') {
-      notifySplitActivity({ event: 'expense.created', group: loaded.group, authorUserId: loaded.userId, expense: row });
+      notifySplitActivity({ event: 'expense.created', group, authorUserId: userId, expense: row });
     }
     return { success: true };
   } catch (error) {

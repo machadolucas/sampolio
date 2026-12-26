@@ -42,7 +42,7 @@ vi.mock('@/lib/db/cached', () => ({
   cachedGetSplitGroupSummary: vi.fn(async () => clone(state.summary)),
   cachedGetSplitGroupsForUser: vi.fn(async () => [clone(state.group)]),
 }));
-vi.mock('@/lib/db/trash', () => ({ rememberSplitExpense: () => 'undo-1', getTrashEntry: vi.fn(), discardTrashEntry: vi.fn() }));
+vi.mock('@/lib/db/trash', () => ({ getTrashEntry: vi.fn() }));
 vi.mock('@/lib/db/users', () => ({
   findUserByEmail: vi.fn(async (email: string) => state.users.get(email) ?? null),
 }));
@@ -85,7 +85,10 @@ vi.mock('@/lib/db/split-groups', () => ({
     state.rows[loc.index] = next;
     return next;
   }),
-  deleteLocatedExpense: vi.fn(async (_g: string, loc: { index: number }) => state.rows.splice(loc.index, 1)[0]),
+  deleteLocatedExpenseToTrash: vi.fn((_g: string, loc: { index: number }) => ({
+    row: state.rows.splice(loc.index, 1)[0],
+    undoId: 'undo-1',
+  })),
   addExpense: vi.fn(async (_g: string, row: SplitExpense) => {
     state.rows.push(row);
     return row;

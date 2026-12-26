@@ -68,6 +68,25 @@ test('same-window split saves update the backdated month, Activity, and settleme
   await expectNoHorizontalOverflow(page);
 });
 
+async function observeRevisions(page: Page) {
+  await page.evaluate(() => {
+    const target = window as Window & {
+      __freshnessEvents?: { revision: string; keys: string[] }[];
+      __freshnessStream?: EventSource;
+    };
+    target.__freshnessEvents = [];
+    target.__freshnessStream = new EventSource('/api/data-events');
+    target.__freshnessStream.addEventListener('changed', (event) => {
+      const payload = JSON.parse((event as MessageEvent<string>).data) as Record<string, unknown>;
+      target.__freshnessEvents?.push({ revision: String(payload.revision), keys: Object.keys(payload).sort() });
+    });
+  });
+}
+
+function revisionCount(page: Page) {
+  return page.evaluate(() => (window as Window & { __freshnessEvents?: unknown[] }).__freshnessEvents?.length ?? 0);
+}
+
 test('shared edits reach another open member while private changes stay scoped to their owner', async ({
   page,
   browser,
@@ -90,22 +109,12 @@ test('shared edits reach another open member while private changes stay scoped t
     await samPage.getByLabel('Password', { exact: true }).fill('Synthetic-Only-2026!');
     await samPage.keyboard.press('Enter');
     await expect(samPage).not.toHaveURL(/auth\/signin/);
-    await samPage.goto(groupUrl);
-    await expect(samPage.locator(`[data-expense-id="${data.expenseId}"]`)).toBeVisible();
-
-    await samPage.evaluate(() => {
-      const target = window as Window & {
-        __freshnessEvents?: { revision: string; keys: string[] }[];
-        __freshnessStream?: EventSource;
-      };
-      target.__freshnessEvents = [];
-      target.__freshnessStream = new EventSource('/api/data-events');
-      target.__freshnessStream.addEventListener('changed', (event) => {
-        const payload = JSON.parse((event as MessageEvent<string>).data) as Record<string, unknown>;
-        target.__freshnessEvents?.push({ revision: String(payload.revision), keys: Object.keys(payload).sort() });
-      });
-    });
-    await expect.poll(() => samPage.evaluate(() => (window as Window & { __freshnessEvents?: unknown[] }).__freshnessEvents?.length ?? 0)).toBe(1);
+    // First visiting a group writes Sam's own seen watermark. Keep the
+    // privacy check on a read-only page so it measures only Alex's edit.
+    await samPage.goto('/settings?tab=general');
+    await expect(samPage.getByRole('switch', { name: 'Monthly check-in reminders', exact: true })).toBeEnabled();
+    await observeRevisions(samPage);
+    await expect.poll(() => revisionCount(samPage)).toBe(1);
 
     // Alex's preference write changes only user:Alex data. Sam's authenticated
     // stream must not learn that a private change happened.
@@ -116,12 +125,17 @@ test('shared edits reach another open member while private changes stay scoped t
     const reminderState = await reminders.isChecked();
     await reminders.click();
     await expect(reminders).toBeChecked({ checked: !reminderState });
+    await expect(page.getByText(`Check-in reminders ${reminderState ? 'off' : 'on'}`, { exact: true })).toBeVisible();
     await page.waitForTimeout(750);
-    await expect.poll(() => samPage.evaluate(() => (window as Window & { __freshnessEvents?: unknown[] }).__freshnessEvents?.length ?? 0)).toBe(1);
+    await expect.poll(() => revisionCount(samPage)).toBe(1);
 
     // An edit in the shared group is visible to both memberships. Keep Sam's
     // split detail mounted and verify the open Expenses view updates in place.
     const updatedTitle = `Synthetic shared freshness ${test.info().project.name}`;
+    await samPage.goto(groupUrl);
+    await expect(samPage.locator(`[data-expense-id="${data.expenseId}"]`)).toBeVisible();
+    await observeRevisions(samPage);
+    await expect.poll(() => revisionCount(samPage)).toBeGreaterThan(0);
     await page.goto(groupUrl);
     const alexExpense = page.locator(`[data-expense-id="${data.expenseId}"]`);
     await expect(alexExpense).toBeVisible();
@@ -129,10 +143,11 @@ test('shared edits reach another open member while private changes stay scoped t
     const edit = page.getByRole('dialog', { name: 'Edit expense', exact: true });
     const originalTitle = await edit.getByLabel('Description', { exact: true }).inputValue();
     await edit.getByLabel('Description', { exact: true }).fill(updatedTitle);
+    const beforeEdit = await revisionCount(samPage);
     await edit.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(edit).toBeHidden();
 
-    await expect.poll(() => samPage.evaluate(() => (window as Window & { __freshnessEvents?: unknown[] }).__freshnessEvents?.length ?? 0)).toBeGreaterThan(1);
+    await expect.poll(() => revisionCount(samPage)).toBeGreaterThan(beforeEdit);
     await expect(samPage.locator(`[data-expense-id="${data.expenseId}"]`)).toContainText(updatedTitle);
     const received = await samPage.evaluate(() => (window as Window & {
       __freshnessEvents?: { revision: string; keys: string[] }[];

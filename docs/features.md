@@ -320,10 +320,12 @@ is double-counted. Split balances are *not* injected into the cashflow projectio
 - **Correct a payment** (`updateSplitPayment`): payer, date and amount. A payment linked to a
   bank transaction keeps its amount and recipient.
 - **Undo a deleted entry** (`restoreSplitExpense` through `undoDelete`, see
-  [architecture.md](architecture.md) §6): for whoever deleted it, while every member involved is
-  still in the group and nobody has split its bank transaction since the deletion (another entry
-  that was already there doesn't matter, so either half of a double can be undone). The others get the usual
-  "added" notification, because they were told it was deleted.
+  [architecture.md](architecture.md) §6). Under the group lock the action checks the
+  person who deleted it and the current membership of everyone with a balance, payment
+  or share in the row. The DB checks for bank links updated since deletion across copies
+  of the account. Older duplicate links can coexist. Each delete or restore commits the
+  row, summary and Undo entry together. One successful expense restore schedules one
+  "added" notice. Payment restores and rejected attempts send none.
 
 ### UI map
 

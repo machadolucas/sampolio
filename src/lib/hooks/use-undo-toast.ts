@@ -25,7 +25,8 @@ export function useUndoToast(): (label: string, undoId: string | null | undefine
                 notifyDataChanged();
                 toast.success(`${label} is back`);
               } else {
-                toast.error(`Couldn't bring back ${label}`, res?.error ?? 'Check your connection. It stays in Settings for 24 hours.');
+                toast.error(res ? `Couldn't bring back ${label}` : 'Could not confirm the restore',
+                  res?.error ?? 'Check Recently deleted in Settings before trying again.');
               }
             },
           }

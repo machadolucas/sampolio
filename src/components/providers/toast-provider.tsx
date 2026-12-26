@@ -4,9 +4,9 @@ import { Toast } from '@base-ui/react/toast';
 import { CheckCircle2, CircleAlert, Info, X } from 'lucide-react';
 import {
   createContext,
-  useCallback,
   useContext,
   useMemo,
+  useRef,
   type ReactNode,
 } from 'react';
 import { Button } from '../ui/button';
@@ -25,43 +25,75 @@ interface ToastContextValue {
   success: (summary: ReactNode, detail?: ReactNode) => void;
   error: (summary: string, detail?: string) => void;
   info: (summary: string, detail?: string) => void;
+  dismissRoutineSuccess: () => void;
 }
+const ROUTINE_SUCCESS_ID = 'sampolio-routine-success';
 const ToastContext = createContext<ToastContextValue | null>(null);
+
+// A tap can synthesize mouse enter/move without a corresponding leave,
+// pausing the next notice indefinitely. Keyboard focus still pauses timers.
+function ignoreTouchHover(event: { preventBaseUIHandler(): void }) {
+  if (window.matchMedia('(hover: none)').matches) event.preventBaseUIHandler();
+}
+
+function ToastFollowUp({ action, close }: {
+  action: NonNullable<ToastMessage['action']>;
+  close: () => void;
+}) {
+  const invoked = useRef(false);
+  return (
+    <Button
+      label={action.label}
+      outlined
+      size="small"
+      className="max-w-[40%] shrink-0 wrap-anywhere [&>[data-slot=button-label]]:block"
+      onClick={() => {
+        if (invoked.current) return;
+        invoked.current = true;
+        close();
+        action.onClick();
+      }}
+    />
+  );
+}
+
 function ToastSurface({ children }: { children: ReactNode }) {
   const manager = Toast.useToastManager<{ action?: ToastMessage['action'] }>();
-  const add = manager.add;
-  const show = useCallback(
-    (input: ToastMessage | ToastMessage[]) => {
-      for (const message of Array.isArray(input) ? input : [input]) {
-        add({
-          title: message.summary,
-          description: message.detail,
-          type: message.severity,
-          priority: message.severity === 'error' ? 'high' : 'low',
-          timeout: message.sticky ? 0 : (message.life ?? 3000),
-          data: { action: message.action },
-        });
-      }
-    },
-    [add],
-  );
-  const value = useMemo(
-    () => ({
-      show,
+  const { add, close } = manager;
+  const value = useMemo<ToastContextValue>(() => {
+    const addMessage = (message: ToastMessage, id?: string) => {
+      add({
+        id,
+        title: message.summary,
+        description: message.detail,
+        type: message.severity,
+        priority: message.severity === 'error' ? 'high' : 'low',
+        timeout: message.sticky ? 0 : (message.life ?? 3000),
+        data: { action: message.action },
+      });
+    };
+    return {
+      show: (input) => {
+        for (const message of Array.isArray(input) ? input : [input]) addMessage(message);
+      },
       success: (summary: ReactNode, detail?: ReactNode) =>
-        show({ severity: 'success', summary, detail, life: 2000 }),
+        addMessage({ severity: 'success', summary, detail, life: 2000 }, ROUTINE_SUCCESS_ID),
       error: (summary: string, detail?: string) =>
-        show({ severity: 'error', summary, detail, life: 5000 }),
+        addMessage({ severity: 'error', summary, detail, life: 5000 }),
       info: (summary: string, detail?: string) =>
-        show({ severity: 'info', summary, detail, life: 3000 }),
-    }),
-    [show],
-  );
+        addMessage({ severity: 'info', summary, detail, life: 3000 }),
+      dismissRoutineSuccess: () => close(ROUTINE_SUCCESS_ID),
+    };
+  }, [add, close]);
   return (
     <ToastContext.Provider value={value}>
       {children}
       <Toast.Portal>
-        <Toast.Viewport className="ui-toast-viewport">
+        <Toast.Viewport
+          className="ui-toast-viewport"
+          onMouseEnter={ignoreTouchHover}
+          onMouseMove={ignoreTouchHover}
+        >
           {manager.toasts.map((toast) => (
             <Toast.Root
               key={toast.id}
@@ -79,21 +111,14 @@ function ToastSurface({ children }: { children: ReactNode }) {
                     <Info size={20} />
                   )}
                 </span>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 wrap-anywhere">
                   <Toast.Title className="font-semibold" />
                   <Toast.Description className="mt-0.5 text-sm opacity-80" />
                 </div>
                 {toast.data?.action && (
-                  <Button
-                    label={toast.data.action.label}
-                    outlined
-                    size="small"
-                    className="shrink-0"
-                    onClick={() => {
-                      const run = toast.data?.action?.onClick;
-                      manager.close(toast.id);
-                      run?.();
-                    }}
+                  <ToastFollowUp
+                    action={toast.data.action}
+                    close={() => close(toast.id)}
                   />
                 )}
                 <Toast.Close
@@ -102,6 +127,7 @@ function ToastSurface({ children }: { children: ReactNode }) {
                       variant="ghost"
                       icon={<X />}
                       aria-label="Dismiss notification"
+                      className="shrink-0"
                     />
                   }
                 />
@@ -125,6 +151,7 @@ const noop: ToastContextValue = {
   success: () => {},
   error: () => {},
   info: () => {},
+  dismissRoutineSuccess: () => {},
 };
 export function useToast(): ToastContextValue {
   return useContext(ToastContext) ?? noop;

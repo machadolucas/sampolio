@@ -4,9 +4,9 @@ import { auth } from '@/lib/auth';
 import { restoreSplitExpense } from '@/lib/actions/split-groups';
 import { updateTag } from '@/lib/cache-tags';
 import { trashEntryTags } from '@/lib/trash-tags';
-import { recomputeSalaryLinkedTaxedIncomes } from '@/lib/db/taxed-income';
-import { getTrashEntry, listTrash, restoreFromTrash, TRASH_RETENTION_MS } from '@/lib/db/trash';
-import { isSafeId } from '@/lib/safe-id';
+import { undoPersonalDelete } from '@/lib/db/undo';
+import { listTrash, TRASH_RETENTION_MS } from '@/lib/db/trash';
+import { idSchema } from '@/lib/schemas/id.schema';
 import type { ApiResponse } from '@/types';
 
 /** Bring back something deleted in the last 24 hours, with everything that went with it. */
@@ -14,20 +14,16 @@ export async function undoDelete(undoId: string): Promise<ApiResponse<{ label: s
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const userId = session.user.id;
-    const entry = isSafeId(undoId) ? getTrashEntry(userId, undoId) : null;
+    const parsed = idSchema.safeParse(undoId);
+    const entry = parsed.success ? undoPersonalDelete(session.user.id, parsed.data) : null;
     if (!entry) return { success: false, error: 'It can no longer be brought back' };
+    if (entry === 'conflict') return { success: false, error: 'A matching item or monthly change already exists. Nothing was restored.' };
 
     if (entry.splitExpense) {
       const res = await restoreSplitExpense(undoId);
       return res.success ? { success: true, data: { label: entry.label } } : { success: false, error: res.error };
     }
 
-    restoreFromTrash(userId, undoId);
-    for (const { table, keys } of entry.rows) {
-      // A salary sets the tax of incomes that follow it.
-      if (table === 'salary_config') await recomputeSalaryLinkedTaxedIncomes(userId, String(keys.accountId));
-    }
     for (const tag of trashEntryTags(entry)) updateTag(tag);
     return { success: true, data: { label: entry.label } };
   } catch (error) {
