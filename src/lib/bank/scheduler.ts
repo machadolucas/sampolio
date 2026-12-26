@@ -17,7 +17,7 @@
 
 import type { BankConnection } from '@/types';
 import { getAllUsers } from '@/lib/db/users';
-import { getBankConnections } from '@/lib/db/bank-connections';
+import { getBankConnectionById, getBankConnections } from '@/lib/db/bank-connections';
 import { runMoneyAlerts } from '@/lib/money-alerts';
 import { runSync } from './sync';
 import { redactBankError } from './client';
@@ -123,6 +123,14 @@ export function orderRunnableConnections(
   return { runnable, budgetSkipped };
 }
 
+/** A manual refresh or a new consent may have overtaken the tick's due list. */
+export function stillDue(
+  scanned: BankConnection, current: BankConnection | null, now: number,
+): current is BankConnection {
+  return !!current && current.status === 'active' && !!current.nextSyncDueAt &&
+    current.consentGrantedAt === scanned.consentGrantedAt && Date.parse(current.nextSyncDueAt) <= now;
+}
+
 async function tick(): Promise<void> {
   if (!isBankFeatureConfigured()) return;
   const now = Date.now();
@@ -175,11 +183,26 @@ async function tick(): Promise<void> {
 
   let ran = 0;
   const synced = new Set<string>();
-  for (const { userId, connection: conn } of runnable) {
-    ran++;
-    synced.add(userId);
+  for (const { userId, connection: scanned } of runnable) {
     try {
+      const conn = await getBankConnectionById(userId, scanned.id);
+      if (!stillDue(scanned, conn, now)) {
+        skipped.notDue++;
+        continue;
+      }
+      // A previous connection in this tick may have used the last shared
+      // request, or a link may have been re-enabled since the initial scan.
+      const current = orderRunnableConnections([{ userId, connection: conn }], now, key => budgetRemaining(key, now));
+      if (current.runnable.length === 0) {
+        if (current.budgetSkipped.length) skipped.budget++;
+        else skipped.noAccounts++;
+        continue;
+      }
+      ran++;
+      synced.add(userId);
       const run = await runSync(userId, conn.id, 'scheduled', {}, now);
+      // Joining an attended request did not start a scheduled fetch.
+      if (run.trigger !== 'scheduled') continue;
       // Record a budget draw only for accounts the run actually fetched from
       // the bank (not `skippedFresh`) — a fetch attempt that hit the bank
       // (even if it errored) still counts; a skip-fresh costs nothing.

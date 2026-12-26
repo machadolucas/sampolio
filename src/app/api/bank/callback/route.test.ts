@@ -71,6 +71,14 @@ describe('bank callback outcomes', () => {
     expect((await GET(callback({}))).headers.get('location')).toContain('bankError=invalid_state');
   });
 
+  it.each(['incomplete', 'balances'])('keeps consent success separate from the sync issue %s', async (syncIssue) => {
+    mocks.completeConnection.mockResolvedValueOnce({ connection: { aspspName: '100% Bank' }, syncIssue });
+    const response = await GET(callback({}));
+    expect(response.headers.get('location')).toBe(
+      `https://sampolio.example.com/settings?tab=banking&bankConnected=100%25%20Bank&bankSync=${syncIssue}`
+    );
+  });
+
   it('returns a safe failure on exchange or network error', async () => {
     mocks.completeConnection.mockRejectedValueOnce(new Error('sensitive-provider-detail'));
     const response = await GET(callback({}));

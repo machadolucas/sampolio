@@ -8,7 +8,7 @@ vi.mock('./client', async (original) => ({
   createSession: h.createSession,
   deleteSession: h.deleteSession,
 }));
-vi.mock('./sync', () => ({ runSync: vi.fn() }));
+vi.mock('./sync', () => ({ runSync: vi.fn(async () => ({ status: 'ok', perAccount: [] })) }));
 
 import { closeDb } from '@/lib/db/sqlite/client';
 import { createBankConnection, getBankConnectionById, getBankSessionSecret, setCardStatementCloseOverride, updateBankConnection, writeBankSessionSecret } from '@/lib/db/bank-connections';

@@ -7,7 +7,7 @@
  * the bank's auth URL; "complete" verifies that `state`, exchanges the code for a
  * session, maps accounts (re-using stable link ids across re-consent), and marks
  * the connection active. The live session_id is stored in a separate, uncached,
- * never-logged secret file.
+ * never-logged secret row.
  */
 
 import * as crypto from 'crypto';
@@ -15,16 +15,16 @@ import { invalidateTags } from '@/lib/cache-tags';
 import type { BankConnection } from '@/types';
 import {
   createBankConnection,
-  updateBankConnection,
+  settleBankConsent,
   getBankConnectionById,
-  writeBankSessionSecret,
+  savePendingBankConsent,
   getBankSessionSecret,
   findConnectionByState,
 } from '@/lib/db/bank-connections';
-import { startAuthorization, createSession, BankApiError, type StartAuthorizationInput } from './client';
+import { startAuthorization, createSession, BankApiError, redactBankError, type StartAuthorizationInput } from './client';
 import { mapSessionAccounts } from './mappers';
-import { reconcileLinks } from './reconcile-links';
-import { isReferenceReviewRequired } from '@/lib/bank-sync-display';
+import { revokeBankSession } from './teardown';
+import { missedBalance } from '@/lib/bank-sync-display';
 import { findAspspInfo } from './aspsp-info';
 import { computeConsentValidUntil } from './consent-validity';
 import { authResponseSchema, sessionResponseSchema } from '@/lib/schemas/bank.schema';
@@ -119,18 +119,12 @@ export async function beginConnection(
     language: 'en',
   });
 
-  await writeBankSessionSecret(userId, {
+  savePendingBankConsent(userId, {
     connectionId: connection.id,
     state,
     authorizationId: authorization_id,
     createdAt: new Date().toISOString(),
-  });
-
-  // Best-effort — display/debug only, so a bank with no `maximum_consent_validity`
-  // simply leaves the field unset rather than blocking the connection.
-  if (aspspMaxConsentValiditySeconds !== undefined) {
-    await updateBankConnection(userId, connection.id, { aspspMaxConsentValiditySeconds });
-  }
+  }, aspspMaxConsentValiditySeconds);
 
   invalidate(userId, connection.id);
   return { authUrl: url, connectionId: connection.id };
@@ -145,7 +139,7 @@ export async function beginConnection(
  * full deep backfill within the fresh-consent window — deepening history for an
  * already-connected account (see `reconcile-links.ts`).
  *
- * The still-valid live `sessionId` is kept in the secret file next to the new
+ * The still-valid live `sessionId` is kept in the secret row next to the new
  * pending `state`/`authorizationId`: syncs keep working while the user is at
  * the bank, and a cancelled or failed SCA leaves the old consent usable. Only a
  * successful callback (`completeConnection`) replaces the session.
@@ -175,106 +169,80 @@ export async function beginReconnect(
     language: 'en',
   });
 
-  const previous = await getBankSessionSecret(userId, connection.id);
-  await writeBankSessionSecret(userId, {
+  savePendingBankConsent(userId, {
     connectionId: connection.id,
     state,
     authorizationId: authorization_id,
-    ...(previous?.sessionId ? { sessionId: previous.sessionId } : {}),
     createdAt: new Date().toISOString(),
-  });
-
-  // Refresh the stored figure too — a bank's published max can change, and a
-  // lookup failure here simply leaves the previous value in place.
-  if (aspspMaxConsentValiditySeconds !== undefined) {
-    await updateBankConnection(userId, connection.id, { aspspMaxConsentValiditySeconds });
-  }
+  }, aspspMaxConsentValiditySeconds);
 
   invalidate(userId, connection.id);
   return { authUrl: url, connectionId: connection.id };
 }
 
-/**
- * Complete a bank connection from the callback: verify the single-use `state`
- * for this user, exchange the code for a session, map accounts, mark active.
- * Returns the connection, or null when the state doesn't match (CSRF / replay).
- */
+/** An exchanged session can become unnecessary while the bank is replying.
+ * Never revoke the winner if two callbacks received the same session id. */
+async function releaseUnusedSession(userId: string, connectionId: string, sessionId: string) {
+  const current = await getBankSessionSecret(userId, connectionId);
+  if (current?.sessionId !== sessionId) await revokeBankSession(sessionId);
+}
+
+/** Return null if a disconnect or a newer consent superseded this callback. */
 export async function completeConnection(
   userId: string,
   code: string,
   state: string,
   psu?: { psuIp?: string; psuUserAgent?: string }
-): Promise<{ connection: BankConnection } | null> {
+): Promise<{ connection: BankConnection; syncIssue?: 'incomplete' | 'balances' } | null> {
   const match = await findConnectionByState(userId, state);
-  if (!match) return null; // unknown/replayed state — reject
-
-  const { connection, secret } = match;
-
+  if (!match) return null;
+  const connectionId = match.connection.id;
   const raw = await createSession(code);
   const parsed = sessionResponseSchema.safeParse(raw);
   if (!parsed.success) {
-    // A failed renewal must not disable the still-valid previous session.
-    if (!secret.sessionId) {
-      await updateBankConnection(userId, connection.id, {
-        status: 'error',
-        lastError: 'BAD_RESPONSE',
-      });
-    }
-    invalidate(userId, connection.id);
+    settleBankConsent(userId, connectionId, state, null);
+    invalidate(userId, connectionId);
     throw new BankApiError('BAD_RESPONSE', 'Invalid bank session response');
   }
 
   const sessionId = parsed.data.session_id;
-  const mapped = mapSessionAccounts(raw);
-  // People can tick fewer accounts at the bank than last time. The ones left out
-  // stay on file, so ticking them again later continues where they stopped.
-  const known = [...connection.linkedAccounts, ...(connection.formerAccounts ?? [])];
-  const linkedAccounts = reconcileLinks(known, mapped, connection.id);
-  const formerAccounts = known.filter((k) => !linkedAccounts.some((l) => l.id === k.id));
-
-  const now = new Date().toISOString();
-  const consentExpiresAt =
-    parsed.data.access?.valid_until ??
-    new Date(Date.now() + CONSENT_REQUESTED_VALIDITY_DAYS * MS_PER_DAY).toISOString();
-
-  // Persist the live session_id and burn the single-use state (so the same
-  // callback can't be replayed). Keep authorizationId for reference.
-  await writeBankSessionSecret(userId, {
-    connectionId: connection.id,
-    state: crypto.randomBytes(16).toString('hex'), // rotate → old state no longer valid
-    authorizationId: secret.authorizationId,
-    sessionId,
-    createdAt: secret.createdAt,
-  });
-
-  const updated = await updateBankConnection(userId, connection.id, {
-    status: 'active',
-    linkedAccounts,
-    formerAccounts: formerAccounts.length ? formerAccounts : undefined,
-    consentGrantedAt: now,
-    consentExpiresAt,
-    nextSyncDueAt: now, // sync as soon as possible (backfill runs next)
-    lastError: isReferenceReviewRequired(connection.lastError) ? connection.lastError : undefined,
-  });
-
-  invalidate(userId, connection.id);
-
-  // Run the backfill synchronously within the callback request so the user lands
-  // on settings with data already present. On a first connect this is the deep
-  // ~24-month backfill; on a renewal `reconcileLinks` has cleared the backfill
-  // marker so it re-runs the deep backfill too (we're inside the fresh-session
-  // window). The PSU is right here, so pass their IP + user agent for the
-  // higher rate allowance. A backfill failure must never fail the consent
-  // itself — the scheduler/Refresh-now will retry.
+  let updated: BankConnection | null;
   try {
-    await runSync(userId, connection.id, 'callback-backfill', {
-      psuIp: psu?.psuIp,
-      psuUserAgent: psu?.psuUserAgent,
+    updated = settleBankConsent(userId, connectionId, state, {
+      sessionId,
+      nextState: crypto.randomBytes(16).toString('hex'),
+      expiresAt: parsed.data.access?.valid_until ??
+        new Date(Date.now() + CONSENT_REQUESTED_VALIDITY_DAYS * MS_PER_DAY).toISOString(),
+      accounts: mapSessionAccounts(raw),
     });
-  } catch (err) {
-    console.error('[bank] backfill after consent failed:', err);
+  } catch (error) {
+    await releaseUnusedSession(userId, connectionId, sessionId);
+    throw error;
+  }
+  if (!updated) {
+    await releaseUnusedSession(userId, connectionId, sessionId);
+    return null;
   }
 
-  invalidate(userId, connection.id);
-  return { connection: updated ?? connection };
+  // Register this consent's own deep backfill before yielding. The new
+  // consent is usable even if importing the history subsequently fails.
+  let syncIssue: 'incomplete' | 'balances' | undefined;
+  invalidate(userId, connectionId);
+  try {
+    const run = await runSync(userId, connectionId, 'callback-backfill', {
+      psuIp: psu?.psuIp,
+      psuUserAgent: psu?.psuUserAgent,
+      expectedConsentGrantedAt: updated.consentGrantedAt,
+    });
+    if (run.status !== 'ok') syncIssue = 'incomplete';
+    else if (missedBalance(run)) syncIssue = 'balances';
+  } catch (err) {
+    console.error('[bank] backfill after consent failed:', redactBankError(err));
+    syncIssue = 'incomplete';
+  }
+
+  invalidate(userId, connectionId);
+  const current = await getBankConnectionById(userId, connectionId);
+  if (!current || current.consentGrantedAt !== updated.consentGrantedAt) return null;
+  return { connection: current, syncIssue };
 }

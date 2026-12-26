@@ -18,6 +18,8 @@ import type {
 } from '@/types';
 import { suggestStatementDay } from '@/lib/bank/card-billing';
 import { STATEMENT_GRACE_DAYS } from '@/lib/bank/constants';
+import type { MappedBankAccount } from '@/lib/bank/mappers';
+import { reconcileLinks } from '@/lib/bank/reconcile-links';
 import { mergeSyncLinks } from '@/lib/bank/merge-sync-links';
 import { isReferenceReviewRequired } from '@/lib/bank-sync-display';
 import type { UpdateBankAccountLinkInput } from '@/lib/schemas/bank.schema';
@@ -165,7 +167,7 @@ export async function updateBankConnection(
       return updated;
     }
 
-    // A re-consent can supply a link snapshot read before a settings edit.
+    // List replacements outside consent settlement also keep statement date overrides.
     const overridesById = new Map([...existing.linkedAccounts, ...(existing.formerAccounts ?? [])].map((link) => [
       link.id, link.statementCloseOverrides,
     ]));
@@ -257,6 +259,75 @@ export async function getBankSessionSecret(
   connectionId: string
 ): Promise<BankSessionSecret | null> {
   return readSessionSecret(userId, connectionId);
+}
+
+/** Publish the pending request without replacing a live session renewed during authorization. */
+export function savePendingBankConsent(
+  userId: string,
+  pending: Omit<BankSessionSecret, 'sessionId'>,
+  maxValiditySeconds?: number,
+): void {
+  const key = connectionKey(userId, pending.connectionId);
+  inTx(() => {
+    const current = getDoc<BankConnection>(bankConnection, key);
+    if (!current) throw new Error('Bank connection no longer exists');
+    const sessionId = readSessionSecret(userId, current.id)?.sessionId;
+    putDoc(bankSessionSecret, secretKey(userId, current.id), { ...pending, sessionId });
+    if (maxValiditySeconds !== undefined && maxValiditySeconds !== current.aspspMaxConsentValiditySeconds) {
+      current.aspspMaxConsentValiditySeconds = maxValiditySeconds;
+      current.updatedAt = new Date().toISOString();
+      putDoc(bankConnection, key, current);
+    }
+  });
+}
+
+/** Settle only the request still pending after the bank exchange. A null grant
+ * denotes a malformed response. It may mark a first attempt failed, but can
+ * never replace an active session or a newer request. No network I/O in here. */
+export function settleBankConsent(
+  userId: string,
+  connectionId: string,
+  state: string,
+  grant: { sessionId: string; nextState: string; expiresAt: string; accounts: MappedBankAccount[] } | null,
+): BankConnection | null {
+  const key = connectionKey(userId, connectionId);
+  return inTx(() => {
+    const current = getDoc<BankConnection>(bankConnection, key);
+    const secret = readSessionSecret(userId, connectionId);
+    if (!current || !secret || secret.state !== state) return null;
+    if (!grant) {
+      if (!secret.sessionId) {
+        putDoc(bankConnection, key, {
+          ...current, status: 'error', lastError: 'BAD_RESPONSE', updatedAt: new Date().toISOString(),
+        });
+      }
+      return null;
+    }
+
+    const known = [...current.linkedAccounts, ...(current.formerAccounts ?? [])];
+    const linkedAccounts = reconcileLinks(known, grant.accounts, connectionId);
+    const formerAccounts = known.filter(old => !linkedAccounts.some(link => link.id === old.id));
+    // The consent timestamp also distinguishes refreshes. Two grants can be
+    // recorded within one millisecond (or while the host clock moves back).
+    const previous = Date.parse(current.consentGrantedAt ?? '');
+    const now = new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
+    const updated: BankConnection = {
+      ...current,
+      status: 'active',
+      linkedAccounts,
+      formerAccounts: formerAccounts.length ? formerAccounts : undefined,
+      consentGrantedAt: now,
+      consentExpiresAt: grant.expiresAt,
+      nextSyncDueAt: now,
+      lastError: isReferenceReviewRequired(current.lastError) ? current.lastError : undefined,
+      updatedAt: now,
+    };
+    putDoc(bankSessionSecret, secretKey(userId, connectionId), {
+      ...secret, state: grant.nextState, sessionId: grant.sessionId,
+    });
+    putDoc(bankConnection, key, updated);
+    return updated;
+  });
 }
 
 export async function writeBankSessionSecret(

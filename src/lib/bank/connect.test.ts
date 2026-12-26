@@ -1,32 +1,21 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useTempDataDir } from '@/test/temp-data-dir';
+import { closeDb } from '@/lib/db/sqlite/client';
+import {
+  createBankConnection, getBankConnectionById, getBankSessionSecret, updateBankConnection, writeBankSessionSecret,
+} from '@/lib/db/bank-connections';
+import { beginConnection, beginReconnect, completeConnection } from './connect';
+import { BankApiError } from './client';
 
-// beginReconnect with every collaborator stubbed: starting a consent renewal
-// must keep the still-valid live session so syncs keep working until the new
-// consent actually completes.
 const mocks = vi.hoisted(() => ({
-  getConnection: vi.fn(),
-  getSecret: vi.fn(),
-  writeSecret: vi.fn(),
-  updateConnection: vi.fn(),
-  startAuthorization: vi.fn(),
-  findConnectionByState: vi.fn(),
-  createSession: vi.fn(),
-  runSync: vi.fn(),
+  startAuthorization: vi.fn(), createSession: vi.fn(), deleteSession: vi.fn(), runSync: vi.fn(),
 }));
-
-vi.mock('next/cache', () => ({ updateTag: vi.fn() }));
-vi.mock('@/lib/db/bank-connections', () => ({
-  createBankConnection: vi.fn(),
-  updateBankConnection: mocks.updateConnection,
-  getBankConnectionById: mocks.getConnection,
-  writeBankSessionSecret: mocks.writeSecret,
-  getBankSessionSecret: mocks.getSecret,
-  findConnectionByState: mocks.findConnectionByState,
-}));
+vi.mock('@/lib/cache-tags', () => ({ invalidateTags: vi.fn() }));
 vi.mock('./client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./client')>()),
   startAuthorization: mocks.startAuthorization,
   createSession: mocks.createSession,
+  deleteSession: mocks.deleteSession,
 }));
 vi.mock('./aspsp-info', () => ({ findAspspInfo: vi.fn(async () => null) }));
 vi.mock('./sync', () => ({ runSync: mocks.runSync }));
@@ -36,104 +25,125 @@ vi.mock('./constants', async (importOriginal) => ({
   isBankSyncVerbose: () => false,
 }));
 
-import { beginReconnect, completeConnection } from './connect';
-import { BankApiError } from './client';
-
+const owner = 'alex';
+const granted = '2026-04-01T00:00:00.000Z';
+const fresh = {
+  session_id: 'new-session',
+  accounts: [{ uid: 'new-uid', identification_hash: 'stable-hash', currency: 'EUR' }],
+};
+let tmp: ReturnType<typeof useTempDataDir>;
 beforeEach(() => {
-  vi.clearAllMocks();
-  mocks.getConnection.mockResolvedValue({ id: 'conn-1', aspspName: 'Test Bank', aspspCountry: 'FI', linkedAccounts: [] });
+  closeDb();
+  tmp = useTempDataDir('sampolio-connect-');
+  vi.resetAllMocks();
   mocks.startAuthorization.mockResolvedValue({ url: 'https://bank.example.com/sca', authorization_id: 'auth-new' });
+  mocks.createSession.mockResolvedValue(fresh);
+  mocks.runSync.mockResolvedValue({ status: 'ok', perAccount: [{ balanceFetched: true }] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  closeDb();
+  tmp.cleanup();
 });
 
-describe('beginReconnect', () => {
-  it('keeps the live sessionId next to the new pending state', async () => {
-    mocks.getSecret.mockResolvedValue({
-      connectionId: 'conn-1',
-      state: 'burned-state',
-      authorizationId: 'auth-old',
-      sessionId: 'session-live',
-      createdAt: '2026-04-01T00:00:00.000Z',
+async function pending(renewal = true) {
+  const { id } = await createBankConnection(owner, {
+    aspspName: 'Test Bank', aspspCountry: 'FI', status: renewal ? 'active' : 'pending',
+  });
+  if (renewal) {
+    await updateBankConnection(owner, id, {
+      consentGrantedAt: granted, linkedAccounts: [{
+        id: 'link-1', connectionId: id, accountUid: 'old-uid', identificationHash: 'stable-hash',
+        currency: 'EUR', accountRole: 'cash', customName: 'Everyday',
+        syncCursor: { backfilledThrough: '2025-01-01', lastBookingDate: '2026-01-01' },
+      }],
     });
+  }
+  await writeBankSessionSecret(owner, {
+    connectionId: id, state: 'pending-state', authorizationId: 'auth-old',
+    sessionId: renewal ? 'live-session' : undefined, createdAt: granted,
+  });
+  return id;
+}
 
-    const result = await beginReconnect('user-alex', 'conn-1');
-    expect(result.authUrl).toBe('https://bank.example.com/sca');
-
-    expect(mocks.writeSecret).toHaveBeenCalledTimes(1);
-    const written = mocks.writeSecret.mock.calls[0][1];
-    expect(written).toMatchObject({ connectionId: 'conn-1', authorizationId: 'auth-new', sessionId: 'session-live' });
-    expect(written.state).not.toBe('burned-state');
-    expect(written.state).toMatch(/^[0-9a-f]{64}$/);
+describe('begin connection and renewal', () => {
+  it('stores the authorization for a new connection without a live session', async () => {
+    const { connectionId } = await beginConnection(owner, 'Test Bank', 'FI');
+    const secret = await getBankSessionSecret(owner, connectionId);
+    expect(secret?.sessionId).toBeUndefined();
+    expect(secret?.state).toBe(mocks.startAuthorization.mock.calls[0][0].state);
+    expect(secret?.authorizationId).toBe('auth-new');
   });
 
-  it('writes no sessionId when there was no live session', async () => {
-    mocks.getSecret.mockResolvedValue(null);
-    await beginReconnect('user-alex', 'conn-1');
-    const written = mocks.writeSecret.mock.calls[0][1];
-    expect(written.sessionId).toBeUndefined();
-    expect(written.authorizationId).toBe('auth-new');
+  it.each([true, false])('keeps the existing session alongside a new pending state (live=%s)', async (live) => {
+    const id = await pending(live);
+    const result = await beginReconnect(owner, id);
+    expect(result.authUrl).toBe('https://bank.example.com/sca');
+    const written = await getBankSessionSecret(owner, id);
+    expect(written).toMatchObject({ connectionId: id, authorizationId: 'auth-new' });
+    expect(written?.sessionId).toBe(live ? 'live-session' : undefined);
+    expect(written?.state).toMatch(/^[0-9a-f]{64}$/);
+    expect(written?.state).toBe(mocks.startAuthorization.mock.calls[0][0].state);
   });
 });
-
 
 describe('completeConnection', () => {
-  const connection = {
-    id: 'conn-1', aspspName: 'Test Bank', status: 'active',
-    linkedAccounts: [{ id: 'link-1', connectionId: 'conn-1', accountUid: 'old-uid', identificationHash: 'stable-hash', currency: 'EUR', accountRole: 'cash', customName: 'Everyday', syncCursor: { backfilledThrough: '2025-01-01', lastFetchedAt: '2026-01-01' } }],
-  };
-  const pendingSecret = { connectionId: 'conn-1', state: 'pending-state', authorizationId: 'auth-new', createdAt: '2026-04-01T00:00:00.000Z' };
-
-  it('rejects a malformed first session, marks it failed, and does not write secrets or sync', async () => {
-    mocks.findConnectionByState.mockResolvedValueOnce({ connection: { ...connection, status: 'pending', linkedAccounts: [] }, secret: pendingSecret });
-    mocks.createSession.mockResolvedValueOnce({ session_id: '' });
-    const result = completeConnection('user-alex', 'code', 'pending-state');
+  it.each([true, false])('marks only a malformed first attempt failed (renewal=%s)', async (renewal) => {
+    const id = await pending(renewal);
+    const before = await getBankConnectionById(owner, id);
+    const secret = await getBankSessionSecret(owner, id);
+    mocks.createSession.mockResolvedValueOnce(renewal ? { accounts: [] } : { session_id: '' });
+    const result = completeConnection(owner, 'code', 'pending-state');
     await expect(result).rejects.toBeInstanceOf(BankApiError);
     await expect(result).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
-    expect(mocks.updateConnection).toHaveBeenCalledWith('user-alex', 'conn-1', { status: 'error', lastError: 'BAD_RESPONSE' });
-    expect(mocks.writeSecret).not.toHaveBeenCalled();
+    const stored = await getBankConnectionById(owner, id);
+    if (renewal) expect(stored).toEqual(before);
+    else expect(stored).toMatchObject({ status: 'error', lastError: 'BAD_RESPONSE' });
+    expect(await getBankSessionSecret(owner, id)).toEqual(secret);
     expect(mocks.runSync).not.toHaveBeenCalled();
   });
 
-  it('rejects a malformed renewal without modifying the live connection, cursor, or secret', async () => {
-    const secret = { ...pendingSecret, sessionId: 'live-session' };
-    mocks.findConnectionByState.mockResolvedValueOnce({ connection, secret });
-    mocks.createSession.mockResolvedValueOnce({ accounts: [] });
-    const result = completeConnection('user-alex', 'code', 'pending-state');
-    await expect(result).rejects.toBeInstanceOf(BankApiError);
-    await expect(result).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
-    expect(mocks.updateConnection).not.toHaveBeenCalled();
-    expect(mocks.writeSecret).not.toHaveBeenCalled();
-    expect(mocks.runSync).not.toHaveBeenCalled();
-    expect(connection.linkedAccounts[0].syncCursor.backfilledThrough).toBe('2025-01-01');
-    expect(secret.sessionId).toBe('live-session');
+  it('preserves the link and changes state and consent time even with the clock frozen', async () => {
+    vi.setSystemTime(new Date(granted));
+    const id = await pending();
+    const result = await completeConnection(owner, 'code', 'pending-state', { psuIp: '203.0.113.7' });
+    expect(result?.syncIssue).toBeUndefined();
+    expect(await getBankSessionSecret(owner, id)).toMatchObject({ sessionId: 'new-session', state: expect.stringMatching(/^[0-9a-f]{32}$/) });
+    expect(result?.connection).toMatchObject({
+      status: 'active', linkedAccounts: [{ id: 'link-1', accountUid: 'new-uid', customName: 'Everyday', syncCursor: { lastBookingDate: '2026-01-01' } }],
+    });
+    expect(result?.connection.linkedAccounts[0].syncCursor?.backfilledThrough).toBeUndefined();
+    expect(result?.connection.consentGrantedAt).toBe('2026-04-01T00:00:00.001Z');
+    expect(mocks.runSync).toHaveBeenCalledWith(owner, id, 'callback-backfill', {
+      psuIp: '203.0.113.7', psuUserAgent: undefined, expectedConsentGrantedAt: result?.connection.consentGrantedAt,
+    });
+    expect(await completeConnection(owner, 'code', 'pending-state')).toBeNull();
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
   });
 
-  it('completes a valid renewal, preserving the stable link and burning state', async () => {
-    mocks.findConnectionByState.mockResolvedValueOnce({ connection, secret: { ...pendingSecret, sessionId: 'live-session' } });
-    mocks.createSession.mockResolvedValueOnce({ session_id: 'new-session', accounts: [{ uid: 'new-uid', identification_hash: 'stable-hash', currency: 'EUR' }] });
-    mocks.updateConnection.mockResolvedValueOnce({ ...connection, status: 'active' });
-    await completeConnection('user-alex', 'code', 'pending-state', { psuIp: '203.0.113.7' });
-    expect(mocks.writeSecret).toHaveBeenCalledWith('user-alex', expect.objectContaining({ sessionId: 'new-session', state: expect.stringMatching(/^[0-9a-f]{32}$/) }));
-    expect(mocks.writeSecret.mock.calls[0][1].state).not.toBe('pending-state');
-    expect(mocks.updateConnection).toHaveBeenCalledWith('user-alex', 'conn-1', expect.objectContaining({
-      status: 'active', linkedAccounts: [expect.objectContaining({ id: 'link-1', accountUid: 'new-uid', customName: 'Everyday', syncCursor: expect.objectContaining({ backfilledThrough: undefined, lastFetchedAt: '2026-01-01' }) })],
-    }));
-    expect(mocks.runSync).toHaveBeenCalledWith('user-alex', 'conn-1', 'callback-backfill', { psuIp: '203.0.113.7', psuUserAgent: undefined });
-  });
-
-  it('retains an unresolved transaction reference warning after successful renewal', async () => {
-    const markedConnection = { ...connection, lastError: 'TRANSACTION_REFERENCE_CHANGED' };
-    mocks.findConnectionByState.mockResolvedValueOnce({ connection: markedConnection, secret: { ...pendingSecret, sessionId: 'live-session' } });
+  it('retains a transaction review warning when all accounts were left out', async () => {
+    const id = await pending();
+    await updateBankConnection(owner, id, { lastError: 'TRANSACTION_REFERENCE_CHANGED' });
     mocks.createSession.mockResolvedValueOnce({ session_id: 'new-session', accounts: [] });
-    mocks.updateConnection.mockResolvedValueOnce(markedConnection);
-    await completeConnection('user-alex', 'code', 'pending-state');
-    expect(mocks.updateConnection).toHaveBeenCalledWith('user-alex', 'conn-1', expect.objectContaining({
-      status: 'active', lastError: 'TRANSACTION_REFERENCE_CHANGED',
-    }));
+    const result = await completeConnection(owner, 'code', 'pending-state');
+    expect(result?.connection).toMatchObject({ status: 'active', lastError: 'TRANSACTION_REFERENCE_CHANGED' });
+  });
+
+  it.each(['partial', 'error', 'throw', 'balances'])('separates a successful grant from an incomplete sync (%s)', async issue => {
+    const id = await pending();
+    if (issue === 'throw') mocks.runSync.mockRejectedValueOnce(new Error('synthetic provider detail'));
+    else mocks.runSync.mockResolvedValueOnce({
+      status: issue === 'balances' ? 'ok' : issue, perAccount: [{ balanceFetched: false }],
+    });
+    const result = await completeConnection(owner, 'code', 'pending-state');
+    expect(result?.syncIssue).toBe(issue === 'balances' ? 'balances' : 'incomplete');
+    expect(result?.connection.status).toBe('active');
+    expect((await getBankSessionSecret(owner, id))?.sessionId).toBe('new-session');
+    expect(mocks.deleteSession).not.toHaveBeenCalled();
   });
 
   it('rejects an unknown state before exchanging the code', async () => {
-    mocks.findConnectionByState.mockResolvedValueOnce(null);
-    await expect(completeConnection('user-alex', 'code', 'invalid')).resolves.toBeNull();
+    await expect(completeConnection(owner, 'code', 'invalid')).resolves.toBeNull();
     expect(mocks.createSession).not.toHaveBeenCalled();
   });
 });

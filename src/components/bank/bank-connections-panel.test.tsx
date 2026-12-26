@@ -456,8 +456,21 @@ describe('bank refresh and callback success feedback', () => {
   it('shows a percent sign in the connected bank name without decoding twice', async () => {
     window.history.replaceState({}, '', '/settings?tab=banking&bankConnected=100%25%20Bank');
     render(<BankConnectionsPanel />);
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Done', 'Connected 100% Bank — syncing your accounts'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Done', 'Connected 100% Bank'));
     expect(window.location.search).toBe('?tab=banking');
+  });
+
+  it.each([
+    ['incomplete', 'The first sync did not finish'],
+    ['balances', 'Some balances were unavailable'],
+  ])('reports %s after consent and clears only callback parameters', async (issue, message) => {
+    window.history.replaceState({ key: 'preserve' }, '', `/settings?tab=banking&bankConnected=Example&bankSync=${issue}#section`);
+    render(<BankConnectionsPanel />);
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith('Info', expect.stringContaining(`Connected Example. ${message}`)));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?tab=banking');
+    expect(window.location.hash).toBe('#section');
+    expect(window.history.state).toMatchObject({ key: 'preserve' });
   });
 
   it('reports a partial refresh as a failure instead of success', async () => {

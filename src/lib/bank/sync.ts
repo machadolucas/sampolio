@@ -72,9 +72,13 @@ import { isReferenceReviewRequired } from '@/lib/bank-sync-display';
 import { statementCloseOnOrBefore } from './card-billing';
 
 // ---------- per-connection in-process lock ----------
+interface ActiveSync {
+  promise: Promise<BankSyncRun>;
+  backfillFor?: string;
+}
 const inFlight = (globalThis as {
-  __sampolioSyncs?: Map<string, Promise<BankSyncRun>>;
-}).__sampolioSyncs ??= new Map<string, Promise<BankSyncRun>>();
+  __sampolioSyncs?: Map<string, ActiveSync>;
+}).__sampolioSyncs ??= new Map<string, ActiveSync>();
 
 /**
  * True while a sync for this connection is running. Used by the cross-user
@@ -181,6 +185,8 @@ function logSyncSummary(
 }
 
 export interface SyncOptions {
+  /** A queued callback may run only for the consent that enqueued it. */
+  expectedConsentGrantedAt?: string;
   psuIp?: string; // present ⇒ attended run: PSU headers sent (higher rate allowance)
   psuUserAgent?: string; // paired with psuIp; never sent on its own (see client.ts)
 }
@@ -191,14 +197,20 @@ export function runSync(
   connectionId: string,
   trigger: BankSyncTrigger,
   opts: SyncOptions = {},
-  now: number = Date.now()
+  now?: number
 ): Promise<BankSyncRun> {
   const existing = inFlight.get(connectionId);
-  if (existing) return existing;
-  const promise = doRunSync(userId, connectionId, trigger, opts, now).finally(() => {
-    inFlight.delete(connectionId);
+  const backfillFor = trigger === 'callback-backfill' ? opts.expectedConsentGrantedAt : undefined;
+  if (existing && (!backfillFor || existing.backfillFor === backfillFor)) return existing.promise;
+
+  // A new consent always needs its own attended fetch. Reserve its place
+  // immediately so further manual/scheduled calls join it while the old
+  // request drains. A failed predecessor must not cancel the fresh backfill.
+  const start = () => doRunSync(userId, connectionId, trigger, opts, now ?? Date.now());
+  const promise = (existing ? existing.promise.then(start, start) : start()).finally(() => {
+    if (inFlight.get(connectionId)?.promise === promise) inFlight.delete(connectionId);
   });
-  inFlight.set(connectionId, promise);
+  inFlight.set(connectionId, { promise, backfillFor });
   return promise;
 }
 
@@ -227,13 +239,20 @@ async function doRunSync(
     psuPresent: !!opts.psuIp,
   };
 
-  const connection = await getBankConnectionById(userId, connectionId);
+  // Both uncached SQLite reads execute synchronously before the first await.
+  const [connection, secret] = await Promise.all([
+    getBankConnectionById(userId, connectionId), getBankSessionSecret(userId, connectionId),
+  ]);
   if (!connection) {
     run.status = 'error';
     run.error = 'NOT_FOUND';
     run.finishedAt = new Date().toISOString();
     console.error(`[bank-sync] ${trigger} aborted: connection ${connectionId} not found`);
     return run;
+  }
+
+  if (opts.expectedConsentGrantedAt && connection.consentGrantedAt !== opts.expectedConsentGrantedAt) {
+    return { ...run, status: 'error', error: 'ACCOUNT_CHANGED', finishedAt: new Date().toISOString() };
   }
 
   if (connection.status === 'expired' || connection.status === 'revoked') {
@@ -247,7 +266,6 @@ async function doRunSync(
     return run;
   }
 
-  const secret = await getBankSessionSecret(userId, connectionId);
   if (!secret?.sessionId) {
     run.status = 'error';
     run.error = 'NO_SESSION';
@@ -481,6 +499,9 @@ async function doRunSync(
   }
 
   for (const link of accounts) {
+    // Do not keep asking the bank for the rest of a superseded consent.
+    const queuedGrant = inFlight.get(connectionId)?.backfillFor;
+    if (queuedGrant && queuedGrant !== connection.consentGrantedAt) break;
     const result: BankSyncRunAccountResult = {
       linkedAccountId: link.id,
       balanceFetched: false,

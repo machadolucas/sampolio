@@ -59,12 +59,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
     const result = await completeConnection(session.user.id, code, state, { psuIp, psuUserAgent });
     if (!result) {
-      // No pending connection matched this state (replay / wrong user).
+      // Missing, superseded or disconnected while the provider was replying.
       return redirect(request, '/settings?tab=banking&bankError=invalid_state');
     }
+    const issue = result.syncIssue ? `&bankSync=${result.syncIssue}` : '';
     return redirect(
       request,
-      `/settings?tab=banking&bankConnected=${encodeURIComponent(result.connection.aspspName)}`
+      `/settings?tab=banking&bankConnected=${encodeURIComponent(result.connection.aspspName)}${issue}`
     );
   } catch (err) {
     console.error('[bank] callback failed:', redactBankError(err));

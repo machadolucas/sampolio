@@ -159,17 +159,23 @@ export function BankConnectionsPanel() {
     const params = new URLSearchParams(window.location.search);
     const connected = params.get("bankConnected");
     const error = params.get("bankError");
-    if (connected)
-      toast(
-        `Connected ${connected} — syncing your accounts`,
-      );
-    else if (error) {
+    if (connected) {
+      const issue = params.get("bankSync");
+      if (issue === "incomplete") {
+        toast(`Connected ${connected}. The first sync did not finish. Check its status in Bank connections.`, "info");
+      } else if (issue === "balances") {
+        toast(`Connected ${connected}. ${MISSING_BALANCE_MESSAGE}`, "info");
+      } else {
+        toast(`Connected ${connected}`);
+      }
+    } else if (error) {
       const feedback = bankConnectionFeedback(error);
       toast(feedback.message, feedback.severity);
     }
     if (connected || error) {
       const url = new URL(window.location.href);
       url.searchParams.delete("bankConnected");
+      url.searchParams.delete("bankSync");
       url.searchParams.delete("bankError");
       window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
     }

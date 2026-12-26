@@ -534,3 +534,28 @@ describe('runSync auto-anchor provenance (R2-1)', () => {
     }
   });
 });
+
+describe('callback backfill reservation', () => {
+  it('starts fresh work after a rejected predecessor and ignores superseded queued consent', async () => {
+    const read = Promise.withResolvers<BankConnection | null>();
+    const latest = '2026-09-09T10:00:00.002Z';
+    primary.consentGrantedAt = latest;
+    vi.mocked(getBankConnectionById).mockReturnValueOnce(read.promise);
+    vi.mocked(getAccountTransactions).mockResolvedValue({ transactions: [] });
+
+    const failed = runSync('alex', 'primary', 'manual', {}, now);
+    const stale = runSync('alex', 'primary', 'callback-backfill', {
+      expectedConsentGrantedAt: '2026-09-09T10:00:00.001Z',
+    }, now);
+    const options = { expectedConsentGrantedAt: latest, psuIp: '192.0.2.1' };
+    const accepted = runSync('alex', 'primary', 'callback-backfill', options, now);
+    expect(runSync('alex', 'primary', 'callback-backfill', options, now)).toBe(accepted);
+    expect(runSync('alex', 'primary', 'scheduled', {}, now)).toBe(accepted);
+    read.reject(new Error('synthetic read failure'));
+    await expect(failed).rejects.toThrow('synthetic read failure');
+    expect(await stale).toMatchObject({ status: 'error', error: 'ACCOUNT_CHANGED' });
+    expect(await accepted).toMatchObject({ status: 'ok', trigger: 'callback-backfill', psuPresent: true });
+    expect(getAccountBalances).toHaveBeenCalledTimes(1);
+    expect(updateBankConnection).toHaveBeenCalledTimes(1);
+  });
+});

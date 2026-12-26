@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { orderRunnableConnections, type DueConnection } from './scheduler';
+import { orderRunnableConnections, stillDue, type DueConnection } from './scheduler';
 import type { BankAccountLink, BankConnection } from '@/types';
 
 const now = Date.parse('2026-07-10T12:00:00.000Z');
@@ -132,5 +132,20 @@ describe('orderRunnableConnections', () => {
     const { runnable, budgetSkipped } = orderRunnableConnections(due, now, () => 1);
     expect(runnable).toHaveLength(0);
     expect(budgetSkipped).toHaveLength(0);
+  });
+});
+
+describe('scheduler recheck after waiting for another connection', () => {
+  const due = connection({ nextSyncDueAt: new Date(now).toISOString(), consentGrantedAt: '2026-03-01T10:00:00Z' });
+  it('keeps the existing due consent eligible after a settings edit', () => {
+    expect(stillDue(due, { ...due, updatedAt: new Date(now).toISOString() }, now)).toBe(true);
+  });
+
+  it('drops removed, renewed, paused and rescheduled work from a stale scan', () => {
+    expect(stillDue(due, null, now)).toBe(false);
+    expect(stillDue(due, { ...due, status: 'revoked' }, now)).toBe(false);
+    expect(stillDue(due, { ...due, nextSyncDueAt: undefined }, now)).toBe(false);
+    expect(stillDue(due, { ...due, consentGrantedAt: new Date(now).toISOString() }, now)).toBe(false);
+    expect(stillDue(due, { ...due, nextSyncDueAt: new Date(now + 1000).toISOString() }, now)).toBe(false);
   });
 });

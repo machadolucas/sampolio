@@ -18,6 +18,19 @@ test('technical bank failures never display provider error details', async ({ pa
   await expect(page).toHaveURL(/\/settings\?tab=banking$/);
 });
 
+test('consent success distinguishes incomplete sync and clears the notice on reload', async ({ page }) => {
+  await page.goto('/settings?tab=banking&bankConnected=100%25%20Bank&bankSync=incomplete');
+  const message = page.getByRole('region', { name: 'Notifications' }).getByText(/Connected 100% Bank. The first sync did not finish/);
+  await expect(message).toBeVisible();
+  await expect(page).toHaveURL(/\/settings\?tab=banking$/);
+  await expect(page.getByRole('heading', { name: 'Bank connections', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('bank-import-feedback.png') });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Bank connections', exact: true })).toBeVisible();
+  await expect(message).toHaveCount(0);
+});
+
 test('reference review is visible without removing the saved ledger', async ({ page }) => {
   test.skip(process.env.SAMPOLIO_FIXTURE_REFERENCE_REVIEW !== '1', 'Requires isolated review fixture');
   const fixture = JSON.parse(readFileSync('test-results/synthetic.json', 'utf8'));
