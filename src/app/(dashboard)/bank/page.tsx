@@ -26,7 +26,7 @@ import { getBankLedger, getBankPageData, type BankLedger, type BankPageData } fr
 import { confirmSplitBankLink } from '@/lib/actions/split-groups';
 import { updateBankAccountOrder } from '@/lib/actions/user-preferences';
 import { matchTransactionsToSplits, splitCandidateFromExpense, type BankSplitMatch } from '@/lib/bank-split-match';
-import { isReferenceReviewRequired, REFERENCE_REVIEW_MESSAGE } from '@/lib/bank-sync-display';
+import { isReferenceReviewRequired, missedBalance, MISSING_BALANCE_MESSAGE, REFERENCE_REVIEW_MESSAGE } from '@/lib/bank-sync-display';
 import { ALL_ACCOUNTS_ID, bankAccountLabel, sortConnectionsByAccountOrder } from '@/lib/bank-utils';
 import { useBankSplitCandidates } from '@/lib/hooks/use-bank-split-candidates';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
@@ -165,6 +165,7 @@ function BankPageInner() {
     setRefreshingAll(true);
     const failures: string[] = [];
     let tooSoon = false;
+    let balanceUnavailable = false;
     let referenceReviewRequired = false;
     try {
       for (const conn of connections) {
@@ -173,6 +174,8 @@ function BankPageInner() {
           referenceReviewRequired = true;
         } else if (res.data && res.data.status !== 'ok') {
           failures.push(conn.aspspName);
+        } else if (res.data && missedBalance(res.data)) {
+          balanceUnavailable = true;
         }
         if (!res.success) {
           if (res.error?.toLowerCase().includes('wait')) tooSoon = true;
@@ -188,8 +191,10 @@ function BankPageInner() {
       toast.error('Bank data needs review', REFERENCE_REVIEW_MESSAGE);
     } else if (failures.length > 0) {
       toast.error('Refresh failed', `Could not refresh: ${[...new Set(failures)].join(', ')}`);
+    } else if (balanceUnavailable) {
+      toast.info('Transactions refreshed', MISSING_BALANCE_MESSAGE);
     } else if (tooSoon) {
-      toast.info('Already up to date', 'Your bank was asked a few minutes ago. Try again in a little while.');
+      toast.info('Recently requested', 'Your bank was asked a few minutes ago. Try again in a little while.');
     } else {
       toast.success('Up to date', 'Balances and transactions are refreshed.');
     }

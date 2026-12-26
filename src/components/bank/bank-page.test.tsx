@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BankPage from '@/app/(dashboard)/bank/page';
 import { renderWithProviders } from '@/test/render';
+import { formatDateTime } from '@/lib/constants';
 import { DEMO_MODE_STORAGE_KEY, setDemoMask } from '@/lib/demo-mode';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
@@ -12,7 +13,7 @@ import type { SubscriptionRow } from '@/lib/actions/spending';
 import type { BankConnection, BankTransaction } from '@/types';
 
 const h = vi.hoisted(() => ({
-  params: '', replace: vi.fn(), push: vi.fn(), openDrawer: vi.fn(),
+  params: '', replace: vi.fn(), push: vi.fn(), openDrawer: vi.fn(), info: vi.fn(), success: vi.fn(),
   pageData: vi.fn(), ledger: vi.fn(), spending: vi.fn(), subscriptions: vi.fn(), categorize: vi.fn(), error: vi.fn(), addToBudget: vi.fn(),
 }));
 const router = { replace: h.replace, push: h.push };
@@ -38,7 +39,7 @@ vi.mock('@/components/layout/app-layout', async () => {
   };
 });
 vi.mock('@/components/providers/toast-provider', () => {
-  const toast = { success: vi.fn(), error: h.error, info: vi.fn() };
+  const toast = { success: h.success, error: h.error, info: h.info };
   return { useToast: () => toast };
 });
 vi.mock('@/lib/actions/bank-page', () => ({ getBankPageData: h.pageData, getBankLedger: h.ledger }));
@@ -93,6 +94,40 @@ afterEach(() => {
 });
 
 describe('transactions', () => {
+  it('distinguishes a transaction refresh with an unavailable balance from a complete refresh', async () => {
+    const { refreshBankConnection } = await import('@/lib/actions/bank');
+    const run = {
+      id: 'run', connectionId: 'conn', trigger: 'manual' as const, startedAt: '2026-01-01', status: 'ok' as const,
+      psuPresent: true, perAccount: [{ linkedAccountId: 'daily', balanceFetched: false, txAdded: 1, txUpdated: 0 }],
+    };
+    vi.mocked(refreshBankConnection).mockResolvedValueOnce({ success: true, data: run }).mockResolvedValueOnce({
+      success: true, data: { ...run, perAccount: [{ ...run.perAccount[0], balanceFetched: true }] },
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<BankPage />);
+    await screen.findByText('Alepa');
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    await user.click(refresh);
+    await waitFor(() => expect(h.info).toHaveBeenCalledWith('Transactions refreshed', expect.stringContaining('balances were unavailable')));
+    expect(h.success).not.toHaveBeenCalled();
+    await user.click(refresh);
+    await waitFor(() => expect(h.success).toHaveBeenCalledWith('Up to date', expect.any(String)));
+  });
+
+  it('shows when the selected account balance was fetched', async () => {
+    const timestamp = '2026-01-02T10:00:00.000Z';
+    h.pageData.mockResolvedValueOnce({ success: true, data: {
+      connections: [{ ...connection, linkedAccounts: [
+        { ...connection.linkedAccounts[0], lastBalanceAt: timestamp, lastSyncedAt: timestamp },
+      ] }],
+      suggestions: [], budgets: [], ledger: ledgerOf('daily'),
+    } });
+    renderWithProviders(<BankPage />);
+
+    expect(await screen.findByText(`Account last synced ${formatDateTime(timestamp)} (balance fetched)`))
+      .toBeInTheDocument();
+  });
+
   it('updates desktop ledger amounts in place while the column controls are in use', async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     renderWithProviders(<BankPage />);

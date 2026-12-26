@@ -5,9 +5,9 @@ import { snapshotEntityKey } from '@/lib/latest-snapshots';
 import { isYearMonth } from '@/lib/safe-id';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listRows, nextSeq, putDoc } from './sqlite/docs';
-import { balanceSnapshot, debt, finAccount, investment, receivable, reconciliationAdjustment, reconciliationSession } from './sqlite/schema';
+import { balanceSnapshot, bankConnection, debt, finAccount, investment, receivable, reconciliationAdjustment, reconciliationSession } from './sqlite/schema';
 import type {
-  AdjustmentCategory, BalanceSnapshot, CheckInEntry, Debt, EntityType, FinancialAccount,
+  AdjustmentCategory, BalanceSnapshot, BankAccountLink, BankConnection, CheckInEntry, Debt, EntityType, FinancialAccount,
   InvestmentAccount, Receivable, ReconciliationAdjustment, ReconciliationSession,
 } from '@/types';
 
@@ -100,35 +100,51 @@ export async function createBalanceSnapshot(
   // manual reconciliation replacing a bank-sync row — drops the old values.
   bankProvenance?: Pick<BalanceSnapshot, 'balanceType' | 'balanceAsOf' | 'monthStartBalance'>
 ): Promise<BalanceSnapshot> {
+  const { balanceType, balanceAsOf, monthStartBalance } = bankProvenance ?? {};
+  return inTx(() => upsertSnapshot(userId, {
+    entityType, entityId, yearMonth, expectedBalance, actualBalance, source,
+    createdAt: new Date().toISOString(),
+    ...(balanceType === undefined ? {} : { balanceType }),
+    ...(balanceAsOf === undefined ? {} : { balanceAsOf }),
+    ...(monthStartBalance === undefined ? {} : { monthStartBalance }),
+  }));
+}
+
+/** Re-read both sides of the mapping at commit time, after the bank and ledger reads. */
+export async function saveBankBalanceSnapshot(
+  userId: string,
+  fetched: Pick<BankAccountLink, 'connectionId' | 'id' | 'accountUid' | 'currency'>,
+  accountId: string,
+  yearMonth: string,
+  expectedBalance: number,
+  actualBalance: number,
+  provenance: Required<Pick<BalanceSnapshot, 'balanceAsOf' | 'monthStartBalance'>> & Pick<BalanceSnapshot, 'balanceType'>,
+): Promise<boolean> {
+  const owner = assertSafeId(userId, 'userId');
   return inTx(() => {
-    // Check if snapshot already exists for this entity/month
-    const existing = readList<BalanceSnapshot>(balanceSnapshot, userId).find(
-      r => r.doc.entityType === entityType && r.doc.entityId === entityId && r.doc.yearMonth === yearMonth
-    );
-
-    // Last write wins for a given entity/month. A bank-sync reflects the real
-    // account balance at sync time, so it supersedes the current month's prior
-    // snapshot (manual or an earlier sync) — that is why a linked account's
-    // displayed balance and forecast anchor track the bank, not a stale manually
-    // entered value. Bank-sync only ever writes the CURRENT month, so historical
-    // manual reconciliations are never overwritten. A manual reconciliation
-    // likewise overwrites the current bank value (until the next sync), letting
-    // the user correct a mid-clearing or otherwise wrong bank balance.
-
-    const { balanceType, balanceAsOf, monthStartBalance } = bankProvenance ?? {};
-    return writeBalanceSnapshot(userId, {
-      entityType,
-      entityId,
-      yearMonth,
-      expectedBalance,
-      actualBalance,
-      source,
-      createdAt: new Date().toISOString(),
-      ...(balanceType === undefined ? {} : { balanceType }),
-      ...(balanceAsOf === undefined ? {} : { balanceAsOf }),
-      ...(monthStartBalance === undefined ? {} : { monthStartBalance }),
-    }, existing?.seq ?? nextSeq(balanceSnapshot, { userId }), existing?.doc.id);
+    const account = getDoc<FinancialAccount>(finAccount, { userId: owner, id: assertSafeId(accountId) });
+    if (!account || account.isArchived || account.currency !== fetched.currency) return false;
+    const connection = getDoc<BankConnection>(bankConnection, { userId: owner, id: assertSafeId(fetched.connectionId) });
+    const link = connection?.linkedAccounts.find(l => l.id === fetched.id);
+    if (!link || link.isExcluded || link.accountUid !== fetched.accountUid || link.currency !== account.currency ||
+        link.linkedFinancialAccountId !== accountId || (link.accountRole !== 'cash' && link.accountRole !== 'savings')) return false;
+    if (![actualBalance, expectedBalance, provenance.monthStartBalance].every(Number.isFinite)) return false;
+    upsertSnapshot(owner, {
+      entityType: 'cash-account', entityId: accountId, yearMonth, expectedBalance, actualBalance,
+      source: 'bank-sync', createdAt: new Date().toISOString(), balanceType: provenance.balanceType,
+      balanceAsOf: provenance.balanceAsOf, monthStartBalance: provenance.monthStartBalance,
+    });
+    return true;
   });
+}
+
+// Last write wins per entity/month. A fresh bank balance supersedes a manual
+// opening, and the next manual correction can in turn replace the bank value.
+function upsertSnapshot(userId: string, values: Omit<BalanceSnapshot, 'id' | 'userId' | 'variance'>) {
+  const existing = readList<BalanceSnapshot>(balanceSnapshot, userId).find(
+    r => r.doc.entityType === values.entityType && r.doc.entityId === values.entityId && r.doc.yearMonth === values.yearMonth
+  );
+  return writeBalanceSnapshot(userId, values, existing?.seq ?? nextSeq(balanceSnapshot, { userId }), existing?.doc.id);
 }
 
 function writeBalanceSnapshot(

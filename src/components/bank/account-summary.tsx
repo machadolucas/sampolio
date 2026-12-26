@@ -5,7 +5,7 @@ import { roleIcon } from '@/components/bank/account-picker';
 import { Button } from '@/components/ui/button';
 import { Tag } from '@/components/ui/tag';
 import { useAppContext } from '@/components/layout/app-layout';
-import { getLatestNonSuccessfulAttempt } from '@/lib/bank-sync-display';
+import { describeBankAccountSync, getLatestNonSuccessfulAttempt } from '@/lib/bank-sync-display';
 import { effectiveCardNumbers, getConsentExpiryInfo, maskIban } from '@/lib/bank-utils';
 import { formatCurrency, formatDateTime } from '@/lib/constants';
 import type { BankAccountLink, BankAccountRole, BankConnection, BankConnectionStatus } from '@/types';
@@ -95,8 +95,9 @@ export function AccountSummary({
         </div>
       )}
       <p className="mt-1 text-xs text-muted-foreground">
-        {link.lastSyncedAt ? `Account last synced ${formatDateTime(link.lastSyncedAt)}` : 'Not updated from the bank yet'}
-        {attempt && ` · Last try ${attempt.status === 'error' ? 'failed' : 'got only part of it'} ${formatDateTime(attempt.at)}`}
+        {describeBankAccountSync(link)}
+        {attempt && ` · Last connection try ${attempt.status === 'error' ? 'failed' : 'got only part of it'}`}
+        {attempt && attempt.at !== link.lastSyncedAt && ` ${formatDateTime(attempt.at)}`}
       </p>
     </div>
   );

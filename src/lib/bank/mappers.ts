@@ -8,6 +8,7 @@
  */
 
 import { format } from 'date-fns';
+import { z } from 'zod';
 import type {
   BankAccountRole,
   BankTransaction,
@@ -241,22 +242,35 @@ export function terminalSessionStatus(status?: string): 'expired' | 'revoked' | 
   return null;
 }
 
+const balanceCurrency = z.enum(CURRENCY_VALUES);
+const balanceReferenceDate = z.union([z.iso.date(), z.iso.datetime({ offset: true, local: true })]);
+const DECIMAL_AMOUNT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 export function mapBalances(rawInput: unknown): MappedBalance[] {
   const raw = (rawInput ?? {}) as { balances?: RawBalance[] };
-  const list = raw?.balances ?? [];
-  return list
-    .filter((b): b is RawBalance => !!b && !!b.balance_amount)
-    .map((b) => {
-      const mapped: MappedBalance = {
-        type: (b.balance_type ?? '').toUpperCase(),
-        amount: toNumber(b.balance_amount?.amount),
-        currency: toCurrency(b.balance_amount?.currency),
-      };
-      // Keep only a well-formed calendar date (a datetime is cut to its date).
-      const ref = typeof b.reference_date === 'string' ? b.reference_date.slice(0, 10) : '';
-      if (/^\d{4}-\d{2}-\d{2}$/.test(ref)) mapped.referenceDate = ref;
-      return mapped;
+  if (!Array.isArray(raw.balances)) return [];
+
+  const balances: MappedBalance[] = [];
+  for (const balance of raw.balances) {
+    const rawAmount = balance?.balance_amount?.amount;
+    const amount = typeof rawAmount === 'string' && DECIMAL_AMOUNT.test(rawAmount.trim())
+      ? Number(rawAmount)
+      : rawAmount;
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) continue;
+
+    const currency = balanceCurrency.safeParse(balance?.balance_amount?.currency);
+    if (!currency.success) continue;
+
+    const referenceDate = balanceReferenceDate.safeParse(balance.reference_date);
+    balances.push({
+      type: typeof balance.balance_type === 'string' ? balance.balance_type.toUpperCase() : '',
+      amount,
+      currency: currency.data,
+      // Keep the bank's own calendar day even when the datetime has an offset.
+      ...(referenceDate.success ? { referenceDate: referenceDate.data.slice(0, 10) } : {}),
     });
+  }
+  return balances;
 }
 
 /** Preference order for the "real" balance we anchor on / display (deposits):

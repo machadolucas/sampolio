@@ -225,18 +225,58 @@ describe('mapSessionDetails', () => {
   });
 });
 
-describe('mapBalances reference date', () => {
-  it('keeps a valid reference_date (datetimes cut to the date) and drops a malformed one', () => {
-    const balances = mapBalances({
-      balances: [
-        { balance_type: 'CLBD', reference_date: '2026-09-30', balance_amount: { amount: '1', currency: 'EUR' } },
-        { balance_type: 'ITBD', reference_date: '2026-10-01T08:00:00Z', balance_amount: { amount: '2', currency: 'EUR' } },
-        { balance_type: 'ITAV', reference_date: 'yesterday', balance_amount: { amount: '3', currency: 'EUR' } },
-        { balance_type: 'XPCD', balance_amount: { amount: '4', currency: 'EUR' } },
-      ],
-    });
-    expect(balances.map((b) => b.referenceDate)).toEqual(['2026-09-30', '2026-10-01', undefined, undefined]);
-    expect('referenceDate' in balances[3]).toBe(false);
+describe('mapBalances', () => {
+  it('keeps finite decimal amounts, including zero and signed values', () => {
+    const balances = [0, '0', '-125.50', ' +.75 ', '1.2e2', 4.25].map((amount) => ({
+      balance_type: 'itbd', balance_amount: { amount, currency: 'USD' },
+    }));
+    expect(mapBalances({ balances })).toEqual(
+      [0, 0, -125.5, 0.75, 120, 4.25].map((amount) => ({ type: 'ITBD', amount, currency: 'USD' }))
+    );
+  });
+
+  it('discards malformed amounts and rows while retaining a valid balance', () => {
+    const invalid = [
+      undefined, null, '', '  ', '21 EUR', '12.3.4', '1,23', '0x10', '1e', '1e999',
+      'Infinity', NaN, Infinity, -Infinity, true, {},
+    ].map((amount) => ({ balance_type: 'CLBD', balance_amount: { amount, currency: 'EUR' } }));
+    const valid = { balance_type: 'ITBD', balance_amount: { amount: 0, currency: 'EUR' } };
+    expect(mapBalances({ balances: [null, {}, ...invalid, valid] })).toEqual([
+      { type: 'ITBD', amount: 0, currency: 'EUR' },
+    ]);
+    expect(mapBalances({ balances: {} })).toEqual([]);
+  });
+
+  it('requires an explicit supported currency', () => {
+    const balances = [undefined, null, '', 'XXX', 'eur', 978, 'EUR', 'GBP'].map((currency) => ({
+      balance_type: 'CLBD', balance_amount: { amount: 10, currency },
+    }));
+    expect(mapBalances({ balances }).map((balance) => balance.currency)).toEqual(['EUR', 'GBP']);
+  });
+
+  it('keeps valid reference dates and the date portion of ISO datetimes', () => {
+    const references = [
+      '2028-02-29', '2026-10-01T08:00:00Z', '2026-10-01T00:15:00+03:00', '2026-10-01T09:30',
+    ];
+    const balances = references.map((reference_date) => ({
+      reference_date, balance_amount: { amount: 1, currency: 'EUR' },
+    }));
+    expect(mapBalances({ balances }).map((balance) => balance.referenceDate)).toEqual([
+      '2028-02-29', '2026-10-01', '2026-10-01', '2026-10-01',
+    ]);
+  });
+
+  it('omits impossible or malformed reference dates without losing the balance', () => {
+    const references = [
+      undefined, 'yesterday', '2026-02-29', '2026-04-31T08:00:00Z', '2026-13-01',
+      '2026-09-30junk', '2026-09-30T25:00:00Z',
+    ];
+    const balances = references.map((reference_date) => ({
+      reference_date, balance_amount: { amount: 1, currency: 'EUR' },
+    }));
+    expect(mapBalances({ balances })).toEqual(
+      references.map(() => ({ type: '', amount: 1, currency: 'EUR' }))
+    );
   });
 });
 

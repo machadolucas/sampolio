@@ -7,6 +7,7 @@ const nowIso = '2026-07-10T12:00:00.000Z';
 function cardLink(overrides: Partial<BalanceApplicationLink> = {}): BalanceApplicationLink {
   return {
     accountRole: 'credit-card',
+    currency: 'EUR',
     lastBalance: -100,
     lastBalanceType: 'ITBD',
     lastBalanceAt: '2026-07-09T12:00:00.000Z',
@@ -20,6 +21,7 @@ function cardLink(overrides: Partial<BalanceApplicationLink> = {}): BalanceAppli
 function depositLink(overrides: Partial<BalanceApplicationLink> = {}): BalanceApplicationLink {
   return {
     accountRole: 'cash',
+    currency: 'EUR',
     lastBalance: 500,
     lastBalanceType: 'CLBD',
     lastBalanceAt: '2026-07-09T12:00:00.000Z',
@@ -72,10 +74,13 @@ describe('applyLinkBalances — credit-card', () => {
     expect(result.lastBalanceType).toBe('ITAV');
   });
 
-  it('preserves every field and reports balanceFound=false when neither balance type is present', () => {
+  it('preserves every field when no balance is available in the link currency', () => {
     const link = cardLink();
-    const result = applyLinkBalances(link, [], nowIso);
-    expect(result).toEqual({
+    const balances: MappedBalance[] = [
+      { type: 'ITBD', amount: -300, currency: 'USD' },
+      { type: 'ITAV', amount: 1200, currency: 'USD' },
+    ];
+    const expected = {
       balanceFound: false,
       lastBalance: link.lastBalance,
       lastBalanceType: link.lastBalanceType,
@@ -83,6 +88,31 @@ describe('applyLinkBalances — credit-card', () => {
       outstanding: link.outstanding,
       availableCredit: link.availableCredit,
       creditLimit: link.creditLimit,
+    };
+    expect(applyLinkBalances(link, balances, nowIso)).toEqual(expected);
+    expect(applyLinkBalances(link, [], nowIso)).toEqual(expected);
+  });
+
+  it('discards an available balance in another currency when applying a booked balance', () => {
+    const balances: MappedBalance[] = [
+      { type: 'ITBD', amount: -300, currency: 'EUR' },
+      { type: 'ITAV', amount: 1200, currency: 'USD' },
+    ];
+    const result = applyLinkBalances(cardLink(), balances, nowIso);
+    expect(result).toMatchObject({
+      balanceFound: true, lastBalance: -300, outstanding: 300,
+      availableCredit: undefined, creditLimit: undefined,
+    });
+  });
+
+  it('uses the previous outstanding amount when the booked response is in another currency', () => {
+    const balances: MappedBalance[] = [
+      { type: 'ITBD', amount: -300, currency: 'USD' },
+      { type: 'ITAV', amount: 750, currency: 'EUR' },
+    ];
+    const result = applyLinkBalances(cardLink(), balances, nowIso);
+    expect(result).toMatchObject({
+      balanceFound: true, lastBalance: 750, outstanding: 100, availableCredit: 750, creditLimit: 850,
     });
   });
 });
@@ -98,7 +128,7 @@ describe('applyLinkBalances — deposit accounts (cash/savings/other)', () => {
     expect(result.lastBalance).toBe(1234.56); // CLBD wins priority over ITAV
     expect(result.lastBalanceType).toBe('CLBD');
     expect(result.lastBalanceAt).toBe(nowIso);
-    expect(result.anchorBalanceAmount).toBe(1234.56);
+    expect(result.anchorBalance?.amount).toBe(1234.56);
   });
 
   it('preserves the prior balance and does not touch lastBalanceAt when nothing is found', () => {
@@ -108,7 +138,28 @@ describe('applyLinkBalances — deposit accounts (cash/savings/other)', () => {
     expect(result.lastBalance).toBe(link.lastBalance);
     expect(result.lastBalanceType).toBe(link.lastBalanceType);
     expect(result.lastBalanceAt).toBe(link.lastBalanceAt); // NOT bumped to nowIso
-    expect(result.anchorBalanceAmount).toBeUndefined();
+    expect(result.anchorBalance?.amount).toBeUndefined();
+  });
+
+  it('applies balance priority within the link currency and accepts a zero balance', () => {
+    const balances: MappedBalance[] = [
+      { type: 'CLBD', amount: 1234.56, currency: 'EUR' },
+      { type: 'ITBD', amount: 0, currency: 'USD' },
+    ];
+    const result = applyLinkBalances(depositLink({ currency: 'USD' }), balances, nowIso);
+    expect(result).toMatchObject({
+      balanceFound: true, lastBalance: 0, lastBalanceType: 'ITBD', lastBalanceAt: nowIso,
+      anchorBalance: balances[1],
+    });
+  });
+
+  it('preserves the prior deposit balance when all fetched balances use another currency', () => {
+    const link = depositLink();
+    const result = applyLinkBalances(link, [{ type: 'CLBD', amount: 1, currency: 'USD' }], nowIso);
+    expect(result).toMatchObject({
+      balanceFound: false, lastBalance: link.lastBalance, lastBalanceType: link.lastBalanceType,
+      lastBalanceAt: link.lastBalanceAt, anchorBalance: undefined,
+    });
   });
 
   it('hands the picked balance (type + reference date) to auto-anchoring, incl. an ITAV-only fallback', () => {
@@ -120,7 +171,7 @@ describe('applyLinkBalances — deposit accounts (cash/savings/other)', () => {
     expect(clbd.anchorBalance).toEqual({ type: 'CLBD', amount: 900, currency: 'EUR', referenceDate: '2026-09-30' });
     const itav = applyLinkBalances(depositLink(), [{ type: 'ITAV', amount: 850, currency: 'EUR' }], nowIso);
     expect(itav.anchorBalance?.type).toBe('ITAV');
-    expect(itav.anchorBalanceAmount).toBe(850);
+    expect(itav.anchorBalance?.amount).toBe(850);
     expect(applyLinkBalances(depositLink(), [], nowIso).anchorBalance).toBeUndefined();
   });
 
@@ -128,6 +179,6 @@ describe('applyLinkBalances — deposit accounts (cash/savings/other)', () => {
     const balances: MappedBalance[] = [{ type: 'CLBD', amount: 5000, currency: 'EUR' }];
     const result = applyLinkBalances(depositLink({ accountRole: 'savings' }), balances, nowIso);
     expect(result.balanceFound).toBe(true);
-    expect(result.anchorBalanceAmount).toBe(5000);
+    expect(result.anchorBalance?.amount).toBe(5000);
   });
 });

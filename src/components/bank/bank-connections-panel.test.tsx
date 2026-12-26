@@ -62,6 +62,8 @@ vi.mock("@/lib/actions/bank", () => ({
             currency: "EUR",
             accountRole: "cash",
             lastBalance: 2400,
+            lastBalanceAt: "2026-01-02T10:00:00.000Z",
+            lastSyncedAt: "2026-01-03T10:00:00.000Z",
           },
         ],
       },
@@ -96,8 +98,10 @@ describe("populated bank configuration material and privacy", () => {
     expect(card).toHaveClass("bg-muted", "border-border");
     expect(card.className).not.toMatch(/(?:bg|border)-(?:gray|slate|blue)-/);
     expect(card.textContent).toMatch(/2\s?400,00/);
+    expect(card.textContent).toMatch(/Account last synced 3\.1\.2026 .+ · Balance last fetched 2\.1\.2026/);
     toggle(true);
     expect(card.textContent).toContain("✱✱✱");
+    expect(card.textContent).toContain("Balance last fetched 2.1.2026");
     expect(card.textContent).not.toMatch(/2\s?400,00/);
     toggle(false);
     expect(card.textContent).not.toContain("✱✱✱");
@@ -242,6 +246,19 @@ describe('bank transaction reference review', () => {
 });
 
 describe('bank refresh and callback success feedback', () => {
+  it('reports an unavailable balance on a successful ledger refresh', async () => {
+    const { refreshBankConnection } = await import('@/lib/actions/bank');
+    vi.mocked(refreshBankConnection).mockResolvedValueOnce({
+      success: true,
+      data: { id: 'run', connectionId: 'synthetic-bank', trigger: 'manual', startedAt: '2026-01-01', status: 'ok', psuPresent: true,
+        perAccount: [{ linkedAccountId: 'synthetic-link', balanceFetched: false, txAdded: 1, txUpdated: 0 }] },
+    });
+    render(<BankConnectionsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh now' }));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith('Info', expect.stringContaining('balances were unavailable')));
+    expect(toast.success).not.toHaveBeenCalledWith('Done', 'Refreshed');
+  });
+
   it('shows a percent sign in the connected bank name without decoding twice', async () => {
     window.history.replaceState({}, '', '/settings?tab=banking&bankConnected=100%25%20Bank');
     render(<BankConnectionsPanel />);

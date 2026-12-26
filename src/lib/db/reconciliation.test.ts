@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { useTempDataDir } from '@/test/temp-data-dir';
-import type { CheckInEntry, Debt, Receivable } from '@/types';
+import type { BankAccountLink, CheckInEntry, Debt, Receivable } from '@/types';
+import { createBankConnection, setConnectionLinkedAccounts } from './bank-connections';
 import { archiveAccount, createAccount, getAccountById } from './accounts';
 import { createDebt, getDebtById, updateDebt } from './debts';
 import { createInvestmentAccount, getInvestmentAccountById } from './investments';
@@ -8,7 +9,7 @@ import { createReceivable } from './receivables';
 import {
   CheckInConflictError, createAdjustment, createBalanceSnapshot, createReconciliationSession,
   getBalanceSnapshots, getLatestSnapshot, getSessionForMonth, getSnapshotsForEntity,
-  saveMonthlyCheckIn, updateSessionAdjustments, updateSessionSnapshots,
+  saveBankBalanceSnapshot, saveMonthlyCheckIn, updateSessionAdjustments, updateSessionSnapshots,
 } from './reconciliation';
 import { closeDb, getSqlite } from './sqlite/client';
 import { getDoc, putDoc } from './sqlite/docs';
@@ -23,6 +24,39 @@ beforeAll(() => {
 afterAll(() => {
   closeDb();
   temp.cleanup();
+});
+
+it('rechecks the bank link and cash account before replacing an opening', async () => {
+  const owner = 'bank-snapshot';
+  const account = await createAccount(owner, {
+    currency: 'EUR', name: 'Cash', startingDate: '2026-01', startingBalance: 100, planningHorizonMonths: 12,
+  });
+  const connection = await createBankConnection(owner, { aspspName: 'Test Bank', aspspCountry: 'FI', status: 'active' });
+  const fetched: BankAccountLink = {
+    id: 'link', accountUid: 'first', connectionId: connection.id, currency: 'EUR',
+    accountRole: 'cash', linkedFinancialAccountId: account.id,
+  };
+  const manual = await createBalanceSnapshot(owner, 'cash-account', account.id, '2026-05', 101, 100);
+  const save = (link = fetched, actual = 0) => saveBankBalanceSnapshot(owner, link, account.id, '2026-05', 101, actual,
+    { balanceAsOf: '2026-05-04', balanceType: 'ITBD', monthStartBalance: 100 });
+  for (const patch of [
+    { isExcluded: true }, { accountRole: 'credit-card' as const }, { linkedFinancialAccountId: 'different' },
+    { currency: 'USD' as const }, { accountUid: 'renewed' }, { id: 'different-link' },
+  ]) {
+    await setConnectionLinkedAccounts(owner, connection.id, [{ ...fetched, ...patch }]);
+    expect(await save()).toBe(false);
+  }
+  await setConnectionLinkedAccounts(owner, connection.id, [fetched]);
+  expect(await save({ ...fetched, currency: 'SEK' })).toBe(false);
+  expect(await save(fetched, Infinity)).toBe(false);
+  expect(await getLatestSnapshot(owner, 'cash-account', account.id)).toEqual(manual);
+  expect(await save()).toBe(true);
+  expect(await getBalanceSnapshots(owner)).toMatchObject([{
+    id: manual.id, source: 'bank-sync', actualBalance: 0, monthStartBalance: 100, balanceAsOf: '2026-05-04',
+  }]);
+  await archiveAccount(owner, account.id);
+  expect(await save(fetched, 500)).toBe(false);
+  expect((await getLatestSnapshot(owner, 'cash-account', account.id))?.actualBalance).toBe(0);
 });
 
 /**

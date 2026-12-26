@@ -267,11 +267,20 @@ test('check-in notifications distinguish the saved choice from this browser perm
   }
 });
 
-test('bank page shows the selected synthetic account successful-sync timestamp', async ({ page }) => {
+test('bank page and settings distinguish an older balance from a new sync', async ({ page }) => {
   test.skip(test.info().project.name === 'tablet', 'Run freshness coverage at desktop and mobile widths');
   const data = fixture();
   await page.goto(`/bank?account=${data.linkedAccountId}`);
-  await expect(page.getByText(/^Account last synced /)).toBeVisible();
+  const timing = page.getByText(/^Account last synced .*Balance last fetched /);
+  await expect(timing).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('bank-status.png') });
   await expectNoHorizontalOverflow(page);
+  await page.goto('/settings?tab=banking');
+  const config = page.locator('[data-slot="bank-account-config"]');
+  const current = config.filter({ hasText: 'Synthetic current account' });
+  await expect(current).toContainText(/Account last synced .*Balance last fetched /);
+  await expect(config.filter({ hasText: 'Synthetic savings account' })).toContainText('(balance fetched)');
+  await expect(config.filter({ hasText: 'Synthetic holiday account' })).toContainText('Balance fetch time unavailable');
+  await expectNoHorizontalOverflow(page);
+  await current.screenshot({ path: test.info().outputPath('bank-config.png') });
 });

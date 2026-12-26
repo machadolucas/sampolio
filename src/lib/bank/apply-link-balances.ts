@@ -16,6 +16,7 @@ import { pickAnchorBalance, pickCardBalances } from './mappers';
 export type BalanceApplicationLink = Pick<
   BankAccountLink,
   | 'accountRole'
+  | 'currency'
   | 'lastBalance'
   | 'lastBalanceType'
   | 'lastBalanceAt'
@@ -33,8 +34,6 @@ export interface AppliedLinkBalances {
   outstanding?: number;
   availableCredit?: number;
   creditLimit?: number;
-  /** cash/savings only: the anchor balance, when found — feeds auto-anchoring. */
-  anchorBalanceAmount?: number;
   /**
    * Deposit accounts only: the picked balance itself (type + bank reference
    * date), so the auto-anchor snapshot can record its basis and as-of date.
@@ -43,21 +42,20 @@ export interface AppliedLinkBalances {
 }
 
 /**
- * Derive the link balance fields a sync should write. When nothing usable is
- * found in `balances`, every field falls back to the link's current value (a
- * no-op update) so a transient balance-fetch miss never blanks out a
- * previously-known balance.
+ * Derive the link balance fields a sync should write from balances in its
+ * currency. A fetch without a usable balance preserves the previous values.
  */
 export function applyLinkBalances(
   link: BalanceApplicationLink,
   balances: MappedBalance[],
   nowIso: string
 ): AppliedLinkBalances {
+  const matchingBalances = balances.filter((balance) => balance.currency === link.currency);
   if (link.accountRole === 'credit-card') {
     // Card: booked balance (ITBD) is negative = owed; available (ITAV) is
     // spendable credit. Both are real-time (no need to wait for postings).
     // outstanding = -booked; creditLimit = available + outstanding.
-    const { booked, available } = pickCardBalances(balances);
+    const { booked, available } = pickCardBalances(matchingBalances);
 
     // A genuine fetch MISS (empty/unusable balances) is a no-op: preserve every
     // prior field so a transient miss never blanks a previously-known balance.
@@ -103,13 +101,12 @@ export function applyLinkBalances(
   }
 
   // Deposit accounts (cash/savings/other): a single anchor balance.
-  const anchorBalance = pickAnchorBalance(balances);
+  const anchorBalance = pickAnchorBalance(matchingBalances);
   return {
     balanceFound: !!anchorBalance,
     lastBalance: anchorBalance?.amount ?? link.lastBalance,
     lastBalanceType: anchorBalance?.type ?? link.lastBalanceType,
     lastBalanceAt: anchorBalance ? nowIso : link.lastBalanceAt,
-    anchorBalanceAmount: anchorBalance?.amount,
     anchorBalance: anchorBalance ?? undefined,
   };
 }

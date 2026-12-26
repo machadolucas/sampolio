@@ -9,7 +9,7 @@ import { getAccountById } from '@/lib/db/accounts';
 import { getRecurringItems } from '@/lib/db/recurring-items';
 import { getPlannedItems } from '@/lib/db/planned-items';
 import { getTaxedIncomes } from '@/lib/db/taxed-income';
-import { createBalanceSnapshot, getLatestSnapshot } from '@/lib/db/reconciliation';
+import { saveBankBalanceSnapshot, getLatestSnapshot } from '@/lib/db/reconciliation';
 import { createMockAccount, createMockSnapshot } from '@/test/mocks';
 import { TRANSIENT_BACKOFF_MS, RATE_LIMIT_BACKOFF_MS, SCHEDULED_SYNC_INTERVAL_MS } from './constants';
 
@@ -31,7 +31,7 @@ vi.mock('@/lib/db/accounts', () => ({ getAccountById: vi.fn() }));
 vi.mock('@/lib/db/recurring-items', () => ({ getRecurringItems: vi.fn() }));
 vi.mock('@/lib/db/planned-items', () => ({ getPlannedItems: vi.fn() }));
 vi.mock('@/lib/db/taxed-income', () => ({ getTaxedIncomes: vi.fn() }));
-vi.mock('@/lib/db/reconciliation', () => ({ getLatestSnapshot: vi.fn(), createBalanceSnapshot: vi.fn() }));
+vi.mock('@/lib/db/reconciliation', () => ({ getLatestSnapshot: vi.fn(), saveBankBalanceSnapshot: vi.fn() }));
 
 const nowIso = '2026-09-09T10:00:00.000Z';
 const now = Date.parse(nowIso);
@@ -248,7 +248,7 @@ describe('booked reference drift safeguards', () => {
     expect(run.perAccount[0].error).toBe('TRANSACTION_REFERENCE_CHANGED');
     expect(writeBankTransactions).not.toHaveBeenCalled();
     expect(getAccountBalances).not.toHaveBeenCalled();
-    expect(createBalanceSnapshot).not.toHaveBeenCalled();
+    expect(saveBankBalanceSnapshot).not.toHaveBeenCalled();
     expect(getAllUsers).not.toHaveBeenCalled();
     expect(vi.mocked(updateBankConnection).mock.calls.find((c) => c[1] === 'primary')?.[2])
       .toMatchObject({ linkedAccounts: [originalLink], lastError: 'TRANSACTION_REFERENCE_CHANGED' });
@@ -340,7 +340,7 @@ describe('booked reference drift safeguards', () => {
     expect(run.status).toBe('ok');
     expect(writtenRows('account-a')?.map((row) => row.dedupKey)).toEqual(['replacement']);
     expect(writtenRows('account-b')).toBeUndefined();
-    expect(createBalanceSnapshot).not.toHaveBeenCalled();
+    expect(saveBankBalanceSnapshot).not.toHaveBeenCalled();
     expect(vi.mocked(updateBankConnection).mock.calls.find((c) => c[1] === 'sibling')?.[2])
       .toMatchObject({ linkedAccounts: [originalLink], lastError: 'TRANSACTION_REFERENCE_CHANGED' });
   });
@@ -405,6 +405,42 @@ describe('runSync repeated deliveries', () => {
 });
 
 describe('runSync auto-anchor provenance (R2-1)', () => {
+  it('retains the prior amount and fetch time when only transactions are usable', async () => {
+    const previous = '2026-09-07T10:00:00Z';
+    Object.assign(primary.linkedAccounts[0], { linkedFinancialAccountId: 'acc', lastBalance: 120, lastBalanceAt: previous });
+    vi.mocked(getAccountTransactions).mockResolvedValue({ transactions: [rawTx('booked')] });
+    vi.mocked(getAccountBalances).mockResolvedValue({ balances: [
+      { balance_type: 'CLBD', balance_amount: { amount: '998', currency: 'SEK' } },
+      { balance_type: 'ITBD', balance_amount: { amount: '120missing', currency: 'EUR' } },
+    ] });
+    const run = await runSync('alex', 'primary', 'manual', {}, now);
+    expect(run.perAccount[0]).toMatchObject({ balanceFetched: false, txAdded: 1 });
+    expect(vi.mocked(updateBankConnection).mock.calls.at(-1)?.[2].linkedAccounts?.[0]).toMatchObject({
+      lastBalance: 120, lastBalanceAt: previous, lastSyncedAt: nowIso,
+    });
+    expect(saveBankBalanceSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('keeps a valid balance on the link without converting it into another currency or sharing a mismatched ledger', async () => {
+    primary.linkedAccounts[0].linkedFinancialAccountId = 'acc';
+    sibling.linkedAccounts[0].currency = 'SEK';
+    enableSibling();
+    vi.mocked(getAccountTransactions).mockResolvedValue({ transactions: [rawTx('booked')] });
+    vi.mocked(getAccountBalances).mockResolvedValue({ balances: [
+      { balance_type: 'CLBD', balance_amount: { amount: '1000', currency: 'SEK' } },
+      { balance_type: 'ITBD', balance_amount: { amount: '0', currency: 'EUR' } },
+    ] });
+    vi.mocked(getAccountById).mockResolvedValue(createMockAccount({ id: 'acc', currency: 'SEK' }));
+    const run = await runSync('alex', 'primary', 'manual', {}, now);
+    expect(run.perAccount[0].balanceFetched).toBe(true);
+    expect(vi.mocked(updateBankConnection).mock.calls.at(-1)?.[2].linkedAccounts?.[0]).toMatchObject({
+      lastBalance: 0, lastBalanceAt: nowIso, lastBalanceType: 'ITBD',
+    });
+    expect(writtenRows('account-b')).toBeUndefined();
+    expect(saveBankBalanceSnapshot).not.toHaveBeenCalled();
+    expect(getRecurringItems).not.toHaveBeenCalled();
+  });
+
   it('stores the balance type, the bank reference date and the write-time opening balance', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 8, 9, 13, 0, 0)); // Sept 9, local
@@ -431,20 +467,17 @@ describe('runSync auto-anchor provenance (R2-1)', () => {
       vi.mocked(getPlannedItems).mockResolvedValue([]);
       vi.mocked(getTaxedIncomes).mockResolvedValue([]);
       vi.mocked(getLatestSnapshot).mockResolvedValue(null);
-      vi.mocked(createBalanceSnapshot).mockImplementation(async (userId, entityType, entityId, yearMonth, expected, actual, source) => ({
-        id: 's1', userId, entityType, entityId, yearMonth, expectedBalance: expected, actualBalance: actual,
-        variance: actual - expected, source, createdAt: new Date().toISOString(),
-      }));
+      vi.mocked(saveBankBalanceSnapshot).mockResolvedValue(true);
 
       await runSync('alex', 'primary', 'manual', {}, now);
 
-      expect(createBalanceSnapshot).toHaveBeenCalledTimes(1);
-      const args = vi.mocked(createBalanceSnapshot).mock.calls[0];
-      expect(args.slice(1, 4)).toEqual(['cash-account', 'acc', '2026-09']);
+      expect(saveBankBalanceSnapshot).toHaveBeenCalledTimes(1);
+      const args = vi.mocked(saveBankBalanceSnapshot).mock.calls[0];
+      expect(args[1]).toMatchObject({ id: 'cash-a', connectionId: 'primary', currency: 'EUR' });
+      expect(args.slice(2, 4)).toEqual(['acc', '2026-09']);
       expect(args[5]).toBe(958);
-      expect(args[6]).toBe('bank-sync');
       // The Sept 9 debit is after the Sept 8 close, so it is not netted out.
-      expect(args[7]).toEqual({ balanceType: 'CLBD', balanceAsOf: '2026-09-08', monthStartBalance: 958 });
+      expect(args[6]).toEqual({ balanceType: 'CLBD', balanceAsOf: '2026-09-08', monthStartBalance: 958 });
     } finally {
       vi.useRealTimers();
     }
@@ -478,16 +511,13 @@ describe('runSync auto-anchor provenance (R2-1)', () => {
       vi.mocked(getLatestSnapshot).mockResolvedValue(
         createMockSnapshot({ entityId: 'acc', yearMonth: '2026-09', actualBalance: 1000, source: 'manual' })
       );
-      vi.mocked(createBalanceSnapshot).mockImplementation(async (userId, entityType, entityId, yearMonth, expected, actual, source) => ({
-        id: 's1', userId, entityType, entityId, yearMonth, expectedBalance: expected, actualBalance: actual,
-        variance: actual - expected, source, createdAt: new Date().toISOString(),
-      }));
+      vi.mocked(saveBankBalanceSnapshot).mockResolvedValue(true);
 
       await runSync('alex', 'primary', 'manual', {}, now);
 
       // Holds that have since booked would be counted twice on top of an
       // estimated opening: keep the previous (manual) anchor instead.
-      expect(vi.mocked(createBalanceSnapshot)).not.toHaveBeenCalled();
+      expect(vi.mocked(saveBankBalanceSnapshot)).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

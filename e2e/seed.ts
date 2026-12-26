@@ -330,6 +330,7 @@ async function seed() {
       accountRole: "cash",
       linkedFinancialAccountId: account.id,
       lastBalance: 2400,
+      lastBalanceAt: addDays(now, -2).toISOString(),
       lastSyncedAt: timestamp,
     },
     ...["Synthetic savings account", "Synthetic holiday account", "Synthetic long household reserve account"].map((name, index) => ({
@@ -340,6 +341,7 @@ async function seed() {
       currency: "EUR" as const,
       accountRole: "cash" as const,
       lastBalance: 300 + index * 100,
+      lastBalanceAt: index === 0 ? timestamp : undefined,
       lastSyncedAt: timestamp,
     })),
     {

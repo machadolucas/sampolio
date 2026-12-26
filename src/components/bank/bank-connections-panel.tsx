@@ -53,7 +53,7 @@ import {
 } from "@/lib/bank-utils";
 import { suggestStatementDay } from "@/lib/bank/card-billing";
 import { bankConnectionFeedback } from "@/lib/bank/connection-feedback";
-import { isReferenceReviewRequired, REFERENCE_REVIEW_MESSAGE } from "@/lib/bank-sync-display";
+import { describeBankAccountSync, isReferenceReviewRequired, missedBalance, MISSING_BALANCE_MESSAGE, REFERENCE_REVIEW_MESSAGE } from "@/lib/bank-sync-display";
 import { STATEMENT_GRACE_DAYS } from "@/lib/bank/constants";
 import { formatCurrency, formatDate, formatDateTime } from "@/lib/constants";
 import type { CardStatementCloseOverrideInput } from "@/lib/schemas/bank.schema";
@@ -177,6 +177,8 @@ export function BankConnectionsPanel() {
           toast(REFERENCE_REVIEW_MESSAGE, "error");
         } else if (res.data.status !== "ok") {
           toast("Bank refresh did not complete for every account. Please try again.", "error");
+        } else if (missedBalance(res.data)) {
+          toast(MISSING_BALANCE_MESSAGE, "info");
         } else {
           toast("Refreshed");
         }
@@ -197,7 +199,7 @@ export function BankConnectionsPanel() {
     try {
       const res = await reconnectBankConnection(connectionId);
       if (res.success && res.data?.authUrl) {
-        window.location.href = res.data.authUrl;
+        window.location.assign(res.data.authUrl);
       } else {
         toast("Could not start reconnection. Please try again.", "error");
       }
@@ -658,11 +660,7 @@ function AccountLinkRow({
           <div className="min-w-0">
             <div className="font-medium text-sm truncate">{displayName}</div>
             <div className={`${subtle} truncate`}>{idParts.join(" · ")}</div>
-            <div className={`${subtle} truncate`}>
-              {link.lastSyncedAt
-                ? `Account last synced ${formatDateTime(link.lastSyncedAt)}`
-                : "Account not synced yet"}
-            </div>
+            <div className={subtle}>{describeBankAccountSync(link)}</div>
           </div>
         </div>
         <div className="shrink-0 min-h-[1rem]">

@@ -154,7 +154,11 @@ merge or user-facing dismiss/repair action.
 
 ### Balances & auto-anchoring
 
-After transactions, the sync fetches balances (`mapBalances` in `src/lib/bank/mappers.ts`):
+After transactions, `mapBalances` in `src/lib/bank/mappers.ts` accepts finite decimal amounts
+(including zero) with an explicit supported currency. It retains the bank's calendar day
+from valid ISO dates and datetimes. `applyLinkBalances` considers only the link's currency
+before applying balance-type priority. A miss preserves prior figures and `lastBalanceAt`.
+A card with only an available balance may retain an older outstanding figure.
 
 - **Deposit accounts** (`cash`/`savings`): `pickAnchorBalance` picks by priority `CLBD, ITBD, XPCD, OPBD, PRCD, ITAV` and updates the link's `lastBalance*` fields; `mapBalances` keeps the bank's `reference_date` as `referenceDate` when it is a valid `yyyy-MM-dd`. If the link has a `linkedFinancialAccountId`, `autoAnchorAccount` writes a **`source: 'bank-sync'` `BalanceSnapshot` for the current month** (unless the opening is only an estimate, below) whose `actualBalance` is the picked amount, plus the provenance fields `balanceType`, `balanceAsOf` and `monthStartBalance` (`bankSnapshotProvenance` in `src/lib/live-anchor.ts`; `BalanceSnapshot` in `src/types/index.ts`), and an `expectedBalance` so the snapshot records a variance. This is the keystone: `resolveAnchor` then starts the account's forecast from the real bank balance (see [projections-and-reconciliation.md](projections-and-reconciliation.md) §3).
 
@@ -166,7 +170,11 @@ After transactions, the sync fetches balances (`mapBalances` in `src/lib/bank/ma
   `balanceAsOf` is used only at write time, to derive `monthStartBalance`. Consumers read the month-start balance O (`anchorMonthOpeningBalance`): the forecast starts an actualized month at O + every booked row of that month, the retrospective seeds from O, and the variance compares O with the planned opening (`expectedLiveBalance`) — mechanics in [projections-and-reconciliation.md](projections-and-reconciliation.md) §3, §7, §9. A legacy snapshot without provenance is read as a live booked balance as of the server-local date of its `createdAt`.
 - **Cards**: see section 10.
 
-**Snapshot precedence is last-write-wins per entity/month** (`createBalanceSnapshot` in `src/lib/db/reconciliation.ts`): a bank sync supersedes the current month's prior snapshot (manual or an earlier sync), and a later manual reconciliation supersedes the bank value until the next sync (dropping the provenance fields). Bank sync only ever writes the **current** month, so historical manual reconciliations are never touched.
+`saveBankBalanceSnapshot` in `src/lib/db/reconciliation.ts` rechecks the bank link and cash
+account inside the write transaction. A removed, reassigned or excluded link, changed
+bank account UID, different currency or archived target prevents the snapshot write.
+
+**Snapshot precedence is last-write-wins per entity/month** (`upsertSnapshot` in `src/lib/db/reconciliation.ts`): a bank sync supersedes the current month's prior snapshot (manual or an earlier sync), and a later manual reconciliation supersedes the bank value until the next sync (dropping the provenance fields). Bank sync only ever writes the **current** month, so historical manual reconciliations are never touched.
 
 ### Cross-user fan-out (shared/joint accounts)
 
@@ -175,7 +183,7 @@ Two household members can each hold their own consent to the **same underlying b
 The sync engine instead does **one fetch per underlying account per cycle, fanned out to every user's copy**:
 
 - **Identity**: sibling *matching* uses `linksShareIdentity(a, b)` (`src/lib/bank/link-identity.ts`, pure) — either link's primary hash is among the other's hashes (section 5), falling back to `linkIdentityKey` equality (`identificationHash ?? iban ?? link.id`) when either side is a legacy link with none. So two members' links onto one joint account pair up even when the bank surfaced a different primary hash to each session, and accounts that only share their holder's name never do: a wrong pair would write one account's transactions into another's ledger. The scheduler's daily budget stays keyed by the single-valued `linkIdentityKey` (a set can't key a map, and the primary hash is stable enough per account that budget semantics for existing data are unchanged). A link with neither hash nor IBAN is a singleton group.
-- **Fan-out** (`fanOutToSiblings` in `sync.ts`, runs on both scheduled and manual fetches): after a successful fetch of an identity-bearing link, all users' connections are scanned once per run for sibling links (different connection, shared identity, not `isExcluded`, owning connection not currently syncing). Each sibling gets the **same mapped rows** merged into its own transaction file through the normal `mergeTransactions` path (same window — dedup/pruning semantics identical; `dedupKey` is content-derived so it's valid across users), balance fields applied per the *sibling's own* `accountRole` (`applyLinkBalances`, pure), an `autoAnchorAccount` snapshot if the sibling is an anchored cash/savings link, its `syncCursor` advanced **without touching `backfilledThrough`** (a sibling's own deep backfill must still run on its own session), and `lastSyncedAt` stamped. Sibling cache tags fire through `safeUpdateTags`. Every sibling operation is isolated — a fan-out failure never fails the primary sync.
+- **Fan-out** (`fanOutToSiblings` in `sync.ts`, runs on both scheduled and manual fetches): after a successful fetch of an identity-bearing link, all users' connections are scanned once per run for sibling links (different connection, shared identity and currency, not `isExcluded`, owning connection not currently syncing). Each sibling gets the **same mapped rows** merged into its own transaction file through the normal `mergeTransactions` path (same window — dedup/pruning semantics identical; `dedupKey` is content-derived so it's valid across users), balance fields applied per the *sibling's own* `accountRole` (`applyLinkBalances`, pure), an `autoAnchorAccount` snapshot if the sibling is an anchored cash/savings link, its `syncCursor` advanced **without touching `backfilledThrough`** (a sibling's own deep backfill must still run on its own session), and `lastSyncedAt` stamped. Sibling cache tags fire through `safeUpdateTags`. Every sibling operation is isolated — a fan-out failure never fails the primary sync.
 - **Skip-fetch when fresh**: on **scheduled** runs only, an account with a stable cross-user identity (`identificationHash` or IBAN) whose backfill is complete and whose `lastSyncedAt` is within `SCHEDULED_SYNC_INTERVAL_MS − SCHEDULER_TICK_MS` (`isLinkFresh`) is skipped entirely — 0 bank calls; the audit result is marked `skippedFresh`. Manual "Refresh now" never skips (the user asked for fresh data; attended calls are exempt from the limit anyway) — and its fan-out freshens the other user's copy too.
 
 The copies share a row's `id` only when one sync wrote it to both; rows each member fetched alone (such as the first backfills) have an id per copy and the `dedupKey` in common. Code that compares rows across copies, like the "already split" labels, goes through `src/lib/bank/ledger-copies.ts` ([features.md](features.md) §1, Bank-transaction linking).
@@ -295,13 +303,16 @@ account rows constrain their own horizontal scrolling, with 44px bank buttons an
 explicit pressed selection states; they must not widen the page. Sticky
 offsets and appearance fallbacks follow [architecture.md](architecture.md) §17.
 
-- **`/bank`** (`src/app/(dashboard)/bank/page.tsx`): Transactions, Spending and Subscriptions — [spending.md](spending.md) §2. **Refresh** calls `refreshBankConnection` for every connection in turn; "too soon" is shown as already up to date, not as an error. The account summary shows a status only when something needs attention, with **Renew connection** when the consent is ending.
+- **`/bank`** (`src/app/(dashboard)/bank/page.tsx`): Transactions, Spending and Subscriptions — [spending.md](spending.md) §2. **Refresh** calls `refreshBankConnection` for every connection in turn; A recent request produces a wait notice. A successful ledger refresh with a missing balance reports that gap in both Bank and Settings. The account summary shows a status only when something needs attention, with **Renew connection** when the consent is ending.
 - **Settings → Accounts & Banking** (`src/components/bank/bank-connections-panel.tsx`): connect (ASPSP picker via `listBankAspsps`), reconnect, "Refresh now", disconnect, sync-run history, and the local link settings and statement closing-date editor of section 9. Deep-link: `/settings?tab=banking` (the `/bank` page and Overview banner both link there).
 - **Overview and Home**: the same consent-renewal / sync-failing attention banner (`src/components/bank/bank-attention-banner.tsx`, shared by `BannerStack` and `HomeDashboard`), driven by `getBankConnectionsNeedingAttention`; its action button routes to `/bank`, where the "Renew consent" button lives.
 - Cashflow `credit-card` and `bank-actual` lines deep-link to `/bank`.
 
-The selected account summary shows its successful `lastSyncedAt` through `formatDateTime`,
-or "Account not synced yet". A partial/error connection attempt uses `lastSyncAt`
+Bank and Settings use `describeBankAccountSync` in `src/lib/bank-sync-display.ts` to show the
+account sync time (`lastSyncedAt`) and balance fetch time (`lastBalanceAt`). Matching
+times appear once. Missing or undated balances are labeled. The fetch timestamp
+does not establish the bank’s reference day or when each card figure changed.
+A partial/error connection attempt uses `lastSyncAt`
 separately (`getLatestNonSuccessfulAttempt`), since one account can fail while others
 succeed. Settings also separates connection attempts from account success timestamps.
 Manual and background sync notifications refresh the page and connection panel;

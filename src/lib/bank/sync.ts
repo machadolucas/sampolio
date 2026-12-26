@@ -32,7 +32,7 @@ import { getAllUsers } from '@/lib/db/users';
 import { getRecurringItems } from '@/lib/db/recurring-items';
 import { getPlannedItems } from '@/lib/db/planned-items';
 import { getTaxedIncomes } from '@/lib/db/taxed-income';
-import { getLatestSnapshot, createBalanceSnapshot } from '@/lib/db/reconciliation';
+import { getLatestSnapshot, saveBankBalanceSnapshot } from '@/lib/db/reconciliation';
 import { format } from 'date-fns';
 import { getCurrentYearMonth } from '@/lib/projection';
 import { bankSnapshotProvenance, expectedLiveBalance } from '@/lib/live-anchor';
@@ -385,7 +385,7 @@ async function doRunSync(
       // pair would write one account's transactions into another's ledger.
       const matches = siblingConn.linkedAccounts
         .map((l, i) => ({ l, i }))
-        .filter(({ l }) => !l.isExcluded && linksShareIdentity(params.primaryLink, l));
+        .filter(({ l }) => !l.isExcluded && l.currency === params.primaryLink.currency && linksShareIdentity(params.primaryLink, l));
       if (matches.length === 0) continue;
 
       const updatedSiblingLinks = [...siblingConn.linkedAccounts];
@@ -441,14 +441,15 @@ async function doRunSync(
           };
 
           if (
-            applied.anchorBalanceAmount != null &&
+            applied.anchorBalance &&
             (siblingLink.accountRole === 'cash' || siblingLink.accountRole === 'savings') &&
             siblingLink.linkedFinancialAccountId
           ) {
             const anchored = await autoAnchorAccount(
               siblingUserId,
+              siblingLink,
               siblingLink.linkedFinancialAccountId,
-              applied.anchorBalance ?? { amount: applied.anchorBalanceAmount }
+              applied.anchorBalance
             );
             if (anchored) siblingTags.add(`user:${siblingUserId}:reconciliation`);
           }
@@ -667,14 +668,15 @@ async function doRunSync(
 
       // --- auto-anchor (keystone): cash/savings balance → BalanceSnapshot ---
       if (
-        applied.anchorBalanceAmount != null &&
+        applied.anchorBalance &&
         (link.accountRole === 'cash' || link.accountRole === 'savings') &&
         link.linkedFinancialAccountId
       ) {
         const anchored = await autoAnchorAccount(
           userId,
+          link,
           link.linkedFinancialAccountId,
-          applied.anchorBalance ?? { amount: applied.anchorBalanceAmount }
+          applied.anchorBalance
         );
         if (anchored) touchedTags.add(`user:${userId}:reconciliation`);
       }
@@ -820,11 +822,12 @@ async function getLinkedCashLedger(userId: string, financialAccountId: string): 
  */
 async function autoAnchorAccount(
   userId: string,
+  link: BankAccountLink,
   financialAccountId: string,
-  balance: { amount: number; type?: string; referenceDate?: string }
+  balance: MappedBalance
 ): Promise<boolean> {
   const account = await getAccountById(userId, financialAccountId);
-  if (!account) return false;
+  if (!account || account.isArchived || account.currency !== link.currency || link.currency !== balance.currency) return false;
 
   const currentMonth = getCurrentYearMonth();
   const syncDate = format(new Date(), 'yyyy-MM-dd');
@@ -860,19 +863,17 @@ async function autoAnchorAccount(
     monthStartBalance: provenance.monthStartBalance,
   }) ?? actualBalance; // no planned row for this month ⇒ record no variance
 
-  const snapshot = await createBalanceSnapshot(
+  return saveBankBalanceSnapshot(
     userId,
-    'cash-account',
+    link,
     financialAccountId,
     currentMonth,
     expected,
     actualBalance,
-    'bank-sync',
     {
       balanceType: provenance.balanceType,
       balanceAsOf: provenance.balanceAsOf,
       monthStartBalance: provenance.monthStartBalance,
     }
   );
-  return snapshot.source === 'bank-sync';
 }
