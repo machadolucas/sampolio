@@ -12,7 +12,8 @@ import {
 import { closeDb, getSqlite } from '@/lib/db/sqlite/client';
 import { useTempDataDir } from '@/test/temp-data-dir';
 import { beginReconnect, completeConnection } from './connect';
-import { teardownBankConnection } from './teardown';
+import { resetOwnedData } from '@/lib/db/user-data';
+import { revokeRemovedSessions, teardownBankConnection } from './teardown';
 
 const mocks = vi.hoisted(() => ({
   startAuthorization: vi.fn(),
@@ -196,6 +197,19 @@ it('keeps a disconnected bank removed and revokes a session returned after local
   expect(await getBankSessionSecret(owner, connection.id)).toBeNull();
   expect(mocks.runSync).not.toHaveBeenCalled();
   expect(mocks.deleteSession.mock.calls).toEqual([[liveSession], ['disconnected-session']]);
+});
+
+it('never republishes a bank after Start fresh while a provider reply is pending', async () => {
+  const connection = await seedConnection();
+  const { completion, respond } = await pauseCallback();
+  const removed = resetOwnedData(owner);
+  expect(await revokeRemovedSessions(removed)).toBe(true);
+  respond(providerSession('late-grant', 'retained'));
+  await expect(completion).resolves.toBeNull();
+  expect(await getBankConnectionById(owner, connection.id)).toBeNull();
+  expect(await getBankSessionSecret(owner, connection.id)).toBeNull();
+  expect(mocks.runSync).not.toHaveBeenCalled();
+  expect(mocks.deleteSession.mock.calls).toEqual([[liveSession], ['late-grant']]);
 });
 
 it('keeps a newer successful first consent active when an earlier provider response is malformed', async () => {

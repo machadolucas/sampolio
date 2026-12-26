@@ -1,9 +1,9 @@
 'use client';
 import { TriangleAlert as UiWarningIcon } from 'lucide-react';
 
-import { useState, useId } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { dismissCheckInNotifications } from '@/lib/checkin-notifications';
-import { cancelConfirmations } from '@/components/ui/confirmation';
+import { cancelConfirmations, requestConfirmation } from '@/components/ui/confirmation';
 import { authClient, useSession } from '@/lib/auth-client';
 import { useRouter } from 'next/navigation';
 import { useForm, Controller } from 'react-hook-form';
@@ -118,35 +118,88 @@ export function AccountPanel({ isDark }: AccountPanelProps) {
   };
 
   // ---- Start fresh ----
-  const [resetDialogVisible, setResetDialogVisible] = useState(false);
+  const [reviewedAccount, setReviewedAccount] = useState<{ id: string; label: string } | null>(null);
   const [resetUnderstood, setResetUnderstood] = useState(false);
-  const [isResetting, setIsResetting] = useState(false);
+  const [resetPhase, setResetPhase] = useState<'confirming' | 'resetting' | null>(null);
+  const resetInProgress = useRef(false);
+  const currentUserId = useRef(myId);
+  useLayoutEffect(() => {
+    currentUserId.current = myId;
+    return () => { currentUserId.current = undefined; };
+  }, [myId]);
+  const canResetReviewedAccount = !!reviewedAccount && reviewedAccount.id === myId;
 
-  const handleStartFresh = () => {
-    confirmDialog({
-      header: 'Start fresh?',
-      icon: <UiWarningIcon size={16} />,
-      severity: 'danger',
-      acceptLabel: 'Delete my data',
-      message: 'This cannot be undone.',
-      accept: async () => {
-        setIsResetting(true);
-        try {
-          const result = await resetMyData();
-          if (result.success) {
-            toast.success('Data cleared', 'Your account is now a blank slate.');
-            setResetDialogVisible(false);
-            setResetUnderstood(false);
-            appContext?.refreshData();
-            router.refresh();
-          } else {
-            toast.error('Could not reset your data', result.error);
-          }
-        } finally {
-          setIsResetting(false);
-        }
-      },
-    });
+  const closeResetDialog = () => {
+    if (resetInProgress.current) return;
+    setReviewedAccount(null);
+    setResetUnderstood(false);
+  };
+
+  const refreshAfterReset = () => {
+    if (appContext) appContext.refreshData();
+    else notifyDataChanged();
+    router.refresh();
+  };
+
+  const handleStartFresh = async () => {
+    if (!reviewedAccount || !canResetReviewedAccount || !resetUnderstood || resetInProgress.current) return;
+    resetInProgress.current = true;
+    setResetPhase('confirming');
+    try {
+      const confirmed = await requestConfirmation({
+        header: 'Permanently delete your financial data?',
+        severity: 'danger',
+        defaultFocus: 'reject',
+        acceptLabel: 'Delete my data',
+        message: (
+          <span className="wrap-anywhere">
+            This permanently deletes the personal financial data for <strong>{reviewedAccount.label}</strong>.
+          </span>
+        ),
+      });
+      if (!confirmed) return;
+      if (currentUserId.current !== reviewedAccount.id) return;
+
+      setResetPhase('resetting');
+      let result: Awaited<ReturnType<typeof resetMyData>>;
+      try {
+        result = await resetMyData({ reviewedUserId: reviewedAccount.id });
+      } catch {
+        setReviewedAccount(null);
+        setResetUnderstood(false);
+        toast.show({
+          severity: 'error',
+          summary: 'Could not confirm the reset',
+          detail: 'Check your financial data and bank access before trying again.',
+          sticky: true,
+        });
+        refreshAfterReset();
+        return;
+      }
+
+      if (!result.success) {
+        setResetUnderstood(false);
+        toast.error('Could not reset your data', result.error);
+        return;
+      }
+
+      setReviewedAccount(null);
+      setResetUnderstood(false);
+      if (result.data?.revokeUnconfirmed) {
+        toast.show({
+          severity: 'warn',
+          summary: 'Personal financial data cleared',
+          detail: 'Sampolio could not confirm that all bank consents were revoked. Check access at your bank.',
+          sticky: true,
+        });
+      } else {
+        toast.success('Personal financial data cleared');
+      }
+      refreshAfterReset();
+    } finally {
+      resetInProgress.current = false;
+      setResetPhase(null);
+    }
   };
 
   // ---- Delete account ----
@@ -391,9 +444,8 @@ export function AccountPanel({ isDark }: AccountPanelProps) {
                 Start fresh
               </p>
               <p className={subtext}>
-                Wipe all of your financial data (accounts, items, investments,
-                debts, goals, budgets, trips, check-ins, bank connections) but
-                keep your login and preferences.
+                Delete your personal financial data and disconnect your banks.
+                Keep your login, preferences and shared records.
               </p>
             </div>
             <Button
@@ -402,7 +454,11 @@ export function AccountPanel({ isDark }: AccountPanelProps) {
               outlined
               severity="danger"
               className="w-full sm:w-auto shrink-0"
-              onClick={() => setResetDialogVisible(true)}
+              disabled={!myId || resetPhase !== null}
+              onClick={() => {
+                if (!myId || resetInProgress.current) return;
+                setReviewedAccount({ id: myId, label: session?.user?.email || myName });
+              }}
             />
           </div>
 
@@ -430,85 +486,77 @@ export function AccountPanel({ isDark }: AccountPanelProps) {
       {/* Start fresh dialog */}
       <Dialog
         header="Start fresh?"
-        visible={resetDialogVisible}
-        onHide={() => {
-          setResetDialogVisible(false);
-          setResetUnderstood(false);
-        }}
+        visible={reviewedAccount !== null}
+        onHide={closeResetDialog}
         style={{ width: '30rem' }}
         modal
         draggable={false}
+        closable={resetPhase === null}
+        closeOnEscape={resetPhase === null}
         footer={
           <div className="flex justify-end gap-2">
             <Button
               label="Cancel"
               severity="secondary"
               text
-              onClick={() => {
-                setResetDialogVisible(false);
-                setResetUnderstood(false);
-              }}
-              disabled={isResetting}
+              onClick={closeResetDialog}
+              disabled={resetPhase !== null}
             />
             <Button
               label="Start fresh"
               icon={<MdDeleteSweep />}
               severity="danger"
-              disabled={!resetUnderstood}
-              loading={isResetting}
+              disabled={!resetUnderstood || !canResetReviewedAccount || resetPhase !== null}
+              loading={resetPhase === 'resetting'}
               onClick={handleStartFresh}
             />
           </div>
         }
       >
         <div className="space-y-4">
+          <p className="text-sm wrap-anywhere">
+            Account <strong>{reviewedAccount?.label}</strong>
+          </p>
+          {!canResetReviewedAccount && (
+            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+              Your sign-in changed or is unavailable. Close this dialog and reopen it for the account you want to reset.
+            </p>
+          )}
           <div>
             <p
               className="text-sm font-medium mb-1 text-foreground"
             >
-              This wipes:
+              Permanently deletes
             </p>
             <ul
               className="list-disc pl-5 text-sm space-y-0.5 text-muted-foreground"
             >
-              <li>Accounts &amp; balances</li>
-              <li>Recurring and planned income/expense items</li>
+              <li>Accounts, balances, income and expenses</li>
               <li>Investments, debts, receivables</li>
               <li>Goals, budgets, trips</li>
-              <li>Check-in (reconciliation) history</li>
-              <li>
-                Bank connections — connections will be disconnected and bank
-                consents revoked
-              </li>
+              <li>Check-in, alert and Undo history</li>
+              <li>Bank connections, transactions, category assignments, sync history and shop rules</li>
             </ul>
           </div>
-          <div>
-            <p
-              className="text-sm font-medium mb-1 text-foreground"
-            >
-              This keeps:
-            </p>
-            <ul
-              className="list-disc pl-5 text-sm space-y-0.5 text-muted-foreground"
-            >
-              <li>Your login and preferences</li>
-              <li>
-                Shared split groups and shared mortgages — shared data is not
-                touched
-              </li>
-            </ul>
-          </div>
+          <p className="text-sm text-muted-foreground">
+            Sampolio removes bank connections here and asks your bank to revoke access.
+          </p>
+          <p className="text-sm text-muted-foreground">
+            You keep your login, preferences, Split groups and shared mortgages.
+            To show mortgage payments in a new cash account, link that account to the mortgage.
+          </p>
           <div className="flex items-start gap-2">
             <Checkbox
-              inputId="reset-understood"
+              inputId={`${uid}-reset-understood`}
               checked={resetUnderstood}
               onChange={(e) => setResetUnderstood(e.checked ?? false)}
+              disabled={!canResetReviewedAccount || resetPhase !== null}
             />
             <label
-              htmlFor="reset-understood"
+              htmlFor={`${uid}-reset-understood`}
               className="text-sm text-muted-foreground"
             >
-              I understand this permanently deletes my financial data
+              I understand this permanently deletes my personal financial data
             </label>
           </div>
         </div>

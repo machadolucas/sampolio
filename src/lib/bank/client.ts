@@ -141,6 +141,8 @@ async function ebFetch<T>(pathAndQuery: string, opts: FetchOptions = {}): Promis
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       cache: 'no-store',
+      // Local removal has committed. Limit the wait for provider confirmation.
+      ...(opts.method === 'DELETE' && { signal: AbortSignal.timeout(8_000) }),
     });
   } catch {
     // Network failure — transient, no detail (could carry the URL).

@@ -120,6 +120,11 @@ async function seed() {
       `Sam ${String(index).padStart(2, "0")}`,
     );
     if (index === 1) bankUserId = extra.id;
+    // One throwaway owner per viewport for the real Start fresh workflow.
+    if (index >= 7 && index <= 9) {
+      await createBankConnection(extra.id, { aspspName: "Synthetic reset bank", aspspCountry: "FI" });
+      await updateUserPreferences(extra.id, { hasCompletedOnboarding: true });
+    }
   }
   const loan = await createReceivable(alex.id, {
     name: "Synthetic loan to Sam", currency: "EUR", initialPrincipal: 1000, startDate: start, expectedMonthlyRepayment: 50,

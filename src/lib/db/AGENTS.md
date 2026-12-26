@@ -53,7 +53,7 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 | `bank_sync_run` | `userId, connectionId, seq` (0 = newest, capped at 50) | `BankSyncRun` | `bank-sync-runs.ts` |
 | `merchant_rule` / `transaction_category` | `userId, id` / `userId, linkedAccountId, id` | `MerchantRule` / `TransactionCategory` (id = transaction id) | `spending.ts` |
 | `trash` | `userId, id` | deleted rows for Undo, 24 h (`TrashEntry`; never cached, not exported) | `trash.ts` |
-| `alert_log` | `userId, id` | money alerts already sent, 400 days (never cached, not exported) | `alert-log.ts` |
+| `alert_log` | `userId, id` | money alert claims and optional delivery tokens, 400 days (uncached, excluded from exports) | `alert-log.ts` |
 | `app_settings` | `id = 'app'` | `AppSettings` | `app-settings.ts` |
 | `mortgage` + `mortgage_{rate,cost,extra_payment,balance_snapshot,actual}` | `id` / `mortgageId, id` | `SharedMortgage` (loans + members embedded) / its schedules | `shared-mortgages.ts` |
 | `mortgage_member_index` / `split_group_member_index` | `userId, mortgageId` / `userId, groupId` + `seq` (key-only rows) | reverse indexes userId → ids | `shared-mortgages.ts` / `split-groups.ts` |
@@ -64,7 +64,7 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 transaction. The shared Split paths `deleteLocatedExpenseToTrash` and
 `restoreTrashedSplitExpense` update the summary and Undo entry in the row transaction.
 
-`user-data.ts` groups the user-scoped tables the way the old sub-directories were (`USER_DATA_GROUPS`: `accounts` includes every account's items, `bank` all four bank tables, …); backup replace mode (`data-transfer.ts`) and "Start fresh" (`resetMyData`) delete by group, hard delete removes them all.
+`user-data.ts` groups owned rows for backup Replace and Start fresh. `resetOwnedData` collects bank revocations and deletes all `USER_DATA_GROUPS` in one synchronous transaction. Preferences and shared records stay. Hard deletion also removes preferences.
 
 `accounts.ts` validates changed cash horizons against the merged account inside
 `updateAccount`. In `investments.ts`, contribution creation and updates check the

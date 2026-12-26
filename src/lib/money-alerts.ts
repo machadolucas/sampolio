@@ -14,11 +14,11 @@ import { differenceInCalendarDays, format, parseISO } from 'date-fns';
 import { getConsentExpiryInfo, isSyncFailing } from '@/lib/bank-utils';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { formatYearMonth } from '@/lib/constants';
-import { claimAlert, pruneAlertLog, releaseAlert } from '@/lib/db/alert-log';
+import { claimAlert, pruneAlertLog, readMoneyAlertDeliveryState, releaseAlert, releaseAlertClaim } from '@/lib/db/alert-log';
 import { getAccounts } from '@/lib/db/accounts';
 import { getBankConnections } from '@/lib/db/bank-connections';
 import { withoutCache } from '@/lib/db/read-mode';
-import { getUserPreferences } from '@/lib/db/user-preferences';
+import { beginMoneyAlertRun } from '@/lib/money-alert-lifecycle';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { gatherSpending } from '@/lib/spending-inputs';
 import { merchantKey, type SpendingEntry } from '@/lib/spending';
@@ -155,9 +155,12 @@ export function unusualCharges(entries: readonly SpendingEntry[], today: string)
 type AlertUser = Pick<User, 'id' | 'name' | 'email'>;
 
 /** Everything worth telling this user now, limited to the kinds they turned on. */
-export async function collectMoneyAlerts(userId: string, prefs: UserPreferences | null, now: Date): Promise<MoneyAlert[]> {
+export async function collectMoneyAlerts(
+  userId: string, prefs: UserPreferences | null, now: Date, isCurrent = () => true,
+): Promise<MoneyAlert[]> {
   const alerts: MoneyAlert[] = [];
   const attempt = async (label: string, work: () => Promise<MoneyAlert[]>) => {
+    if (!isCurrent()) return;
     try {
       alerts.push(...(await work()));
     } catch (error) {
@@ -168,6 +171,7 @@ export async function collectMoneyAlerts(userId: string, prefs: UserPreferences 
   if (isMoneyAlertEnabled(prefs, 'connection')) {
     await attempt('connection', async () => {
       const connections = await getBankConnections(userId);
+      if (!isCurrent()) return [];
       for (const c of connections) if (!isSyncFailing(c)) releaseAlert(userId, syncFailingKey(c.id));
       return connections.flatMap((c) => connectionAlerts(c, now));
     });
@@ -177,6 +181,7 @@ export async function collectMoneyAlerts(userId: string, prefs: UserPreferences 
       const month = getCurrentYearMonth();
       const found: MoneyAlert[] = [];
       for (const account of (await getAccounts(userId)).filter((a) => !a.isArchived)) {
+        if (!isCurrent()) return [];
         const projection = await computeAccountProjection(userId, account.id, {
           filters: { endDate: addMonths(month, BELOW_ZERO_MONTHS_AHEAD) },
         });
@@ -199,13 +204,21 @@ export async function collectMoneyAlerts(userId: string, prefs: UserPreferences 
 export async function runMoneyAlerts(user: AlertUser, now: Date = new Date()): Promise<number> {
   const config = getSplitNotifyConfig();
   if (!config) return 0;
+  const run = beginMoneyAlertRun(user.id);
+  if (!run) return 0;
   try {
     return await withoutCache(async () => {
-      const prefs = await getUserPreferences(user.id);
+      const state = readMoneyAlertDeliveryState(user.id);
+      if (!state) return 0;
       pruneAlertLog(user.id, now);
       let sent = 0;
-      for (const alert of await collectMoneyAlerts(user.id, prefs, now)) {
-        if (!claimAlert(user.id, alert.key, now)) continue;
+      for (const alert of await collectMoneyAlerts(user.id, state.prefs, now, run.isCurrent)) {
+        // Keep the lifecycle check, live opt-in, claim and start of the POST in one turn.
+        if (!run.isCurrent()) break;
+        const current = readMoneyAlertDeliveryState(user.id);
+        if (!current) break;
+        if (!isMoneyAlertEnabled(current.prefs, alert.kind)) continue;
+        if (!claimAlert(user.id, alert.key, now, run.token)) continue;
         const accepted = await postWebhook(config.webhookUrl, {
           event: `alert.${alert.kind}`,
           ts: now.toISOString(),
@@ -214,15 +227,17 @@ export async function runMoneyAlerts(user: AlertUser, now: Date = new Date()): P
           // The automation titles and groups notifications by `group`.
           group: { id: 'alerts', name: 'Sampolio', emoji: '💡', currency: 'EUR' },
           author: { id: 'sampolio', name: 'Sampolio' },
-          recipients: [{ id: user.id, name: user.name, email: user.email }],
+          recipients: [current.recipient],
         });
         if (accepted) sent += 1;
-        else releaseAlert(user.id, alert.key); // try again after the next sync
+        else releaseAlertClaim(user.id, alert.key, run.token); // try again after the next sync
       }
       return sent;
     });
   } catch (error) {
     console.error(`[money-alerts] failed: ${error instanceof Error ? error.name : 'Unknown'}`);
     return 0;
+  } finally {
+    run.finish();
   }
 }

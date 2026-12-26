@@ -214,17 +214,37 @@ export async function setConnectionLinkedAccounts(
   return updateBankConnection(userId, connectionId, { linkedAccounts });
 }
 
+/** A pending request can coexist with the session it is renewing. Only a
+ * session can be revoked. Older settled grants retained the authorization id. */
+function hasUnconfirmedRequest(connection: BankConnection, secret?: BankSessionSecret | null): boolean {
+  if (!secret?.sessionId || connection.status === 'pending') return true;
+  return Boolean(secret.authorizationId && (!connection.consentGrantedAt ||
+    Date.parse(secret.createdAt) > Date.parse(connection.consentGrantedAt)));
+}
+
+/** Call inside the same transaction that removes the secrets. Include orphan
+ * rows. Session ids are server-only and must never be logged or returned to the UI. */
+export function collectBankRevocations(userId: string) {
+  const secrets = listDocs<BankSessionSecret>(bankSessionSecret, { userId: assertSafeId(userId, 'userId') });
+  const byConnection = new Map(secrets.map((secret) => [secret.connectionId, secret]));
+  return {
+    sessionIds: [...new Set(secrets.flatMap(({ sessionId }) => sessionId ? [sessionId] : []))],
+    unconfirmed: secrets.some((secret) => !secret.sessionId) ||
+      readConnections(userId).some((connection) => hasUnconfirmedRequest(connection, byConnection.get(connection.id))),
+  };
+}
+
 /** Remove the current connection and its local data together. */
 export function detachBankConnection(
   userId: string,
   connectionId: string
-): { connection: BankConnection; sessionId?: string } | null {
+): { connection: BankConnection; sessionId?: string; unconfirmed: boolean } | null {
   const key = connectionKey(userId, connectionId);
   const sessionKey = secretKey(userId, connectionId);
   return inTx(() => {
     const connection = getDoc<BankConnection>(bankConnection, key);
     if (!connection) return null;
-    const sessionId = getDoc<BankSessionSecret>(bankSessionSecret, sessionKey)?.sessionId;
+    const secret = getDoc<BankSessionSecret>(bankSessionSecret, sessionKey);
     for (const link of [...connection.linkedAccounts, ...(connection.formerAccounts ?? [])]) {
       const scope = { userId: key.userId, linkedAccountId: assertSafeId(link.id, 'linkedAccountId') };
       deleteRows(bankTransaction, scope);
@@ -233,7 +253,7 @@ export function detachBankConnection(
     deleteRows(bankSyncRun, sessionKey);
     deleteRows(bankSessionSecret, sessionKey);
     deleteRows(bankConnection, key);
-    return { connection, sessionId };
+    return { connection, sessionId: secret?.sessionId, unconfirmed: hasUnconfirmedRequest(connection, secret) };
   });
 }
 

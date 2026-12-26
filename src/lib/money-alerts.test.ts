@@ -1,14 +1,19 @@
-import { createServer, type Server } from 'node:http';
-import { addDays, format } from 'date-fns';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { addDays, format } from 'date-fns';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTempDataDir } from '@/test/temp-data-dir';
-import { closeDb } from '@/lib/db/sqlite/client';
+import { closeDb, getDb } from '@/lib/db/sqlite/client';
+import { user as userTable } from '@/lib/db/sqlite/schema';
 import { createAccount } from '@/lib/db/accounts';
-import { createBankConnection, setConnectionLinkedAccounts, updateBankConnection } from '@/lib/db/bank-connections';
+import { claimAlert } from '@/lib/db/alert-log';
+import { createBankConnection, detachBankConnection, setConnectionLinkedAccounts, updateBankConnection } from '@/lib/db/bank-connections';
 import { writeBankTransactions } from '@/lib/db/bank-transactions';
 import { createRecurringItem } from '@/lib/db/recurring-items';
-import { updateUserPreferences } from '@/lib/db/user-preferences';
+import { deleteUserDataGroups } from '@/lib/db/user-data';
+import { setMoneyAlertPref, updateUserPreferences } from '@/lib/db/user-preferences';
+import { updateUser } from '@/lib/db/users';
+import { cancelMoneyAlerts } from '@/lib/money-alert-lifecycle';
 import { getCurrentYearMonth } from '@/lib/projection';
 import type { SpendingEntry } from '@/lib/spending';
 import type { BankConnection, MonthlyProjection } from '@/types';
@@ -90,21 +95,42 @@ describe('what is worth an alert', () => {
 
 describe('sending', () => {
   let tmp: ReturnType<typeof useTempDataDir>;
-  let server: Server;
   let received: Record<string, unknown>[] = [];
   let status = 200;
   const user = { id: 'alex', name: 'Alex', email: 'alex@example.com' };
+  const fetchWebhook = vi.fn<typeof fetch>();
+
+  function recordDelivery(init: RequestInit | undefined) {
+    received.push(JSON.parse(String(init?.body)));
+  }
+
+  function holdNextDelivery() {
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    fetchWebhook.mockImplementationOnce((_url, init) => {
+      recordDelivery(init);
+      started.resolve();
+      return response.promise;
+    });
+    return { started: started.promise, respond: (code: number) => response.resolve(new Response(null, { status: code })) };
+  }
+
+  async function createFailingConnection(userId: string, aspspName = 'Synthetic Bank') {
+    const conn = await createBankConnection(userId, { aspspName, aspspCountry: 'FI', status: 'active' });
+    return (await updateBankConnection(userId, conn.id, { consecutiveSyncFailures: 99 }))!;
+  }
+
+  async function createRecipient(id: string) {
+    const recipient = { id, name: 'Sam', email: `${id}@example.com` };
+    getDb().insert(userTable).values(recipient).run();
+    await setMoneyAlertPref(id, 'connection', true);
+    return recipient;
+  }
 
   beforeAll(async () => {
     closeDb();
     tmp = useTempDataDir('sampolio-alerts-test-');
-    server = createServer((req, res) => {
-      let body = '';
-      req.on('data', (chunk) => { body += chunk; });
-      req.on('end', () => { received.push(JSON.parse(body)); res.statusCode = status; res.end(); });
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    process.env.HA_WEBHOOK_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`;
+    getDb().insert(userTable).values(user).run();
 
     const now = getCurrentYearMonth();
     const account = await createAccount('alex', { name: 'Everyday', currency: 'EUR', startingBalance: 100, startingDate: now, planningHorizonMonths: 12 });
@@ -119,16 +145,53 @@ describe('sending', () => {
     })));
   });
   afterAll(() => {
-    delete process.env.HA_WEBHOOK_URL;
-    server.close();
     closeDb();
     tmp.cleanup();
   });
-  beforeEach(() => { received = []; status = 200; });
+  beforeEach(async () => {
+    received = [];
+    status = 200;
+    deleteUserDataGroups(user.id, ['housekeeping']);
+    await updateUser(user.id, { name: user.name, email: user.email });
+    await updateUserPreferences(user.id, { moneyAlertPrefs: {} });
+    vi.stubEnv('HA_WEBHOOK_URL', 'http://127.0.0.1/hook');
+    vi.stubGlobal('fetch', fetchWebhook);
+    fetchWebhook.mockReset().mockImplementation(async (_url, init) => {
+      recordDelivery(init);
+      return new Response(null, { status });
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
 
   it('sends nothing until a kind is turned on', async () => {
     expect(await runMoneyAlerts(user)).toBe(0);
     expect(received).toEqual([]);
+  });
+
+  it('delivers a fresh claim over HTTP to the isolated receiver', async () => {
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => { received.push(JSON.parse(body)); res.statusCode = 204; res.end(); });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      vi.unstubAllGlobals();
+      vi.stubEnv('HA_WEBHOOK_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`);
+      await setMoneyAlertPref(user.id, 'connection', true);
+      expect(await runMoneyAlerts(user)).toBe(1);
+      expect(received).toMatchObject([{ event: 'alert.connection', recipients: [user] }]);
+      expect(await runMoneyAlerts(user)).toBe(0);
+    } finally {
+      server.close();
+    }
   });
 
   it('sends each alert once, outside a request, without any amount', async () => {
@@ -144,10 +207,8 @@ describe('sending', () => {
   });
 
   it('tries again after a refused delivery', async () => {
-    const later = { id: 'sam', name: 'Sam', email: 'sam@example.com' };
-    await updateUserPreferences('sam', { moneyAlertPrefs: { connection: true } });
-    const conn = await createBankConnection('sam', { aspspName: 'Synthetic Bank', aspspCountry: 'FI', status: 'active' });
-    await updateBankConnection('sam', conn.id, { consecutiveSyncFailures: 99 });
+    const later = await createRecipient('sam');
+    const conn = await createFailingConnection(later.id);
     status = 500;
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(await runMoneyAlerts(later)).toBe(0);
@@ -159,5 +220,86 @@ describe('sending', () => {
     expect(await runMoneyAlerts(later)).toBe(0);
     await updateBankConnection('sam', conn.id, { consecutiveSyncFailures: 99 });
     expect(await runMoneyAlerts(later)).toBe(1);
+  });
+
+  it('rechecks opt-in and recipient details between deliveries', async () => {
+    await updateUserPreferences(user.id, { moneyAlertPrefs: { connection: true, 'below-zero': true, 'unusual-charge': true } });
+    const delivery = holdNextDelivery();
+    const run = runMoneyAlerts(user);
+    await delivery.started;
+    await setMoneyAlertPref(user.id, 'below-zero', false);
+    const latest = { id: user.id, name: 'Alex Updated', email: 'updated@example.com' };
+    await updateUser(user.id, { name: latest.name, email: latest.email });
+    delivery.respond(200);
+    expect(await run).toBe(2);
+    expect(received.map(payload => payload.event)).toEqual(['alert.connection', 'alert.unusual-charge']);
+    expect(received[1].recipients).toEqual([latest]);
+  });
+
+  it('stops sending when the recipient is deactivated', async () => {
+    const recipient = await createRecipient('deactivated-sam');
+    await createFailingConnection(recipient.id, 'First Bank');
+    await createFailingConnection(recipient.id, 'Second Bank');
+    const delivery = holdNextDelivery();
+    const run = runMoneyAlerts(recipient);
+    await delivery.started;
+    await updateUser(recipient.id, { isActive: false });
+    delivery.respond(200);
+    expect(await run).toBe(1);
+    expect(await runMoneyAlerts(recipient)).toBe(0);
+    expect(received).toHaveLength(1);
+  });
+
+  it.each(['reset', 'disconnect'] as const)('drops collected alerts after %s', async (change) => {
+    const recipient = await createRecipient(`${change}-sam`);
+    const first = await createFailingConnection(recipient.id, 'First Bank');
+    const second = await createFailingConnection(recipient.id, 'Second Bank');
+    const delivery = holdNextDelivery();
+    const run = runMoneyAlerts(recipient);
+    await delivery.started;
+    const queued = String(received[0].message).includes('First Bank') ? second : first;
+    expect(await runMoneyAlerts(recipient)).toBe(0);
+    if (change === 'reset') deleteUserDataGroups(recipient.id, ['bank', 'housekeeping']);
+    else detachBankConnection(recipient.id, queued.id);
+    cancelMoneyAlerts(recipient.id);
+    delivery.respond(200);
+    expect(await run).toBe(1);
+    expect(received).toHaveLength(1);
+    expect(claimAlert(recipient.id, connectionAlerts(queued, new Date())[0].key)).toBe(true);
+  });
+
+  it('creates no claim when reset lands during collection', async () => {
+    const recipient = await createRecipient('collection-sam');
+    const conn = await createFailingConnection(recipient.id);
+    const now = new Date();
+    const run = runMoneyAlerts(recipient, now);
+    deleteUserDataGroups(recipient.id, ['bank', 'housekeeping']);
+    cancelMoneyAlerts(recipient.id);
+    expect(await run).toBe(0);
+    expect(received).toEqual([]);
+    expect(claimAlert(recipient.id, connectionAlerts(conn, now)[0].key)).toBe(true);
+  });
+
+  it('keeps a replacement claim when a cancelled delivery fails late', async () => {
+    const recipient = await createRecipient('claim-sam');
+    const conn = await createFailingConnection(recipient.id);
+    const delivery = holdNextDelivery();
+    const now = new Date();
+    const oldRun = runMoneyAlerts(recipient, now);
+    await delivery.started;
+    deleteUserDataGroups(recipient.id, ['housekeeping']);
+    cancelMoneyAlerts(recipient.id);
+
+    const replacementDelivery = holdNextDelivery();
+    const replacement = runMoneyAlerts(recipient, now);
+    await replacementDelivery.started;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    delivery.respond(500);
+    expect(await oldRun).toBe(0);
+    expect(claimAlert(recipient.id, connectionAlerts(conn, now)[0].key, now)).toBe(false);
+    expect(await runMoneyAlerts(recipient, now)).toBe(0);
+    replacementDelivery.respond(200);
+    expect(await replacement).toBe(1);
+    expect(received).toHaveLength(2);
   });
 });

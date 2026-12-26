@@ -11,7 +11,7 @@ import type { BankAccountLink, Currency } from '@/types';
 
 const h = vi.hoisted(() => ({ auth: vi.fn(), tag: vi.fn() }));
 vi.mock('@/lib/auth', () => ({ auth: h.auth }));
-vi.mock('@/lib/cache-tags', () => ({ updateTag: h.tag }));
+vi.mock('@/lib/cache-tags', () => ({ updateTag: h.tag, invalidateTags: (...tags: string[]) => tags.forEach((tag) => h.tag(tag)) }));
 vi.mock('@/lib/db/cached', () => ({}));
 vi.mock('@/lib/bank/client', async (original) => ({ ...(await original<object>()), deleteSession: vi.fn() }));
 
@@ -144,4 +144,26 @@ it('rejects invalid and unowned disconnects without revocation', async () => {
   expect(await getBankConnectionById('alex', connection.id)).toEqual(connection);
   expect(deleteSession).not.toHaveBeenCalled();
   expect(h.tag).not.toHaveBeenCalled();
+});
+
+it('publishes the local detach before the provider replies, and a second disconnect cannot claim success', async () => {
+  const { id } = await bank();
+  await writeBankSessionSecret('alex', { connectionId: id, sessionId: 'live', state: '', createdAt: '' });
+  const called = Promise.withResolvers<void>();
+  const outcome = Promise.withResolvers<void>();
+  vi.mocked(deleteSession).mockImplementationOnce(() => { called.resolve(); return outcome.promise; });
+  const pending = disconnectBankConnection(id);
+  await called.promise;
+  expect(h.tag).toHaveBeenCalledWith('user:alex:bank-account:daily:transactions');
+  expect(await getBankConnectionById('alex', id)).toBeNull();
+  expect((await disconnectBankConnection(id)).success).toBe(false);
+  expect(deleteSession).toHaveBeenCalledTimes(1);
+  outcome.resolve();
+  expect(await pending).toEqual({ success: true, data: { revokeFailed: false } });
+});
+
+it('tells the user to verify access if the local connection has no revocable session', async () => {
+  const { id } = await bank();
+  expect(await disconnectBankConnection(id)).toEqual({ success: true, data: { revokeFailed: true } });
+  expect(deleteSession).not.toHaveBeenCalled();
 });

@@ -116,8 +116,12 @@ everyone else, so a dead connection still speaks up. A server without bank sync 
   (`src/lib/db/read-mode.ts`) makes the readers wrapped in `backgroundSafe()` go straight to the
   database. A new reader used by projections or spending needs that wrapper, or its alert
   check fails (logged); `money-alerts.test.ts` runs with a cache that throws.
-- **Once each**: `claimAlert` records the key before sending. A refused delivery releases it for
-  the next run; a timeout counts as delivered. `sync-failing` is released on recovery.
+- **Recipient checks**. `runMoneyAlerts` checks the current active recipient and opt-in
+  immediately before each send. `beginMoneyAlertRun` allows one run per user in this
+  process. Start fresh, disconnect and hard deletion cancel any remaining sends.
+  An already submitted webhook can still arrive.
+- **Once each**. `claimAlert` records the key before sending. A refusal releases only
+  that run’s claim for retry. A timeout counts as delivered. Recovery releases `sync-failing`.
 - **No amounts**: alerts appear on lock screens. They do name the account, bank or shop.
 - **Delivery**: `postWebhook` (`src/lib/split-notify.ts`), the same Home Assistant webhook and
   payload shape as Split, with `event: 'alert.<kind>'` and a fixed `group` of id `alerts`.

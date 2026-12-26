@@ -7,7 +7,7 @@ Developer reference for Sampolio's read-only bank synchronization via [Enable Ba
 Bank sync pulls **balances and transactions** from the user's real bank accounts into Sampolio's local encrypted store. It is strictly additive and strictly read-only:
 
 - **AIS only.** The integration uses account-information endpoints (`/aspsps`, `/auth`, `/sessions`, `/accounts/{uid}/balances`, `/accounts/{uid}/transactions`, `DELETE /sessions/{id}` — see `src/lib/bank/client.ts`). There is no payment-initiation surface anywhere in the codebase; nothing in this feature can move money.
-- **Cache-first.** The UI reads only the local encrypted database. The Enable Banking API is touched in a few well-defined places: the sync engine (`src/lib/bank/sync.ts`), the consent flow (`src/lib/bank/connect.ts` + the callback route), and two narrow calls from `src/lib/actions/bank.ts` — `listBankAspsps` (`getAspsps`, the bank picker) and `disconnectBankConnection` (`deleteSession`, best-effort consent revoke).
+- **Cache-first.** UI reads come from the local encrypted database. Provider requests are confined to the sync engine (`src/lib/bank/sync.ts`), consent flow (`src/lib/bank/connect.ts` and the callback), bank picker (`listBankAspsps` in `src/lib/actions/bank.ts`) and session revocation (`src/lib/bank/teardown.ts`).
 - **Hard-disable when unconfigured.** `getBankConfig()` (`src/lib/bank/constants.ts`) returns `null` if any required env var is missing; every caller treats `null` as "feature off" and never substitutes a default. `isBankFeatureConfigured()` wraps this, the `getBankFeatureStatus` server action (`src/lib/actions/bank.ts`) reports `{ configured: boolean }` to the UI (Settings shows a "not configured" notice), and `startBankScheduler()` logs `scheduler idle` and returns without starting a timer. The unconfigured state disables remote banking calls. Settings still reads stored links and can save local statement-date corrections.
 
 ## 2. Configuration & secrets
@@ -74,7 +74,9 @@ Renewal requires new SCA on the same connection. `beginReconnect` calls `savePen
 
 ### Disconnect
 
-`detachBankConnection` in `src/lib/db/bank-connections.ts` reads the current connection and secret, then removes both, the sync history and the current and former accounts’ ledgers and transaction categories in one transaction. Other connections, shop rules, cash accounts, balance snapshots and Split entries stay. `teardownBankConnection` requests bank revocation after that commit. If the provider call fails, Settings advises checking access at the bank. The deleted local session cannot be used to retry. New secret writes require the connection to still exist.
+`detachBankConnection` in `src/lib/db/bank-connections.ts` reads the current connection and secret, then removes both, the sync history and the current and former accounts’ ledgers and transaction categories in one transaction. Other connections, shop rules, cash accounts, balance snapshots and Split entries stay.
+
+After commit, `teardownBankConnection` stops queued money alerts. `disconnectBankConnection` publishes the affected tags before waiting for the bank. Start fresh collects the distinct session ids in the wipe transaction and calls `revokeRemovedSessions` afterwards. Each provider DELETE has an eight-second fetch deadline (`ebFetch` in `src/lib/bank/client.ts`). Missing sessions, pending authorizations or provider failures can leave revocation unconfirmed. Settings tells the user to check access at the bank. Deleted local sessions cannot be used to retry. New secret writes require the connection to still exist.
 
 ## 6. Sync engine
 

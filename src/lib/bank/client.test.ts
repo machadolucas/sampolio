@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BankApiError, describeBankError, getAspsps, redactBankError } from './client';
+import { BankApiError, deleteSession, describeBankError, getAspsps, redactBankError } from './client';
 
 vi.mock('./jwt', () => ({ getAppToken: vi.fn(async () => 'test-token') }));
 
@@ -32,6 +32,25 @@ describe('Enable Banking client error responses', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it('limits the wait for revocation and redacts a timeout', async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const started = Promise.withResolvers<AbortSignal>();
+    vi.stubGlobal('fetch', vi.fn((_url: string, opts: RequestInit) => new Promise((_resolve, reject) => {
+      started.resolve(opts.signal!);
+      opts.signal!.addEventListener('abort', () => reject(new Error('synthetic private detail')));
+    })));
+    try {
+      const request = deleteSession('synthetic-consent');
+      expect(await started.promise).toBe(controller.signal);
+      expect(timeout).toHaveBeenCalledWith(8_000);
+      controller.abort();
+      await expect(request).rejects.toMatchObject({ code: 'TRANSIENT', message: 'Network error contacting Enable Banking' });
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('prefers textual error over the numeric HTTP code and keeps machine code safe', async () => {

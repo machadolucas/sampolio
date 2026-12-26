@@ -7,6 +7,7 @@ import type { User, UserRole, PublicUser } from '@/types';
 import { ensureDir, getUserDir } from './encryption';
 import { getDb } from './sqlite/client';
 import { inTx } from './sqlite/docs';
+import { cancelMoneyAlerts } from '@/lib/money-alert-lifecycle';
 import { deleteAllUserData } from './user-data';
 import { account, session, user as userTable } from './sqlite/schema';
 import { isFirstUserSetup, tombstoneEmail } from './sqlite/user-store';
@@ -236,6 +237,7 @@ export async function hardDeleteUser(userId: string): Promise<boolean> {
     deleteAllUserData(userId);
     getDb().delete(userTable).where(eq(userTable.id, userId)).run();
   });
+  cancelMoneyAlerts(userId);
 
   const userDir = getUserDir(userId);
   await fs.rm(userDir, { recursive: true, force: true });

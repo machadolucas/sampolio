@@ -147,7 +147,7 @@ describe('destructive self-service needs a recent sign-in', () => {
 
   it('refuses resetMyData and deleteMyAccount on a session older than 10 minutes', async () => {
     const user = await signedIn('user3@example.com', 11);
-    expect(await resetMyData()).toEqual({ success: false, error: RECENT_SIGN_IN_REQUIRED_MESSAGE });
+    expect(await resetMyData({ reviewedUserId: user.id })).toEqual({ success: false, error: RECENT_SIGN_IN_REQUIRED_MESSAGE });
     expect(await deleteMyAccount({ confirmationText: 'user3@example.com' })).toEqual({
       success: false,
       error: RECENT_SIGN_IN_REQUIRED_MESSAGE,
@@ -156,7 +156,7 @@ describe('destructive self-service needs a recent sign-in', () => {
   });
 
   it('allows them right after signing in', async () => {
-    await signedIn('user3@example.com', 1);
-    expect(await resetMyData()).toEqual({ success: true });
+    const user = await signedIn('user3@example.com', 1);
+    expect(await resetMyData({ reviewedUserId: user.id })).toEqual({ success: true, data: { revokeUnconfirmed: false } });
   });
 });

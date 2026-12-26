@@ -1,6 +1,6 @@
 'use server';
 
-import { updateTag } from '@/lib/cache-tags';
+import { invalidateTags, updateTag } from '@/lib/cache-tags';
 import { headers } from 'next/headers';
 import { isAPIError } from 'better-auth/api';
 import { auth, getSessionAgeMs } from '@/lib/auth';
@@ -16,7 +16,10 @@ import {
   recordSuccessfulLogin,
 } from '@/lib/db/users';
 import { getUserPasskeys } from '@/lib/db/passkeys';
-import { deleteUserDataGroups, type UserDataGroup } from '@/lib/db/user-data';
+import { resetOwnedData } from '@/lib/db/user-data';
+import { idSchema } from '@/lib/schemas/id.schema';
+import { z } from 'zod';
+import { cancelMoneyAlerts } from '@/lib/money-alert-lifecycle';
 import { changePasswordSchema, type ChangePasswordFormData } from '@/lib/schemas/auth.schema';
 import { avatarDataUriSchema, avatarDataUriToBuffer } from '@/lib/schemas/user.schema';
 import {
@@ -45,7 +48,7 @@ import {
 } from '@/lib/db/shared-mortgages';
 import { getAllUsers as dbGetAllUsers } from '@/lib/db/users';
 import { withGroupLock } from '@/lib/split-group-lock';
-import { teardownBankConnection } from '@/lib/bank/teardown';
+import { revokeRemovedSessions, teardownBankConnection } from '@/lib/bank/teardown';
 
 /** Change the current user's password after re-verifying the current one.
  * Better Auth's /change-password verifies the current password (bcrypt or
@@ -230,7 +233,7 @@ export async function getAccountDeletionPreflight(): Promise<ApiResponse<Account
  * message, or null when the session is recent enough. */
 async function requireRecentSignIn(): Promise<string | null> {
   const ageMs = await getSessionAgeMs();
-  if (ageMs === null || ageMs > PASSKEY_REGISTRATION_MAX_SESSION_AGE_MS) return RECENT_SIGN_IN_REQUIRED_MESSAGE;
+  if (ageMs === null || !Number.isFinite(ageMs) || ageMs < 0 || ageMs > PASSKEY_REGISTRATION_MAX_SESSION_AGE_MS) return RECENT_SIGN_IN_REQUIRED_MESSAGE;
   return null;
 }
 
@@ -335,33 +338,40 @@ export async function deleteMyAccount(input: { confirmationText: string }): Prom
   return { success: true };
 }
 
-// Groups wiped by "Start fresh" — every OWNED financial data group. Deliberately
-// excludes preferences and the avatar, and never touches shared split groups /
-// shared mortgages (not user-scoped at all).
-const RESET_GROUPS: UserDataGroup[] = ['accounts', 'investments', 'receivables', 'debts', 'goals', 'budgets', 'trips', 'reconciliation', 'bank', 'spendingRules', 'housekeeping'];
+const resetSchema = z.object({ reviewedUserId: idSchema });
+const resetting = (globalThis as { __sampolioResetting?: Set<string> }).__sampolioResetting ??= new Set<string>();
 
-/** "Start fresh": wipes all of the current user's own financial data (incl.
- * disconnecting + revoking bank consents) but keeps the account itself,
- * login, and preferences. Shared split groups/mortgages are never touched. */
-export async function resetMyData(): Promise<ApiResponse<null>> {
+/** The reviewed id is a guard against stale tabs. Only the authenticated
+ * session determines which data is removed. No remote call precedes commit. */
+export async function resetMyData(
+  input: z.input<typeof resetSchema>
+): Promise<ApiResponse<{ revokeUnconfirmed: boolean }>> {
   const session = await auth();
   if (!session?.user?.id) return { success: false, error: 'Not authenticated' };
   const userId = session.user.id;
-
+  const parsed = resetSchema.safeParse(input);
+  if (!parsed.success || parsed.data.reviewedUserId !== userId) {
+    return { success: false, error: 'Your signed-in account changed. Reload Settings and review the account before starting fresh.' };
+  }
   const reauth = await requireRecentSignIn();
   if (reauth) return { success: false, error: reauth };
-
-  const connections = await cachedGetBankConnections(userId);
-  for (const connection of connections) {
-    try {
-      await teardownBankConnection(userId, connection);
-    } catch (err) {
-      console.error('[account] bank teardown failed during data reset (continuing):', err);
-    }
+  if (resetting.has(userId)) {
+    return { success: false, error: 'A reset is already in progress. Wait for it to finish before checking your data.' };
   }
 
-  deleteUserDataGroups(userId, RESET_GROUPS);
-
-  updateTag(`user:${userId}`);
-  return { success: true };
+  resetting.add(userId);
+  try {
+    let removed: ReturnType<typeof resetOwnedData>;
+    try {
+      removed = resetOwnedData(userId);
+    } catch {
+      console.error('[account] local data reset rolled back');
+      return { success: false, error: 'Sampolio could not clear your data. No changes were made.' };
+    }
+    cancelMoneyAlerts(userId);
+    invalidateTags(`user:${userId}`);
+    return { success: true, data: { revokeUnconfirmed: await revokeRemovedSessions(removed) } };
+  } finally {
+    resetting.delete(userId);
+  }
 }

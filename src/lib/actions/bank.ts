@@ -2,7 +2,7 @@
 
 import { z } from 'zod';
 import { headers } from 'next/headers';
-import { updateTag } from '@/lib/cache-tags';
+import { invalidateTags, updateTag } from '@/lib/cache-tags';
 import { auth } from '@/lib/auth';
 import { format, subDays } from 'date-fns';
 import type {
@@ -184,17 +184,17 @@ export async function disconnectBankConnection(
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
 
     const userId = session.user.id;
-    const connection = await dbGetConnection(userId, idSchema.parse(connectionId));
-    if (!connection) return { success: false, error: 'Connection not found' };
-
-    const { linkIds, revokeFailed } = await teardownBankConnection(userId, connection);
-    updateTag(`user:${userId}:bank-connections`);
-    updateTag(`user:${userId}:bank-connection:${connectionId}`);
-    updateTag(`user:${userId}:bank-connection:${connectionId}:runs`);
-    updateTag(`user:${userId}:spending`);
-    for (const linkId of linkIds) {
-      updateTag(`user:${userId}:bank-account:${linkId}:transactions`);
-    }
+    const id = idSchema.parse(connectionId);
+    const { removed, revokeFailed } = await teardownBankConnection(userId, { id }, (linkIds) => {
+      invalidateTags(
+        `user:${userId}:bank-connections`,
+        `user:${userId}:bank-connection:${id}`,
+        `user:${userId}:bank-connection:${id}:runs`,
+        `user:${userId}:spending`,
+        ...linkIds.map((linkId) => `user:${userId}:bank-account:${linkId}:transactions`),
+      );
+    });
+    if (!removed) return { success: false, error: 'Connection not found' };
     return { success: true, data: { revokeFailed } };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: 'Invalid connection' };

@@ -1,5 +1,6 @@
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { assertSafeId } from './encryption';
+import { collectBankRevocations } from './bank-connections';
 import { deleteRows, inTx } from './sqlite/docs';
 import {
   alertLog,
@@ -53,6 +54,16 @@ export const USER_DATA_GROUPS = {
 } satisfies Record<string, SQLiteTable[]>;
 
 export type UserDataGroup = keyof typeof USER_DATA_GROUPS;
+
+/** Start fresh preserves sign-in, preferences, avatars and shared records.
+ * A failed delete rolls back all local changes before any remote call. */
+export function resetOwnedData(userId: string) {
+  return inTx(() => {
+    const revocations = collectBankRevocations(userId);
+    deleteUserDataGroups(userId, Object.keys(USER_DATA_GROUPS) as UserDataGroup[]);
+    return revocations;
+  });
+}
 
 /** Delete the user's rows in the given groups, in one transaction. */
 export function deleteUserDataGroups(userId: string, groups: readonly UserDataGroup[]): void {
