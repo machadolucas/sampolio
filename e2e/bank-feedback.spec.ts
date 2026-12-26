@@ -27,3 +27,29 @@ test('reference review is visible without removing the saved ledger', async ({ p
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('bank-reference-review.png') });
 });
+
+test('global search opens a transaction hidden by filters on the same ledger', async ({ page }) => {
+  const { linkedAccountId, deepTransactionId } = JSON.parse(readFileSync('test-results/synthetic.json', 'utf8'));
+  await page.goto(`/bank?account=${linkedAccountId}`);
+  const search = page.getByRole('textbox', { name: 'Search transactions', exact: true });
+  const row = page.locator(`.bank-tx-row-${deepTransactionId}:visible`);
+  await search.fill('Synthetic linked groceries');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  const direction = page.getByRole('button', { name: 'Money out', exact: true });
+  await direction.click();
+  await expect(page.getByText(/^1 of \d+ transactions match$/)).toBeVisible();
+  await expect(row).toBeHidden();
+
+  await page.getByRole('button', { name: /^Search(?: ⌘K)?$/ }).filter({ visible: true }).click();
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByRole('combobox', { name: 'Search' }).fill('Synthetic purchase 124');
+  await palette.getByRole('option', { name: /^Synthetic purchase 124.*Bank · Synthetic current account/ }).click();
+
+  await expect(row).toBeInViewport();
+  await expect(page.getByText('Booking date', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText('Filters adjusted to show the linked transaction.')).toBeVisible();
+  await expect(search).toHaveValue('');
+  await expect(direction).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(`/bank?account=${linkedAccountId}`);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

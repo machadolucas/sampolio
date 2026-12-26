@@ -34,8 +34,11 @@ JSON backup; single choices don't, since they belong to one bank connection.
 ## 2. The Bank page (`/bank`)
 
 Three tabs, kept in the address as `?view=spending|subscriptions`; `?account=` (a linked
-account id or `all`), `?tx=` and `?month=` complete it. `?tx=` opens and flashes one row,
-then leaves the address. Never an amount or a search text.
+account id or `all`), `?tx=` and `?month=` complete it. `BankLedgerTable` reveals and
+expands the linked row before removing `tx` from the address. It uses `filtersForTransaction`
+in `src/lib/transaction-search.ts` to clear only filters that hide the row and announces the
+adjustment. Reduced motion skips the flash and scroll animation. Amounts and search text
+stay out of the address.
 
 - **Transactions**: `getBankPageData` returns connections, order, suggestions, budgets and the
   first ledger in one request; `getBankLedger` serves the others when chosen. **All accounts**

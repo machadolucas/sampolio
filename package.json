@@ -1,6 +1,6 @@
 {
   "name": "sampolio",
-  "version": "9.2.0",
+  "version": "9.2.1",
   "private": true,
   "license": "MIT",
   "packageManager": "pnpm@12.18.0",

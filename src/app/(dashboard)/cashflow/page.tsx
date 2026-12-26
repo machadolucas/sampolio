@@ -26,7 +26,7 @@ const ExpenseTreemapChart = dynamic(
     () => import('@/components/charts/expense-treemap-chart').then((m) => m.ExpenseTreemapChart),
     { ssr: false, loading: ChartLoading },
 );
-import { getCashflowPage } from '@/lib/actions/cashflow-page';
+import { getCashflowPage, type CashflowPageData } from '@/lib/actions/cashflow-page';
 import { getCardStatementBreakdownForAccount } from '@/lib/actions/bank';
 import { lineHref } from '@/lib/line-links';
 import { LoadError } from '@/components/ui/load-error';
@@ -35,11 +35,15 @@ import { CashflowHeader } from '@/components/cashflow/cashflow-header';
 import { MonthDetailsPanel } from '@/components/cashflow/month-details-panel';
 import { ProjectionTable } from '@/components/cashflow/projection-table';
 import { useMonthSelection } from '@/lib/hooks/use-month-selection';
-import type { FinancialAccount, MonthFlowData, CashflowItem, Currency, SalaryConfig, TaxedIncome, MonthlyProjection } from '@/types';
+import type { FinancialAccount, MonthFlowData, CashflowItem, Currency, SalaryConfig, TaxedIncome } from '@/types';
 import { MdAccountBalanceWallet, MdAdd, MdAccountTree, MdBarChart, MdTableChart, MdInfoOutline, MdHistory } from 'react-icons/md';
 import { Tooltip } from '@/components/ui/tooltip';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { resolveSeriesEditTarget } from '@/lib/cashflow-edit-target';
+
+const EMPTY_FORECAST: CashflowPageData = {
+    monthly: [], retrospective: [], salaryConfigs: [], taxedIncomes: [], reconciledMonths: [], cardBreakdowns: [],
+};
 
 export default function CashflowPage() {
     const appContext = useAppContext();
@@ -59,21 +63,18 @@ export default function CashflowPage() {
     const selectedAccountId = accounts.some((a) => a.id === pickedAccountId)
         ? pickedAccountId
         : (accounts[0]?.id ?? '');
-    const [projection, setProjection] = useState<MonthlyProjection[]>([]);
-    const [loadFailed, setLoadFailed] = useState(false);
-    // Past months reconstructed from real bank transactions (rendered to the left
-    // of the forecast). Empty unless a bank cash/savings account is linked.
-    const [retrospective, setRetrospective] = useState<MonthlyProjection[]>([]);
-    const [salaryConfigs, setSalaryConfigs] = useState<SalaryConfig[]>([]);
-    // Full taxed-income entities for the selected account — used to draw the
-    // gross→deductions Sankey for `source: 'taxed-income'` inflows.
-    const [taxedIncomes, setTaxedIncomes] = useState<TaxedIncome[]>([]);
-    const [reconciledMonths, setReconciledMonths] = useState<Set<string>>(new Set());
+    // Keep the result and its owner together. A refresh can retain the current
+    // forecast, but a new selection must never relabel another account's data.
+    const [loaded, setLoaded] = useState<{ accountId: string; data: CashflowPageData }>();
+    const [failedAccountId, setFailedAccountId] = useState<string>();
+    const forecast = loaded?.accountId === selectedAccountId ? loaded.data : undefined;
+    const loadFailed = failedAccountId === selectedAccountId;
+    const { monthly: projection, retrospective, salaryConfigs, taxedIncomes } = forecast ?? EMPTY_FORECAST;
+    const reconciledMonths = useMemo(() => new Set(forecast?.reconciledMonths), [forecast]);
     // Per-card statement breakdown for the selected month (drills the Sankey's
     // card bill into individual purchases), keyed by the bank link id.
     const [statementData, setStatementData] = useState<{ account: string; month: string; rows: CardStatementBreakdown[] }>();
     const statementRequest = useRef(0);
-    const [loadedAccountId, setLoadedAccountId] = useState('');
 
     // Display mode
     const displayMode = appContext?.displayMode ?? 'advanced';
@@ -111,25 +112,22 @@ export default function CashflowPage() {
         const month = selectedMonthRef.current;
         const result = await getCashflowPage(selectedAccountId, month).catch(() => null);
         if (request !== latestRequest.current) return;
-        setLoadFailed(!result?.success);
-        if (!result?.success || !result.data) return;
+        if (!result?.success || !result.data) {
+            setFailedAccountId(selectedAccountId);
+            return;
+        }
         const data = result.data;
         statementRequest.current += 1;
-        // A transition keeps the old figures on screen until the new ones are ready.
         startTransition(() => {
-            setLoadedAccountId(selectedAccountId);
-            setProjection(data.monthly);
-            setRetrospective(data.retrospective);
-            setSalaryConfigs(data.salaryConfigs);
-            setTaxedIncomes(data.taxedIncomes);
-            setReconciledMonths(new Set(data.reconciledMonths));
+            setFailedAccountId(undefined);
+            setLoaded({ accountId: selectedAccountId, data });
             setStatementData({ account: selectedAccountId, month, rows: data.cardBreakdowns });
         });
     }, [selectedAccountId]);
     useEffect(() => { void loadPage(); }, [loadPage]);
     useDataRefresh(loadPage);
 
-    const needsCardBill = loadedAccountId === selectedAccountId
+    const needsCardBill = !!forecast
         && !!statementData && (statementData.account !== selectedAccountId || statementData.month !== selectedMonth);
     useEffect(() => {
         if (!needsCardBill) return;
@@ -469,13 +467,15 @@ export default function CashflowPage() {
                 onSelectMonth={setSelectedMonth}
                 reconciledMonths={reconciledMonths}
                 actualMonths={actualMonths}
-                addDisabled={!!selectedProjection?.isActual}
+                addDisabled={!forecast || !!selectedProjection?.isActual}
                 onAddItem={handleAddItem}
                 onManageItems={handleManageItems}
             />
 
             <div className="space-y-4 lg:space-y-6 max-w-360 mx-auto py-4 lg:py-8">
-                {loadFailed && <LoadError what="this account's forecast" stale={projection.length > 0} onRetry={loadPage} />}
+                {loadFailed && <LoadError what="this account's forecast" stale={!!forecast} onRetry={loadPage} />}
+                {!forecast && !loadFailed && <ChartsPageSkeleton />}
+                {forecast && <>
 
                 {/* Selected Month Banner */}
                 {selectedProjection && (
@@ -724,6 +724,7 @@ export default function CashflowPage() {
                         />
                     </Card>
                 </div>
+                </>}
             </div>
         </div>
     );

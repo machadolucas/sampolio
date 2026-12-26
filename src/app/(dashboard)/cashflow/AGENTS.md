@@ -24,7 +24,7 @@ Base UI combobox-backed Dropdown in the page header to switch between cash accou
 Horizontal scrollable strip of months from the account's start date through its planning horizon. Clicking a month selects it and scrolls to show details. The selected month uses the primary green fill and the current month uses the accent; **retrospective "actual" months** (real bank data, before the anchor) render with a dashed neutral border + a history icon (see "Retrospective" below).
 
 ### Retrospective (bank-actual past months)
-When the selected cash account is linked to a synced bank account, `getProjection` also returns `retrospective: MonthlyProjection[]` — up to 24 months **before** the forecast anchor, reconstructed **purely from real booked bank transactions** (no Sampolio forecast items). The page merges them as `displayMonths = [...retrospective, ...projection]` and feeds that to the strip, table, mobile cards, waterfall chart, and selected-month lookup.
+When the selected cash account is linked to a synced bank account, `getCashflowPage` also returns `retrospective: MonthlyProjection[]` — up to 24 months **before** the forecast anchor, reconstructed **purely from real booked bank transactions** (no Sampolio forecast items). The page merges them as `displayMonths = [...retrospective, ...projection]` and feeds that to the strip, table, mobile cards, waterfall chart, and selected-month lookup.
 - Each retrospective month has `isActual: true`; its line items have `source: 'bank-actual'`, grouped by merchant/counterparty.
 - Balances chain backward from the anchor, so the newest actual month flows continuously into the forecast's first month; the waterfall draws a **"Now"** boundary marker.
 - Actual months/line items are **read-only**: clicking a line deep-links to `/bank`; Add Income/Add Expense are disabled while an actual month is selected.
@@ -97,10 +97,10 @@ Every `openDrawer` from this page passes `accountId` (the page's own account pic
 
 ## Data Flow
 
-1. Page fetches projection data via `getProjection(accountId)` server action (returns `monthly` forecast + `retrospective` bank-actual past months + `salaryConfigs`/`taxedIncomes` for the Sankey's gross→deductions synthesis)
+1. `getCashflowPage(accountId, month)` returns forecast, retrospective, salary and taxed-income inputs, check-in months and card bills. `CashflowPage` keeps the result with its account id. Only a matching account can show figures during refresh or after failure. The picker stays available while a different forecast loads, with Add disabled until it arrives.
 2. Projection engine (`src/lib/projection.ts`) calculates monthly balances; `src/lib/retrospective.ts` reconstructs the past months from bank transactions
 3. Results displayed as charts and tables (`displayMonths = [...retrospective, ...monthly]`)
-4. Edits go through server actions → file writes → cache invalidation → `notifyDataChanged()`; the projection, reconciled-month badges and card-statement breakdowns each refetch through `useDataRefresh`
+4. Edits trigger `notifyDataChanged()`. The `useDataRefresh` subscription reloads the account. A month change alone only requests its card breakdowns.
 
 ### Injected read-only lines
 When the account is linked to a shared mortgage, a confirmed budget, a synced credit card, a cashflow-injecting spend goal, or an unreimbursed trip, `getProjection` injects **read-only** lines into the projection:

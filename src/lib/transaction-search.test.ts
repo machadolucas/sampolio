@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY_TRANSACTION_FILTERS as none, hasTransactionFilters, matchesTransaction } from './transaction-search';
+import { EMPTY_TRANSACTION_FILTERS as none, filtersForTransaction, hasTransactionFilters, matchesTransaction } from './transaction-search';
 
 const tx = { amount: -12.5, bookingDate: '2026-12-02', transactionDate: '2026-11-30', counterpartyName: 'KAHVILA Ääni', remittanceInfo: 'Korttiosto\nHelsinki', referenceNumber: '1234 5672' };
 const match = (over: Partial<typeof none>) => matchesTransaction(tx, { ...none, ...over });
@@ -31,5 +31,16 @@ describe('matchesTransaction', () => {
   it('knows when nothing was asked', () => {
     expect(hasTransactionFilters({ ...none, query: '  ' })).toBe(false);
     expect(hasTransactionFilters({ ...none, max: 0 })).toBe(true);
+  });
+});
+
+describe('filtersForTransaction', () => {
+  it('reveals a linked purchase while preserving each compatible filter', () => {
+    const filters = { ...none, from: '2026-12-01', to: '2026-11-30', min: 13, max: 14, direction: 'in' as const, query: 'ääni' };
+    const compatible = filtersForTransaction(tx, filters);
+    expect(compatible).toEqual({ ...none, to: '2026-11-30', max: 14, query: 'ääni' });
+    expect(matchesTransaction(tx, compatible)).toBe(true);
+    expect(filtersForTransaction(tx, { ...compatible, query: 'other', max: 0, direction: 'out' }))
+      .toEqual({ ...none, to: '2026-11-30', direction: 'out' });
   });
 });

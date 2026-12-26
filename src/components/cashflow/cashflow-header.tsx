@@ -103,6 +103,9 @@ export function CashflowHeader({
   const demoMasked = useAppContext()?.demoMasked ?? false;
   const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
   const balance = accountBalances.get(selectedAccountId);
+  const addTooltip = addDisabled && months.length > 0
+    ? "Past months show real bank data and cannot be edited"
+    : undefined;
   const balanceLabel = (id: string) => {
     const b = accountBalances.get(id);
     const acct = accounts.find((a) => a.id === id);
@@ -173,11 +176,7 @@ export function CashflowHeader({
               outlined
               className="flex-1 sm:flex-none"
               disabled={addDisabled}
-              tooltip={
-                addDisabled
-                  ? "Past months show real bank data and cannot be edited"
-                  : undefined
-              }
+              tooltip={addTooltip}
               onClick={() => onAddItem("income")}
             />
             <Button
@@ -188,11 +187,7 @@ export function CashflowHeader({
               outlined
               className="flex-1 sm:flex-none"
               disabled={addDisabled}
-              tooltip={
-                addDisabled
-                  ? "Past months show real bank data and cannot be edited"
-                  : undefined
-              }
+              tooltip={addTooltip}
               onClick={() => onAddItem("expense")}
             />
             <Button

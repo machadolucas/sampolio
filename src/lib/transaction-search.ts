@@ -59,3 +59,13 @@ export function matchesTransaction(tx: Searchable, f: TransactionFilters): boole
   if (amount && (cents / 100).toFixed(2).startsWith(amount)) return true;
   return matchesWords(query, [tx.counterpartyName, tx.remittanceInfo, tx.note, tx.referenceNumber?.replace(/\s/g, '')]);
 }
+
+/** A deep link only clears the independent ledger filters that hide its target. */
+export function filtersForTransaction(tx: Searchable, filters: TransactionFilters): TransactionFilters {
+  const result = { ...EMPTY_TRANSACTION_FILTERS };
+  for (const key of Object.keys(filters) as (keyof TransactionFilters)[]) {
+    const condition = { [key]: filters[key] };
+    if (matchesTransaction(tx, { ...EMPTY_TRANSACTION_FILTERS, ...condition })) Object.assign(result, condition);
+  }
+  return result;
+}

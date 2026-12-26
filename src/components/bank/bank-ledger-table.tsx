@@ -31,7 +31,8 @@ import { AddToBudgetDialog } from "@/components/bank/add-to-budget-dialog";
 import { TransactionToolbar } from "@/components/bank/transaction-toolbar";
 import type { BankPageBudget } from "@/lib/actions/bank-page";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
-import { EMPTY_TRANSACTION_FILTERS, hasTransactionFilters, matchesTransaction, type TransactionFilters } from "@/lib/transaction-search";
+import { useReducedMotion } from "@/lib/hooks/use-reduced-motion";
+import { EMPTY_TRANSACTION_FILTERS, filtersForTransaction, hasTransactionFilters, matchesTransaction, type TransactionFilters } from "@/lib/transaction-search";
 import { BankRepaymentDialog } from "@/components/split/bank-repayment-dialog";
 import type { BankSplitMatch } from "@/lib/bank-split-match";
 import type {
@@ -188,7 +189,9 @@ export function BankLedgerTable({
     {},
   );
   const isDesktop = !useIsMobile();
+  const reducedMotion = useReducedMotion();
   const [filters, setFilters] = useState<TransactionFilters>(EMPTY_TRANSACTION_FILTERS);
+  const [filtersAdjusted, setFiltersAdjusted] = useState(false);
   const [visibleMonths, setVisibleMonths] = useState(INITIAL_MONTHS);
   const [visibleRows, setVisibleRows] = useState(INITIAL_ROWS);
   // "Split this" — quick-add split dialog prefilled from a spend transaction.
@@ -288,23 +291,21 @@ export function BankLedgerTable({
   // explicitly referenced scroll viewport nears
   // its end. Listener re-binds per selected account via the transactions dep.
   const desktopScrollRef = useRef<HTMLDivElement | null>(null);
-  const visibleRowsRef = useRef(visibleRows);
-  visibleRowsRef.current = visibleRows;
+  const hasMoreRows = visibleRows < filtered.length;
   useEffect(() => {
     const scroller = desktopScrollRef.current;
-    if (!scroller) return;
+    if (!scroller || !hasMoreRows) return;
     const onScroll = () => {
       if (
         scroller.scrollTop + scroller.clientHeight <
         scroller.scrollHeight - 300
       )
         return;
-      if (visibleRowsRef.current >= filtered.length) return;
       setVisibleRows((v) => Math.min(v + ROWS_STEP, filtered.length));
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
     return () => scroller.removeEventListener("scroll", onScroll);
-  }, [transactions, filtered.length, demoMasked, isDesktop]);
+  }, [transactions, filtered.length, hasMoreRows, demoMasked, isDesktop]);
 
   // Mobile infinite scroll: auto-load older months when the sentinel below the
   // list enters the viewport (the mobile list scrolls with the page, not an
@@ -328,91 +329,73 @@ export function BankLedgerTable({
     // reports intersection *changes*.
   }, [byMonth.length, visibleMonths, isDesktop]);
 
-  // Deep-link highlight (?tx=): scroll + flash the matching row on both the
-  // mobile list and the desktop table, expanding whichever is visible and
-  // paging/loading-more months as needed. Runs once per highlightTxId value —
-  // completion (not entry) marks `highlightedOnceRef`, so React 18 dev-mode's
-  // mount→cleanup→mount double-invoke (which cancels the first run's pending
-  // timeout) doesn't leave the second, kept invocation bailing out early
-  // before the scroll/flash/URL-strip ever actually runs.
-  const highlightedOnceRef = useRef<string | undefined>(undefined);
+  // Reveal and expand a deep-linked transaction, including links opened from
+  // global search while the same ledger still has active filters.
   useEffect(() => {
-    if (!highlightTxId) {
-      // Param consumed/cleared — allow a later navigation to the same tx to
-      // trigger a fresh highlight.
-      highlightedOnceRef.current = undefined;
-      return;
-    }
-    if (highlightedOnceRef.current === highlightTxId) return;
+    if (!highlightTxId) return;
+    const requestUrl = new URL(window.location.href);
+    if (requestUrl.searchParams.get("tx") !== highlightTxId) return;
+    // On the way from All accounts to one account, the old list also has the row.
+    const requestedAccount = requestUrl.searchParams.get("account");
+    if (requestedAccount && requestedAccount !== linkedAccountId) return;
     const tx = transactions.find((t) => t.id === highlightTxId);
     if (!tx) return;
 
-    const ym = txDisplayDate(tx).slice(0, 7);
-    const monthIdx = byMonth.findIndex(([m]) => m === ym);
-    if (monthIdx >= 0 && monthIdx >= visibleMonths)
-      setVisibleMonths(monthIdx + 1);
-    setExpandedMobile((m) => ({ ...m, [tx.id]: true }));
-
+    const stillCurrent = (url: URL) =>
+      url.pathname === requestUrl.pathname && url.searchParams.get("tx") === highlightTxId &&
+      url.searchParams.get("account") === requestedAccount;
     const idx = filtered.findIndex((t) => t.id === highlightTxId);
-    if (idx >= 0) setVisibleRows((v) => Math.max(v, idx + 1 + ROWS_STEP / 2));
-    setExpanded((prev) => {
-      const base =
-        prev && typeof prev === "object" && !Array.isArray(prev)
-          ? (prev as DataTableExpandedRows)
-          : {};
-      return { ...base, [tx.id]: true };
-    });
 
-    // Give the state updates above (month/page reveal) a tick to render before
-    // locating the row in the DOM. Both the mobile <li> and the desktop <tr>
-    // carry the same `bank-tx-row-{id}` class — only one is ever laid out
-    // (the other is `display:none` via the lg breakpoint), so `offsetParent`
-    // picks the visible one. Polls briefly (rather than a single fixed delay)
-    // since the DataTable's own re-render after expanding/paging can lag a
-    // tick behind our state update. The URL strip (router.replace) happens
-    // only once this settles — calling it immediately, while Next's App
-    // Router is still reconciling the just-completed hard navigation, can
-    // get silently dropped/overwritten.
-    let cancelled = false;
+    // Paging and expansion have to commit before the browser can find the row.
+    // Cancel both stages if the route or target changes between frames.
     let attempts = 0;
-    const finish = () => {
-      if (cancelled) return;
-      highlightedOnceRef.current = highlightTxId;
-      router.replace(`/bank?account=${linkedAccountId}`, { scroll: false });
-    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const tryScroll = () => {
-      if (cancelled) return;
-      const nodes = document.querySelectorAll(`.bank-tx-row-${tx.id}`);
-      let el: HTMLElement | null = null;
-      nodes.forEach((n) => {
-        if (!el && (n as HTMLElement).offsetParent !== null)
-          el = n as HTMLElement;
-      });
-      if (el) {
-        (el as HTMLElement).scrollIntoView({
-          block: "center",
-          behavior: "smooth",
-        });
-        (el as HTMLElement).classList.add("flash-highlight");
-        setTimeout(
-          () => (el as HTMLElement).classList.remove("flash-highlight"),
-          2000,
-        );
-        finish();
+      const url = new URL(window.location.href);
+      if (!stillCurrent(url)) return;
+      const row = Array.from(document.getElementsByClassName(`bank-tx-row-${tx.id}`))
+        .find((element): element is HTMLElement => element instanceof HTMLElement && element.offsetParent !== null);
+      if (!row) {
+        attempts += 1;
+        if (attempts < 30) timer = setTimeout(tryScroll, 100);
         return;
       }
-      attempts += 1;
-      if (attempts < 30) setTimeout(tryScroll, 100);
-      else finish(); // give up finding the row, but still clean up the URL
+      row.scrollIntoView({ block: "center", behavior: reducedMotion ? "instant" : "smooth" });
+      if (!reducedMotion) {
+        row.classList.add("flash-highlight");
+        row.addEventListener("animationend", () => row.classList.remove("flash-highlight"), { once: true });
+      }
+      url.searchParams.delete("tx");
+      window.history.replaceState(null, "", url);
     };
-    const t0 = setTimeout(tryScroll, 100);
+    let frame = requestAnimationFrame(() => {
+      if (!stillCurrent(new URL(window.location.href))) return;
+      if (idx === -1) {
+        setFilters(filtersForTransaction(tx, filters));
+        setFiltersAdjusted(true);
+        return;
+      }
 
+      const ym = txDisplayDate(tx).slice(0, 7);
+      const monthIdx = byMonth.findIndex(([m]) => m === ym);
+      setVisibleMonths((count) => Math.max(count, monthIdx + 1));
+      setExpandedMobile((m) => ({ ...m, [tx.id]: true }));
+
+      setVisibleRows((v) => Math.max(v, idx + 1 + ROWS_STEP / 2));
+      setExpanded((prev) => {
+        const base =
+          prev && typeof prev === "object" && !Array.isArray(prev)
+            ? (prev as DataTableExpandedRows)
+            : {};
+        return { ...base, [tx.id]: true };
+      });
+      frame = requestAnimationFrame(tryScroll);
+    });
     return () => {
-      cancelled = true;
-      clearTimeout(t0);
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [highlightTxId, transactions]);
+  }, [byMonth, filtered, filters, highlightTxId, isDesktop, linkedAccountId, reducedMotion, transactions]);
 
   if (transactions.length === 0) {
     return (
@@ -605,12 +588,18 @@ export function BankLedgerTable({
         filters={filters}
         onChange={(next) => {
           setFilters(next);
+          setFiltersAdjusted(false);
           setVisibleMonths(INITIAL_MONTHS);
           setVisibleRows(INITIAL_ROWS);
         }}
         matches={filtered.length}
         total={transactions.length}
       />
+      {filtersAdjusted && (
+        <p role="status" className="mb-3 text-xs text-muted-foreground">
+          Filters adjusted to show the linked transaction.
+        </p>
+      )}
 
       {/* Desktop: full DataTable — infinite scroll (rows revealed as the inner
           scroll area approaches its end) instead of a paginator. All data is
@@ -675,7 +664,7 @@ export function BankLedgerTable({
           />
         </DataTable>
         <p className="px-1 text-xs text-muted-foreground text-right mt-2">
-          {visibleRows < filtered.length
+          {hasMoreRows
             ? `Showing ${Math.min(visibleRows, filtered.length)} of ${filtered.length} — scroll for more`
             : `${filtered.length} transactions`}
         </p>
