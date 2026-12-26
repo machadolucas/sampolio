@@ -79,7 +79,8 @@ describe('monthly check-in actions', () => {
   it('rejects invalid batches and future months before a transaction', async () => {
     const debt: CheckInEntry = { ...cash, entityType: 'debt' };
     for (const batch of [[], [cash, cash], [{ ...cash, entityId: '' }], [{ ...cash, actualBalance: NaN }],
-      [{ ...cash, installmentAmount: 12 }], [{ ...debt, actualBalance: -1 }], [{ ...debt, remainingInstallments: 1.5 }]]) {
+      [{ ...cash, installmentAmount: 12 }], [{ ...debt, actualBalance: -1 }],
+      [{ ...cash, entityType: 'receivable' as const, actualBalance: -1 }], [{ ...debt, remainingInstallments: 1.5 }]]) {
       expect((await saveMonthlyCheckIn(month, batch)).success).toBe(false);
     }
     for (const date of ['2025-13', addMonths(month, 1)]) {

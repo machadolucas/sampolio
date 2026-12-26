@@ -505,7 +505,8 @@ keeps its first row for a duplicate month. The entity calculations anchor on
 - **Receivables** (`calculateReceivableProjection`): monthly interest =
   `annualInterestRate/100/12` when `hasInterest`; a month uses the recorded repayments
   if any. Expected repayments apply only from the requested forecast start onward.
-  The balance floors at 0 and the projection stops when repaid.
+  The balance floors at 0 and the projection stops when repaid. Model the deposit
+  separately in Cashflow to include that income in projected cash.
 - **Debts** (`calculateDebtAmortization`): anchor resolved with `negate = true` (debt
   snapshots are stored negative). Rate via `getEffectiveRate`: `none` → 0, `fixed` →
   `fixedInterestRate`, variable → most recent `DebtReferenceRate` at/before the month +
@@ -650,8 +651,14 @@ available-type balance) is never written at all — the previous anchor stays (s
      `initialPrincipal` plus any supplied terms. Debt snapshots store negative
      expected and actual values. `originalPrincipal` keeps the first pre-check-in
      principal for `getDebtOriginalPrincipal` in `src/lib/debt-utils.ts`.
-     Receivable reads in `src/lib/db/receivables.ts` recompute the displayed balance
-     from original principal and repayments. Receivable forecasts use the snapshot.
+   - For money owed to you, enter a nonnegative opening. `receivableBalanceAt`
+     in `src/lib/receivable-balance.ts` takes the latest manual opening between
+     the start and the requested month, or the original principal. It subtracts
+     only recorded repayments from that opening month through the requested month
+     in cents. The balance is zero before the start and cannot fall below zero.
+     Modeled interest and expected payments belong to the forecast. For a past
+     month end, `computeWealthHistory` prefers the following month's confirmed
+     opening when available and otherwise uses the recorded balance for that month.
 
 ### What a snapshot does to each projection
 

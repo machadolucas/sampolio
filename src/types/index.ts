@@ -494,7 +494,7 @@ export interface Receivable {
   description?: string;
   currency: Currency;
   initialPrincipal: number;
-  currentBalance: number; // Calculated: initialPrincipal - sum(repayments)
+  currentBalance: number; // Current opening anchor less recorded repayments through this month
   note?: string;
   // Optional interest model
   hasInterest: boolean;
@@ -519,6 +519,13 @@ export interface ReceivableRepayment {
   createdAt: string;
 }
 
+/** Read-only drawer detail. Opening month is null when using original principal. */
+export interface ReceivableDetail extends Receivable {
+  repayments: ReceivableRepayment[];
+  openingMonth: YearMonth | null;
+  hasCheckIns: boolean;
+}
+
 export interface CreateReceivableRequest {
   name: string;
   description?: string;
@@ -533,10 +540,11 @@ export interface CreateReceivableRequest {
 
 export interface UpdateReceivableRequest extends Partial<CreateReceivableRequest> {
   isArchived?: boolean;
-  currentBalance?: number;
 }
 
 export interface CreateRepaymentRequest {
+  currency?: Currency; // Verify the form still matches its parent. Never persisted.
+  description?: string;
   date: YearMonth;
   amount: number;
   note?: string;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeWealthHistory, netWorthChangeSinceLastMonth, type WealthHistoryInputs } from './wealth-history';
-import { createMockAccount, createMockDebt, createMockInvestment, createMockSnapshot } from '@/test/mocks';
+import { createMockAccount, createMockDebt, createMockInvestment, createMockReceivable, createMockRepayment, createMockSnapshot } from '@/test/mocks';
 
 const CURRENT = '2026-06';
 const base = (over: Partial<WealthHistoryInputs> = {}): WealthHistoryInputs => ({
@@ -57,6 +57,34 @@ describe('computeWealthHistory', () => {
     });
     // March: neither exists yet. April: the loan. May: the fund too, and the check-in's lower debt.
     expect(summary(inputs)).toEqual([['2026-03', 1000, false], ['2026-04', 900, false], ['2026-05', 1220, false]]);
+  });
+
+  it('uses posted receivable repayments between confirmed closings', () => {
+    const receivable = createMockReceivable({ startDate: '2026-02', initialPrincipal: 1000, expectedMonthlyRepayment: 150 });
+    const loanOpening = (yearMonth: string, actualBalance: number) => createMockSnapshot({
+      entityType: 'receivable', entityId: receivable.id, source: 'manual', yearMonth, actualBalance,
+    });
+    const payment = (date: string, amount: number) => createMockRepayment({ receivableId: receivable.id, date, amount });
+    const inputs = base({
+      accounts: [everyday],
+      receivables: [receivable],
+      receivableRepayments: {
+        [receivable.id]: [payment('2026-02', 100), payment('2026-04', 50), payment('2026-05', 40), payment('2026-06', 70)],
+      },
+      snapshots: [
+        ...['2026-02', '2026-03', '2026-04', '2026-05', '2026-06'].map(month => cashSnapshot(month, 1000)),
+        loanOpening('2026-02', 1000), loanOpening('2026-04', 720), loanOpening('2026-06', 600),
+      ],
+    });
+
+    const rows = computeWealthHistory(inputs, CURRENT);
+    expect(rows.map(row => [row.yearMonth, row.receivablesTotal, row.netWorth, row.estimated])).toEqual([
+      ['2026-01', 0, 1000, false],
+      ['2026-02', 900, 1900, false],
+      ['2026-03', 720, 1720, false],
+      ['2026-04', 670, 1670, false],
+      ['2026-05', 600, 1600, false],
+    ]);
   });
 
   it('adds the split position and the member’s home equity', () => {

@@ -22,6 +22,7 @@ import {
 } from "@/lib/db/budgets";
 import { createTrip } from "@/lib/db/trips";
 import { createGoal } from "@/lib/db/goals";
+import { createReceivable, createRepayment } from "@/lib/db/receivables";
 import { createBalanceSnapshot } from "@/lib/db/reconciliation";
 import { createMortgage } from "@/lib/db/shared-mortgages";
 import { createSplitGroup, addExpense, bulkImportExpenses } from "@/lib/db/split-groups";
@@ -120,6 +121,11 @@ async function seed() {
     );
     if (index === 1) bankUserId = extra.id;
   }
+  const loan = await createReceivable(alex.id, {
+    name: "Synthetic loan to Sam", currency: "EUR", initialPrincipal: 1000, startDate: start, expectedMonthlyRepayment: 50,
+  });
+  await createRepayment(alex.id, loan.id, { date: start, amount: 100 });
+  await createBalanceSnapshot(alex.id, "receivable", loan.id, month, 900, 600);
   const account = await createAccount(alex.id, {
     name: "Everyday account",
     currency: "EUR",

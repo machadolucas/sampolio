@@ -147,6 +147,13 @@ export async function cachedGetAccounts(userId: string) {
 }
 ```
 
+`cachedGetWealthData` and the receivable balance readers pass the current month into
+the cache key and include the reconciliation and receivables tags. In `receivables.ts`,
+`readPortfolio` groups payments and check-ins by parent in one read per table.
+`createRepayment` checks the active parent, currency when supplied, and month in
+the write transaction. Changing currency with recorded history or moving the start
+past a repayment or check-in is rejected by `updateReceivable`.
+
 A reader that background work reaches (projections, spending) is exported through
 `backgroundSafe(cachedFn, directFn)` (`read-mode.ts`): `'use cache'` throws outside a request, so
 inside `withoutCache()` it reads the database directly.

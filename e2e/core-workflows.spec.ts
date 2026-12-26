@@ -531,3 +531,38 @@ test('a delayed failed read shows loading then recovery without inventing an emp
     page.getByText('Synthetic reserve', { exact: true }),
   ).toBeVisible();
 });
+
+test('receivables use the confirmed opening and keep a recorded repayment after reload', async ({ page }) => {
+  await page.goto('/overview');
+  const details = page.getByRole('button', { name: 'Receivables: view details', exact: true });
+  const tile = page.locator('[data-slot="card"]').filter({ has: details }).locator('[data-slot="kpi-value"]');
+  await expect(tile).toHaveText('€600,00');
+  await details.click();
+  const list = page.getByRole('dialog').filter({ hasText: 'Synthetic loan to Sam' });
+  await expect(list).toContainText(/€600,00 remaining.*check-in/);
+  await list.getByRole('button', { name: 'Record repayment for Synthetic loan to Sam' }).click();
+  const form = page.getByRole('dialog', { name: 'Record repayment', exact: true });
+  await expect(form).toContainText('Track the deposit separately');
+  await form.getByLabel('Amount Received').fill('100,25');
+  const description = `Synthetic payment ${test.info().project.name}`;
+  await form.getByLabel('Description (optional)').fill(description);
+  await expectAccessibleModal(page);
+  expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('repayment-entry.png') });
+  await form.getByRole('button', { name: 'Record repayment', exact: true }).click();
+  await expect(form).toBeHidden();
+  await expect(list).toContainText('€499,75 remaining');
+  await page.reload();
+  await expect(tile).toHaveText('€499,75');
+  await details.click();
+  await list.getByRole('button', { name: 'Show Repayments' }).click();
+  const payment = list.getByRole('listitem').filter({ hasText: description });
+  await expect(payment).toContainText('€100,25');
+  await expectAccessibleModal(page);
+  expect(await list.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('repayment-history.png') });
+  await payment.getByRole('button', { name: /^Delete .*repayment/ }).click();
+  await page.getByRole('alertdialog', { name: 'Delete this repayment?' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(list).toContainText('€600,00 remaining');
+  await expect(payment).toHaveCount(0);
+});

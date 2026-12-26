@@ -9,17 +9,18 @@
  *  - a bank-sync snapshot for M carries `monthStartBalance` (the end of M−1), and
  *    its live balance stands in for the end of M when nothing better exists.
  *
- * Between known points the last confirmed value carries forward, exactly like
- * the current totals do. A cash account carries its first known balance
- * backward too (the money existed before it was tracked); investments, money
- * owed and debts count from their start month. Months that needed a guess for
- * cash are flagged `estimated`.
+ * Between known points the last confirmed value carries forward. A cash
+ * account carries its first known balance backward too (the money existed
+ * before it was tracked). Investments, receivables and debts count from their
+ * start month. Without a confirmed closing balance, receivables apply posted
+ * repayments. Months that needed a guess for cash are flagged `estimated`.
  *
  * Not covered: credit-card debt (its past level was never stored, so callers
  * must compare without it) and archived entities.
  */
 
 import { addMonths } from '@/lib/projection';
+import { receivableBalanceAt, receivableOpeningBalance } from '@/lib/receivable-balance';
 import type {
   BalanceSnapshot,
   Debt,
@@ -29,6 +30,7 @@ import type {
   MonthlyProjection,
   MortgageProjectionMonth,
   Receivable,
+  ReceivableRepayment,
   WealthProjectionMonth,
   YearMonth,
 } from '@/types';
@@ -45,6 +47,7 @@ export interface WealthHistoryInputs {
   accounts: Pick<FinancialAccount, 'id' | 'name' | 'startingBalance' | 'startingDate'>[];
   investments: Pick<InvestmentAccount, 'id' | 'name' | 'startingValuation' | 'valuationDate'>[];
   receivables: Pick<Receivable, 'id' | 'name' | 'initialPrincipal' | 'startDate'>[];
+  receivableRepayments?: Record<string, ReceivableRepayment[]>;
   debts: Pick<Debt, 'id' | 'name' | 'initialPrincipal' | 'originalPrincipal' | 'startDate'>[];
   snapshots: BalanceSnapshot[];
   /** Bank-actual past months per cash account id. */
@@ -121,11 +124,15 @@ export function computeWealthHistory(
     if (!points.has(opening)) points.set(opening, entity.startingValuation);
     return { entity, points, start: entity.valuationDate };
   });
+  const receivableSnapshots = Map.groupBy(snapshots.filter(s => s.entityType === 'receivable'), s => s.entityId);
   const receivables = inputs.receivables.map((entity) => {
-    const points = snapshotPoints(snapshots, 'receivable', entity.id, current);
-    const opening = addMonths(entity.startDate, -1);
-    if (!points.has(opening)) points.set(opening, entity.initialPrincipal);
-    return { entity, points, start: entity.startDate };
+    const snapshots = receivableSnapshots.get(entity.id) ?? [];
+    const confirmedOpenings = new Map<YearMonth, number>();
+    for (const snapshot of snapshots) {
+      const opening = receivableOpeningBalance(entity, snapshot);
+      if (opening !== null) confirmedOpenings.set(snapshot.yearMonth, opening);
+    }
+    return { entity, snapshots, confirmedOpenings, repayments: inputs.receivableRepayments?.[entity.id] ?? [] };
   });
   const debts = inputs.debts.map((entity) => {
     const points = snapshotPoints(snapshots, 'debt', entity.id, current);
@@ -153,8 +160,13 @@ export function computeWealthHistory(
     const investmentsBreakdown = investments.map(({ entity, points, start }) => ({
       accountId: entity.id, name: entity.name, valuation: startedValue(points, start, month),
     }));
-    const receivablesBreakdown = receivables.map(({ entity, points, start }) => ({
-      receivableId: entity.id, name: entity.name, balance: startedValue(points, start, month),
+    const nextMonth = addMonths(month, 1);
+    const receivablesBreakdown = receivables.map(({ entity, snapshots, confirmedOpenings, repayments }) => ({
+      receivableId: entity.id,
+      name: entity.name,
+      balance: month < entity.startDate
+        ? 0
+        : confirmedOpenings.get(nextMonth) ?? receivableBalanceAt(entity, repayments, snapshots, month).currentBalance,
     }));
     const debtsBreakdown = debts.map(({ entity, points, start }) => ({
       debtId: entity.id, name: entity.name, principal: startedValue(points, start, month),

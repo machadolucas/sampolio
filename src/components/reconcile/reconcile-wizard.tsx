@@ -451,7 +451,7 @@ function CheckInForm({
                                                         <InputNumber
                                                             aria-label={`Opening balance for ${entity.name}`}
                                                             disabled={isSaving}
-                                                            min={entity.entityType === 'debt' ? 0 : undefined}
+                                                            min={entity.entityType === 'debt' || entity.entityType === 'receivable' ? 0 : undefined}
                                                             value={entity.actualBalance}
                                                             onValueChange={(e) => handleActualBalanceChange(entity, e.value ?? null)}
                                                             mode="currency"

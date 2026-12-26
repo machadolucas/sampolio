@@ -3,7 +3,9 @@
 import { z } from 'zod';
 import { CURRENCY_VALUES } from '@/lib/constants';
 import { auth } from '@/lib/auth';
+import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
 import {
+  ReceivableConflictError,
   createReceivable as dbCreateReceivable,
   updateReceivable as dbUpdateReceivable,
   deleteReceivable as dbDeleteReceivable,
@@ -11,15 +13,16 @@ import {
   deleteRepayment as dbDeleteRepayment,
 } from '@/lib/db/receivables';
 import {
+  cachedGetReceivableDetails,
   cachedGetReceivables,
   cachedGetReceivableById,
   cachedGetRepayments,
 } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
-import type { ApiResponse, Receivable, ReceivableRepayment, Deleted } from '@/types';
+import type { ApiResponse, Receivable, ReceivableDetail, ReceivableRepayment, Deleted } from '@/types';
 
 const createReceivableSchema = z.object({
-  name: z.string().min(1, 'Name is required'),
+  name: z.string().trim().min(1, 'Name is required'),
   description: z.string().optional(),
   currency: z.enum(CURRENCY_VALUES),
   initialPrincipal: z.number().positive('Initial principal must be positive'),
@@ -27,7 +30,7 @@ const createReceivableSchema = z.object({
   hasInterest: z.boolean().optional(),
   annualInterestRate: z.number().min(0).max(100).optional(),
   expectedMonthlyRepayment: z.number().min(0).optional(),
-  startDate: z.string().regex(/^\d{4}-\d{2}$/, 'Invalid date format (YYYY-MM)'),
+  startDate: yearMonthSchema,
 });
 
 const updateReceivableSchema = createReceivableSchema.partial().extend({
@@ -35,16 +38,28 @@ const updateReceivableSchema = createReceivableSchema.partial().extend({
 });
 
 const createRepaymentSchema = z.object({
-  date: z.string().regex(/^\d{4}-\d{2}$/, 'Invalid date format (YYYY-MM)'),
+  date: yearMonthSchema,
+  currency: z.enum(CURRENCY_VALUES).optional(),
   amount: z.number().positive('Amount must be positive'),
   description: z.string().optional(),
   note: z.string().optional(),
-  linkedAccountId: z.string().optional(),
+  linkedAccountId: idSchema.optional(),
 });
 
 // ============================================================
 // RECEIVABLES ACTIONS
 // ============================================================
+
+export async function getReceivableDetails(): Promise<ApiResponse<ReceivableDetail[]>> {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    return { success: true, data: await cachedGetReceivableDetails(session.user.id) };
+  } catch (error) {
+    console.error('Get receivable details error:', error);
+    return { success: false, error: 'Failed to load receivables and repayments.' };
+  }
+}
 
 export async function getReceivables(): Promise<ApiResponse<Receivable[]>> {
   try {
@@ -114,7 +129,13 @@ export async function updateReceivable(
     }
 
     const validated = updateReceivableSchema.parse(data);
-    const receivable = await dbUpdateReceivable(session.user.id, receivableId, validated);
+    // An explicit empty string / zero crosses the server-action boundary.
+    // Normalize only fields present in the patch so archive toggles retain terms.
+    if (validated.description === '') validated.description = undefined;
+    if (validated.note === '') validated.note = undefined;
+    if (validated.expectedMonthlyRepayment === 0) validated.expectedMonthlyRepayment = undefined;
+    if (validated.hasInterest === false) validated.annualInterestRate = undefined;
+    const receivable = await dbUpdateReceivable(session.user.id, idSchema.parse(receivableId), validated);
 
     if (!receivable) {
       return { success: false, error: 'Receivable not found' };
@@ -126,6 +147,7 @@ export async function updateReceivable(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof ReceivableConflictError) return { success: false, error: error.message };
     console.error('Update receivable error:', error);
     return { success: false, error: 'Failed to update receivable' };
   }
@@ -138,7 +160,9 @@ export async function deleteReceivable(receivableId: string): Promise<ApiRespons
       return { success: false, error: 'Unauthorized' };
     }
 
+    if (!idSchema.safeParse(receivableId).success) return { success: false, error: 'Invalid receivable.' };
     const undoId = await dbDeleteReceivable(session.user.id, receivableId);
+    if (!undoId) return { success: false, error: 'Receivable not found.' };
     updateTag(`user:${session.user.id}:receivables`);
     return { success: true, data: { undoId } };
   } catch (error) {
@@ -179,7 +203,7 @@ export async function createRepayment(
     }
 
     const validated = createRepaymentSchema.parse(data);
-    const repayment = await dbCreateRepayment(session.user.id, receivableId, validated);
+    const repayment = await dbCreateRepayment(session.user.id, idSchema.parse(receivableId), validated);
 
     updateTag(`user:${session.user.id}:receivable:${receivableId}:repayments`);
     updateTag(`user:${session.user.id}:receivables`);
@@ -188,6 +212,7 @@ export async function createRepayment(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof ReceivableConflictError) return { success: false, error: error.message };
     console.error('Create repayment error:', error);
     return { success: false, error: 'Failed to create repayment' };
   }
@@ -203,7 +228,11 @@ export async function deleteRepayment(
       return { success: false, error: 'Unauthorized' };
     }
 
+    if (!idSchema.safeParse(receivableId).success || !idSchema.safeParse(repaymentId).success) {
+      return { success: false, error: 'Invalid repayment.' };
+    }
     const undoId = await dbDeleteRepayment(session.user.id, receivableId, repaymentId);
+    if (!undoId) return { success: false, error: 'Repayment not found.' };
     updateTag(`user:${session.user.id}:receivable:${receivableId}:repayments`);
     updateTag(`user:${session.user.id}:receivables`);
     return { success: true, data: { undoId } };

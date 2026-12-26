@@ -122,7 +122,8 @@ const entriesSchema = z.array(z.object({
   installmentAmount: z.number().nonnegative().optional(),
 }).refine(entry => entry.entityType === 'debt'
   ? entry.actualBalance >= 0 && entry.expectedBalance >= 0
-  : entry.remainingInstallments === undefined && entry.installmentAmount === undefined,
+  : entry.remainingInstallments === undefined && entry.installmentAmount === undefined
+    && (entry.entityType !== 'receivable' || entry.actualBalance >= 0),
 )).min(1).refine(rows => new Set(rows.map(r => snapshotEntityKey(r.entityType, r.entityId))).size === rows.length);
 
 export async function saveMonthlyCheckIn(yearMonth: YearMonth, entries: CheckInEntry[]): Promise<ApiResponse<null>> {

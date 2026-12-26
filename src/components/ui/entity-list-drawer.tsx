@@ -7,16 +7,19 @@ import { Dialog, useDialogDraft } from '@/components/ui/dialog';
 import { Sidebar } from '@/components/ui/sheet';
 import { InputText } from '@/components/ui/input-text';
 import { InputNumber } from '@/components/ui/input-number';
+import { MonthPicker as MonthInput } from '@/components/ui/date-picker';
 import { InputTextarea } from '@/components/ui/input-textarea';
 import { Dropdown } from '@/components/ui/dropdown';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ProgressSpinner } from '@/components/ui/progress-spinner';
 import { Message } from '@/components/ui/message';
+import { LoadError } from '@/components/ui/load-error';
 import { Tooltip } from '@/components/ui/tooltip';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
-import { MdAccountBalanceWallet, MdBarChart, MdGroup, MdCreditCard, MdAdd, MdCheck, MdInfo, MdVisibility, MdVisibilityOff } from 'react-icons/md';
+import { MdAccountBalanceWallet, MdBarChart, MdGroup, MdCreditCard, MdAdd, MdCheck, MdDelete, MdInfo, MdVisibility, MdVisibilityOff } from 'react-icons/md';
 import { formatCurrency, formatDate, formatYearMonth, formatRate, CURRENCIES, FREQUENCIES, PLANNING_HORIZONS } from '@/lib/constants';
 import { getCurrentYearMonth, addMonths } from '@/lib/projection';
+import { isYearMonth } from '@/lib/safe-id';
 import { getDebtPayoffInfo, getDebtOriginalPrincipal } from '@/lib/debt-utils';
 import { calculateDebtAmortization } from '@/lib/wealth-projection';
 import { DebtProgressCard } from '@/components/ui/debt-progress-card';
@@ -44,11 +47,10 @@ import {
     deleteContribution,
 } from '@/lib/actions/investments';
 import {
-    getReceivables,
+    getReceivableDetails,
     createReceivable,
     updateReceivable,
     deleteReceivable as deleteReceivableAction,
-    getRepayments,
     createRepayment,
     deleteRepayment as deleteRepaymentAction,
 } from '@/lib/actions/receivables';
@@ -70,8 +72,7 @@ import type {
     FinancialAccount,
     InvestmentAccount,
     InvestmentContribution,
-    Receivable,
-    ReceivableRepayment,
+    ReceivableDetail,
     Debt,
     DebtReferenceRate,
     DebtExtraPayment,
@@ -374,7 +375,24 @@ function ContributionForm({ investmentId, contribution, currency, onSave, onCanc
     );
 }
 
-function ReceivableForm({ receivable, onSave, onCancel }: { receivable: Receivable | null; onSave: () => void; onCancel: () => void; }) {
+type ReceivableFormCallbacks = {
+    isSaving: boolean;
+    onSavingChange: (saving: boolean) => void;
+    onSave: () => void;
+    onCancel: () => void;
+};
+
+function describeReceivableBalance(receivable: ReceivableDetail, currentMonth: string) {
+    if (isYearMonth(receivable.startDate) && receivable.startDate > currentMonth) {
+        return `Starts ${formatYearMonth(receivable.startDate)}`;
+    }
+    const remaining = `${formatCurrency(receivable.currentBalance, receivable.currency)} remaining`;
+    return receivable.openingMonth
+        ? `${remaining} · Based on the ${formatYearMonth(receivable.openingMonth)} check-in`
+        : `${remaining} · Based on the original amount and recorded repayments`;
+}
+
+function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel }: ReceivableFormCallbacks & { receivable: ReceivableDetail | null }) {
     const uid = useId();
     const toast = useToast();
     const [name, setName] = useState(receivable?.name || '');
@@ -383,23 +401,39 @@ function ReceivableForm({ receivable, onSave, onCancel }: { receivable: Receivab
     const [initialPrincipal, setInitialPrincipal] = useState(receivable?.initialPrincipal || 0);
     const [startDate, setStartDate] = useState(receivable?.startDate || getCurrentYearMonth());
     const [hasInterest, setHasInterest] = useState(receivable?.hasInterest ?? false);
-    const [annualInterestRate, setAnnualInterestRate] = useState(receivable?.annualInterestRate || 0);
-    const [expectedMonthlyRepayment, setExpectedMonthlyRepayment] = useState(receivable?.expectedMonthlyRepayment || 0);
+    const [annualInterestRate, setAnnualInterestRate] = useState(receivable?.annualInterestRate ?? null);
+    const [expectedMonthlyRepayment, setExpectedMonthlyRepayment] = useState(receivable?.expectedMonthlyRepayment ?? null);
     const [note, setNote] = useState(receivable?.note || '');
     const [error, setError] = useState('');
-    const [isSaving, setIsSaving] = useState(false);
+    const currencyLocked = !!receivable && (receivable.hasCheckIns || receivable.repayments.length > 0);
 
     const handleSubmit = async () => {
+        if (isSaving) return;
         if (!name.trim()) { setError('Name is required.'); return; }
+        if (initialPrincipal <= 0) { setError('Enter an original amount greater than zero.'); return; }
+        if (!isYearMonth(startDate)) { setError('Choose a start month.'); return; }
         setError('');
-        setIsSaving(true);
+        onSavingChange(true);
         try {
-            const payload = { name, description: description || undefined, currency, initialPrincipal, startDate, hasInterest, annualInterestRate: hasInterest ? annualInterestRate : undefined, expectedMonthlyRepayment: expectedMonthlyRepayment || undefined, note: note || undefined };
+            const payload = {
+                name: name.trim(), description, currency, initialPrincipal, startDate, hasInterest, note,
+                annualInterestRate: hasInterest ? annualInterestRate ?? 0 : 0,
+                expectedMonthlyRepayment: expectedMonthlyRepayment ?? 0,
+            };
             const result = receivable ? await updateReceivable(receivable.id, payload) : await createReceivable(payload);
-            if (!result.success) { setError(result.error || 'Failed to save'); return; }
-            toast.success('Success', receivable ? 'Receivable updated successfully' : 'Receivable created successfully');
+            if (!result.success) {
+                const message = result.error || 'Please try again.';
+                setError(message);
+                toast.error('Could not save receivable', message);
+                return;
+            }
+            toast.success(receivable ? 'Receivable updated' : 'Receivable added');
             onSave();
-        } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
+        } catch {
+            const message = 'Could not confirm the save. Check your connection.';
+            setError(message);
+            toast.error('Could not save receivable', message);
+        } finally { onSavingChange(false); }
     };
 
     useDialogDraft({ name, description, currency, initialPrincipal, startDate, hasInterest, annualInterestRate, expectedMonthlyRepayment, note });
@@ -407,12 +441,16 @@ function ReceivableForm({ receivable, onSave, onCancel }: { receivable: Receivab
 
     return (
         <form className="space-y-4" onSubmit={onFormSubmit} noValidate>
-            <Message severity="info" text="A receivable is money someone owes you — e.g., a personal loan you gave to a friend. Track the amount, expected repayments, and optional interest." className="w-full" />
+            {receivable ? (
+                <p className="text-sm text-muted-foreground">{describeReceivableBalance(receivable, getCurrentYearMonth())}</p>
+            ) : (
+                <p className="text-sm text-muted-foreground">Track money you expect to get back, such as a loan to a friend or a rental deposit.</p>
+            )}
             {error && <Message severity="error" text={error} className="w-full" />}
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-name`} className="font-medium text-sm">Name</label>
-                <InputText id={`${uid}-name`} placeholder="e.g., Loan to John" value={name} onChange={(e) => setName(e.target.value)} />
+                <InputText id={`${uid}-name`} placeholder="e.g., Rental deposit" value={name} onChange={(e) => setName(e.target.value)} />
                 <HelpTip text="Who owes you and/or a description of what this receivable is for." />
             </div>
 
@@ -423,11 +461,12 @@ function ReceivableForm({ receivable, onSave, onCancel }: { receivable: Receivab
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-currency`} className="font-medium text-sm">Currency</label>
-                <Dropdown inputId={`${uid}-currency`} value={currency} onChange={(e) => { if (e.value !== null) setCurrency(e.value); }} options={CURRENCIES} optionLabel="label" optionValue="value" />
+                <Dropdown inputId={`${uid}-currency`} value={currency} onChange={(e) => { if (e.value !== null) setCurrency(e.value); }} options={CURRENCIES} optionLabel="label" optionValue="value" disabled={currencyLocked} />
+                {currencyLocked && <HelpTip text="Recorded repayments and check-ins use this currency." />}
             </div>
 
             <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-initial-principal`} className="font-medium text-sm">Initial Principal</label>
+                <label htmlFor={`${uid}-initial-principal`} className="font-medium text-sm">Original amount owed</label>
                 <InputNumber inputId={`${uid}-initial-principal`} value={initialPrincipal} onValueChange={(e) => setInitialPrincipal(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Total amount owed to you" />
                 <HelpTip text="The total original amount that was lent or is owed to you." />
             </div>
@@ -438,23 +477,23 @@ function ReceivableForm({ receivable, onSave, onCancel }: { receivable: Receivab
             </div>
 
             <div className="flex items-center gap-2">
-                <Checkbox inputId="hasInterest" checked={hasInterest} onChange={(e) => setHasInterest(e.checked ?? false)} />
-                <label htmlFor="hasInterest" className="text-sm">Earns Interest</label>
+                <Checkbox inputId={`${uid}-has-interest`} checked={hasInterest} onChange={(e) => setHasInterest(e.checked ?? false)} />
+                <label htmlFor={`${uid}-has-interest`} className="text-sm">Earns Interest</label>
                 <Tooltip content="Check if the person is paying interest on the amount owed"><button type="button" aria-label="More information" className="inline-flex min-h-11 min-w-11 items-center justify-center"><MdInfo className="interestHelp text-xs opacity-50 cursor-help" /></button></Tooltip>
             </div>
 
             {hasInterest && (
                 <div className="flex flex-col gap-1">
                     <label htmlFor={`${uid}-annual-interest-rate`} className="font-medium text-sm">Annual Interest Rate</label>
-                    <InputNumber inputId={`${uid}-annual-interest-rate`} value={annualInterestRate} onValueChange={(e) => setAnnualInterestRate(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={3} placeholder="e.g., 5" />
+                    <InputNumber inputId={`${uid}-annual-interest-rate`} value={annualInterestRate} onValueChange={(e) => setAnnualInterestRate(e.value ?? null)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={3} placeholder="e.g., 5" />
                     <HelpTip text="The yearly interest rate applied to the outstanding balance." />
                 </div>
             )}
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-expected-monthly-repayment`} className="font-medium text-sm">Expected Monthly Repayment</label>
-                <InputNumber inputId={`${uid}-expected-monthly-repayment`} value={expectedMonthlyRepayment} onValueChange={(e) => setExpectedMonthlyRepayment(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="How much do you expect per month?" />
-                <HelpTip text="The amount you expect to receive each month. Used for projecting when the receivable will be fully repaid." />
+                <InputNumber inputId={`${uid}-expected-monthly-repayment`} value={expectedMonthlyRepayment} onValueChange={(e) => setExpectedMonthlyRepayment(e.value ?? null)} mode="currency" currency={currency} locale="fi-FI" placeholder="How much do you expect per month?" />
+                <HelpTip text="Expected repayments reduce the amount owed in the forecast. Add expected deposits in Cashflow to include them in your cash forecast." />
             </div>
 
             <div className="flex flex-col gap-1">
@@ -463,31 +502,45 @@ function ReceivableForm({ receivable, onSave, onCancel }: { receivable: Receivab
             </div>
 
             <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} />
+                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
                 <Button label={receivable ? 'Save Changes' : 'Create Receivable'} icon={receivable ? <MdCheck /> : <MdAdd />} loading={isSaving} type="submit" />
             </div>
         </form>
     );
 }
 
-function RepaymentForm({ receivableId, currency, onSave, onCancel }: { receivableId: string; currency: Currency; onSave: () => void; onCancel: () => void; }) {
+function RepaymentForm({ receivable, isSaving, onSavingChange, onSave, onCancel }: ReceivableFormCallbacks & { receivable: ReceivableDetail }) {
     const uid = useId();
     const toast = useToast();
-    const [date, setDate] = useState(getCurrentYearMonth());
-    const [amount, setAmount] = useState(0);
+    const currentMonth = getCurrentYearMonth();
+    const [date, setDate] = useState<string | null>(currentMonth);
+    const [amount, setAmount] = useState<number | null>(null);
     const [description, setDescription] = useState('');
     const [error, setError] = useState('');
-    const [isSaving, setIsSaving] = useState(false);
+    const { currency, openingMonth, startDate } = receivable;
+    const dateIsValid = isYearMonth(date) && date >= startDate && date <= currentMonth;
 
     const handleSubmit = async () => {
+        if (isSaving) return;
+        if (!dateIsValid) { setError('Choose a month between the start month and this month.'); return; }
+        if (amount === null || amount <= 0) { setError('Enter a repayment amount greater than zero.'); return; }
         setError('');
-        setIsSaving(true);
+        onSavingChange(true);
         try {
-            const result = await createRepayment(receivableId, { date, amount, description: description || undefined });
-            if (!result.success) { setError(result.error || 'Failed to save'); return; }
-            toast.success('Success', 'Repayment recorded');
+            const result = await createRepayment(receivable.id, { date, amount, currency, description: description.trim() || undefined });
+            if (!result.success) {
+                const message = result.error || 'Please try again.';
+                setError(message);
+                toast.error('Could not record repayment', message);
+                return;
+            }
+            toast.success('Repayment recorded');
             onSave();
-        } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
+        } catch {
+            const message = 'Could not confirm the save. Check the repayment history before trying again.';
+            setError(message);
+            toast.error('Could not confirm repayment', message);
+        } finally { onSavingChange(false); }
     };
 
     useDialogDraft({ date, amount, description });
@@ -495,27 +548,34 @@ function RepaymentForm({ receivableId, currency, onSave, onCancel }: { receivabl
 
     return (
         <form className="space-y-4" onSubmit={onFormSubmit} noValidate>
-            <Message severity="info" text="Record an actual repayment you received. This reduces the outstanding balance of the receivable." className="w-full" />
+            <div className="min-w-0 space-y-1 text-sm">
+                <p className="font-medium [overflow-wrap:anywhere]">{receivable.name}</p>
+                <p className="text-muted-foreground">{describeReceivableBalance(receivable, currentMonth)}</p>
+                <p className="text-muted-foreground">This reduces the amount owed to you. Track the deposit separately through bank sync or in Cashflow.</p>
+            </div>
             {error && <Message severity="error" text={error} className="w-full" />}
 
             <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-date`} className="font-medium text-sm">Date</label>
-                <MonthPicker inputId={`${uid}-date`} value={date} onChange={setDate} placeholder="When was this received?" helpText="The month you received this repayment." />
+                <label htmlFor={`${uid}-date`} className="font-medium text-sm">Month received</label>
+                <MonthInput id={`${uid}-date`} value={date} onValueChange={setDate} min={startDate} max={currentMonth} disabled={isSaving} className="w-full" />
             </div>
+            {date && openingMonth && date < openingMonth && (
+                <Message severity="info" text={`This repayment will appear in history. Your balance still uses the ${formatYearMonth(openingMonth)} opening.`} className="w-full" />
+            )}
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-amount-received`} className="font-medium text-sm">Amount Received</label>
-                <InputNumber inputId={`${uid}-amount-received`} value={amount} onValueChange={(e) => setAmount(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Amount received" />
+                <InputNumber inputId={`${uid}-amount-received`} value={amount} onValueChange={(e) => setAmount(e.value ?? null)} mode="currency" currency={currency} locale="fi-FI" placeholder="Amount received" disabled={isSaving} />
             </div>
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-description-optional`} className="font-medium text-sm">Description (optional)</label>
-                <InputText id={`${uid}-description-optional`} placeholder="e.g., Bank transfer from John" value={description} onChange={(e) => setDescription(e.target.value)} />
+                <InputText id={`${uid}-description-optional`} placeholder="e.g., Bank transfer" value={description} onChange={(e) => setDescription(e.target.value)} disabled={isSaving} />
             </div>
 
             <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} />
-                <Button label="Add Repayment" icon={<MdAdd />} loading={isSaving} type="submit" />
+                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
+                <Button label="Record repayment" icon={<MdCheck />} loading={isSaving} type="submit" />
             </div>
         </form>
     );
@@ -771,8 +831,8 @@ type FormState =
     | { kind: 'account'; account: FinancialAccount | null }
     | { kind: 'investment'; investment: InvestmentAccount | null }
     | { kind: 'contribution'; investmentId: string; contribution: InvestmentContribution | null; currency: Currency }
-    | { kind: 'receivable'; receivable: Receivable | null }
-    | { kind: 'repayment'; receivableId: string; currency: Currency }
+    | { kind: 'receivable'; receivable: ReceivableDetail | null }
+    | { kind: 'repayment'; receivable: ReceivableDetail }
     | { kind: 'debt'; debt: Debt | null }
     | { kind: 'referenceRate'; debtId: string }
     | { kind: 'extraPayment'; debtId: string; currency: Currency };
@@ -800,6 +860,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     const [isLoading, setIsLoading] = useState(false);
     const [showArchived, setShowArchived] = useState(false);
     const [formState, setFormState] = useState<FormState>({ kind: 'none' });
+    const [isSavingReceivable, setIsSavingReceivable] = useState(false);
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const fetchGeneration = useRef(0);
     const loadedCategories = useRef(new Set<EntityCategory>());
@@ -810,8 +871,8 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     const [cashBalances, setCashBalances] = useState<Record<string, CashBalance>>({});
     const [investments, setInvestments] = useState<InvestmentAccount[]>([]);
     const [contributions, setContributions] = useState<Map<string, InvestmentContribution[]>>(new Map());
-    const [receivables, setReceivables] = useState<Receivable[]>([]);
-    const [repayments, setRepayments] = useState<Map<string, ReceivableRepayment[]>>(new Map());
+    const [receivables, setReceivables] = useState<ReceivableDetail[] | null>(null);
+    const [receivableLoadFailed, setReceivableLoadFailed] = useState(false);
     const [debts, setDebts] = useState<Debt[]>([]);
     const [referenceRates, setReferenceRates] = useState<Map<string, DebtReferenceRate[]>>(new Map());
     const [extraPayments, setExtraPayments] = useState<Map<string, DebtExtraPayment[]>>(new Map());
@@ -851,20 +912,15 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                     break;
                 }
                 case 'receivables': {
-                    const res = await getReceivables();
+                    const res = await getReceivableDetails();
                     if (!isCurrent()) return;
-                    if (res.success && res.data) {
-                        const rMap = new Map<string, ReceivableRepayment[]>();
-                        for (const rec of res.data) {
-                            const rr = await getRepayments(rec.id);
-                            if (!isCurrent()) return;
-                            if (!rr.success || !rr.data) return;
-                            rMap.set(rec.id, rr.data);
-                        }
-                        setReceivables(res.data);
-                        setRepayments(rMap);
-                        loadedCategories.current.add(category);
+                    if (!res.success || !res.data) {
+                        setReceivableLoadFailed(true);
+                        return;
                     }
+                    setReceivables(res.data);
+                    setReceivableLoadFailed(false);
+                    loadedCategories.current.add(category);
                     break;
                 }
                 case 'debts': {
@@ -899,6 +955,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
             }
         } catch (err) {
             console.error('Failed to fetch:', err);
+            if (category === 'receivables' && isCurrent()) setReceivableLoadFailed(true);
         } finally {
             if (isCurrent()) setIsLoading(false);
         }
@@ -926,7 +983,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
         switch (category) {
             case 'cash': { const a = accounts.find(x => x.id === editEntityId); if (a) nextForm = { kind: 'account', account: a }; break; }
             case 'investments': { const i = investments.find(x => x.id === editEntityId); if (i) nextForm = { kind: 'investment', investment: i }; break; }
-            case 'receivables': { const r = receivables.find(x => x.id === editEntityId); if (r) nextForm = { kind: 'receivable', receivable: r }; break; }
+            case 'receivables': { const r = receivables?.find(x => x.id === editEntityId); if (r) nextForm = { kind: 'receivable', receivable: r }; break; }
             case 'debts': { const d = debts.find(x => x.id === editEntityId); if (d) nextForm = { kind: 'debt', debt: d }; break; }
         }
         if (nextForm) {
@@ -936,13 +993,14 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     }, [editEntityId, isLoading, category, accounts, investments, receivables, debts, formState.kind]);
 
     const handleFormSave = async () => {
+        if (formState.kind === 'receivable' && !formState.receivable) setShowArchived(false);
         setFormState({ kind: 'none' });
         await fetchData();
         onRefresh?.();
     };
 
     const handleFormCancel = () => {
-        setFormState({ kind: 'none' });
+        if (!isSavingReceivable) setFormState({ kind: 'none' });
     };
 
     const handleArchive = async (id: string, archive: boolean) => {
@@ -1097,30 +1155,57 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                 });
             }
             case 'receivables': {
-                const items = receivables.filter(r => showArchived ? r.isArchived : !r.isArchived);
+                const items = (receivables ?? []).filter(r => showArchived ? r.isArchived : !r.isArchived);
                 if (items.length === 0) return renderEmpty();
+                const currentMonth = getCurrentYearMonth();
                 return items.map(rec => {
-                    const recRepayments = repayments.get(rec.id) || [];
                     const isExpanded = expandedId === rec.id;
+                    const startIsValid = isYearMonth(rec.startDate);
+                    const canRecord = !rec.isArchived && startIsValid && rec.startDate <= currentMonth;
                     return (
-                        <div key={rec.id}>
+                        <div key={rec.id} className="space-y-2">
                             <ItemCard name={rec.name}
-                                subtitle={`${formatCurrency(rec.currentBalance, rec.currency)} remaining`}
+                                subtitle={describeReceivableBalance(rec, currentMonth)}
                                 tags={rec.isArchived ? [{ label: 'Archived', severity: 'warning' as const }] : []}
                                 onEdit={() => setFormState({ kind: 'receivable', receivable: rec })}
                                 onArchive={() => handleArchive(rec.id, !rec.isArchived)} isArchived={rec.isArchived}
                                 onDelete={() => handleDelete(rec.id, rec.name)}
                                 onExpand={() => setExpandedId(isExpanded ? null : rec.id)} isExpanded={isExpanded} expandLabel="Repayments"
                             />
+                            {canRecord && (
+                                <Button label="Record repayment" icon={<MdAdd />} outlined className="min-h-11"
+                                    aria-label={`Record repayment for ${rec.name}`}
+                                    onClick={() => setFormState({ kind: 'repayment', receivable: rec })} />
+                            )}
+                            {!rec.isArchived && !startIsValid && (
+                                <p className="text-sm text-muted-foreground">Correct the start month to record a repayment.</p>
+                            )}
                             {isExpanded && (
-                                <div className="animate-fade-in">
-                                <SubEntityList
-                                    items={recRepayments.map(r => ({ id: r.id, label: `+${formatCurrency(r.amount, rec.currency)}`, detail: `${r.date}${r.description ? ' · ' + r.description : ''}` }))}
-                                    onAdd={() => setFormState({ kind: 'repayment', receivableId: rec.id, currency: rec.currency })}
-                                    onDeleteItem={(subId) => handleDeleteSubEntity(rec.id, subId, 'repayment')}
-                                    addLabel="Add Repayment"
-                                />
-                                </div>
+                                <section className="space-y-1 border-l surface-border pl-3">
+                                    <h4 className="text-sm font-medium">Repayments</h4>
+                                    {rec.repayments.length ? (
+                                        <ul className="space-y-1">
+                                            {rec.repayments.map(repayment => {
+                                                const amount = formatCurrency(repayment.amount, rec.currency);
+                                                const month = isYearMonth(repayment.date) ? formatYearMonth(repayment.date) : repayment.date;
+                                                const status = repayment.date > currentMonth ? 'Future-dated'
+                                                    : rec.openingMonth && repayment.date < rec.openingMonth ? 'History only'
+                                                        : null;
+                                                return (
+                                                    <li key={repayment.id} className="flex items-center justify-between gap-2 rounded-md p-2 text-sm surface-ground">
+                                                        <div className="min-w-0 [overflow-wrap:anywhere]">
+                                                            <p>{amount}</p>
+                                                            <p className="text-muted-foreground">{month}{status && ` · ${status}`}{repayment.description && ` · ${repayment.description}`}</p>
+                                                        </div>
+                                                        <Button icon={<MdDelete />} text severity="danger" className="min-h-11 min-w-11 shrink-0"
+                                                            aria-label={`Delete ${amount} repayment from ${month}`}
+                                                            onClick={() => handleDeleteSubEntity(rec.id, repayment.id, 'repayment')} />
+                                                    </li>
+                                                );
+                                            })}
+                                        </ul>
+                                    ) : <p className="text-sm text-muted-foreground">No repayments recorded.</p>}
+                                </section>
                             )}
                         </div>
                     );
@@ -1200,7 +1285,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
             case 'investment': return formState.investment ? 'Edit Investment' : 'New Investment';
             case 'contribution': return formState.contribution ? 'Edit Contribution' : 'New Contribution';
             case 'receivable': return formState.receivable ? 'Edit Receivable' : 'New Receivable';
-            case 'repayment': return 'Add Repayment';
+            case 'repayment': return 'Record repayment';
             case 'debt': return formState.debt ? 'Edit Debt' : 'New Debt';
             case 'referenceRate': return 'Add Reference Rate';
             case 'extraPayment': return 'Add Extra Payment';
@@ -1236,20 +1321,23 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                 </div>
 
                 {/* Content */}
-                {isLoading ? (
+                {category === 'receivables' && receivableLoadFailed && (
+                    <LoadError what="your receivables" stale={receivables !== null} onRetry={fetchData} className="mb-3" />
+                )}
+                {isLoading || (category === 'receivables' && !receivableLoadFailed && receivables === null) ? (
                     <div className="flex justify-center py-12"><ProgressSpinner style={{ width: '40px', height: '40px' }} /></div>
-                ) : (
+                ) : (category !== 'receivables' || receivables !== null) && (
                     <div className="space-y-3">{renderItems()}</div>
                 )}
             </Sidebar>
 
             {/* Form Dialog */}
-            <Dialog header={formTitle} visible={formState.kind !== 'none'} onHide={handleFormCancel} style={{ width: '500px' }} modal>
+            <Dialog header={formTitle} visible={formState.kind !== 'none'} onHide={handleFormCancel} style={{ width: '500px' }} modal closable={!isSavingReceivable} closeOnEscape={!isSavingReceivable}>
                 {formState.kind === 'account' && <AccountForm account={formState.account} onSave={handleFormSave} onCancel={handleFormCancel} />}
                 {formState.kind === 'investment' && <InvestmentForm investment={formState.investment} onSave={handleFormSave} onCancel={handleFormCancel} />}
                 {formState.kind === 'contribution' && <ContributionForm investmentId={formState.investmentId} contribution={formState.contribution} currency={formState.currency} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'receivable' && <ReceivableForm receivable={formState.receivable} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'repayment' && <RepaymentForm receivableId={formState.receivableId} currency={formState.currency} onSave={handleFormSave} onCancel={handleFormCancel} />}
+                {formState.kind === 'receivable' && <ReceivableForm receivable={formState.receivable} isSaving={isSavingReceivable} onSavingChange={setIsSavingReceivable} onSave={handleFormSave} onCancel={handleFormCancel} />}
+                {formState.kind === 'repayment' && <RepaymentForm receivable={formState.receivable} isSaving={isSavingReceivable} onSavingChange={setIsSavingReceivable} onSave={handleFormSave} onCancel={handleFormCancel} />}
                 {formState.kind === 'debt' && <DebtForm debt={formState.debt} onSave={handleFormSave} onCancel={handleFormCancel} />}
                 {formState.kind === 'referenceRate' && <ReferenceRateForm debtId={formState.debtId} onSave={handleFormSave} onCancel={handleFormCancel} />}
                 {formState.kind === 'extraPayment' && <ExtraPaymentForm debtId={formState.debtId} currency={formState.currency} onSave={handleFormSave} onCancel={handleFormCancel} />}

@@ -79,7 +79,8 @@ import {
   getAllExpenses as dbGetAllExpenses,
   sortExpenseRows,
 } from './split-groups';
-import { getReceivables, getReceivableById, getRepayments } from './receivables';
+import { getCurrentYearMonth } from '@/lib/projection';
+import { getReceivables, getReceivableById, getRepayments, getReceivableDetails, getReceivablesWithRepayments } from './receivables';
 import { getGoals, getGoalById } from './goals';
 import { getTrips, getTripById } from './trips';
 import { getBudgets, getBudgetById } from './budgets';
@@ -114,6 +115,7 @@ import type {
   DebtReferenceRate,
   DebtExtraPayment,
   Receivable,
+  YearMonth,
   ReceivableRepayment,
   Goal,
   Trip,
@@ -325,21 +327,41 @@ export async function cachedGetExtraPayments(
 // RECEIVABLES
 // ============================================================
 
-export async function cachedGetReceivables(userId: string): Promise<Receivable[]> {
-  'use cache';
-  cacheTag('all-data', `user:${userId}`, `user:${userId}:receivables`);
+// A recorded payment may take effect at a month boundary without any write.
+// Compute the month outside the cache so it participates in the key.
+function tagReceivables(userId: string) {
+  cacheTag('all-data', `user:${userId}`, `user:${userId}:receivables`, `user:${userId}:reconciliation`);
   cacheLife('indefinite');
-  return getReceivables(userId);
 }
 
-export async function cachedGetReceivableById(
-  userId: string,
-  receivableId: string
-): Promise<Receivable | null> {
+async function receivablesAt(userId: string, month: YearMonth) {
   'use cache';
-  cacheTag('all-data', `user:${userId}`, `user:${userId}:receivables`);
-  cacheLife('indefinite');
-  return getReceivableById(userId, receivableId);
+  tagReceivables(userId);
+  return getReceivables(userId, month);
+}
+
+export function cachedGetReceivables(userId: string) {
+  return receivablesAt(userId, getCurrentYearMonth());
+}
+
+async function receivableAt(userId: string, receivableId: string, month: YearMonth) {
+  'use cache';
+  tagReceivables(userId);
+  return getReceivableById(userId, receivableId, month);
+}
+
+export function cachedGetReceivableById(userId: string, receivableId: string) {
+  return receivableAt(userId, receivableId, getCurrentYearMonth());
+}
+
+async function receivableDetailsAt(userId: string, month: YearMonth) {
+  'use cache';
+  tagReceivables(userId);
+  return getReceivableDetails(userId, month);
+}
+
+export function cachedGetReceivableDetails(userId: string) {
+  return receivableDetailsAt(userId, getCurrentYearMonth());
 }
 
 export async function cachedGetRepayments(
@@ -350,6 +372,7 @@ export async function cachedGetRepayments(
   cacheTag(
     'all-data',
     `user:${userId}`,
+    `user:${userId}:receivables`,
     `user:${userId}:receivable:${receivableId}:repayments`
   );
   cacheLife('indefinite');
@@ -836,7 +859,11 @@ export const cachedGetAccountProjectionData = backgroundSafe(readThroughCacheAcc
  * Fetch all wealth-related data (investments + debts + receivables)
  * with nested details, in a single cached call.
  */
-export async function cachedGetWealthData(userId: string): Promise<{
+export function cachedGetWealthData(userId: string) {
+  return wealthDataAt(userId, getCurrentYearMonth());
+}
+
+async function wealthDataAt(userId: string, month: YearMonth): Promise<{
   investments: Array<InvestmentAccount & { contributions: InvestmentContribution[] }>;
   debts: Array<Debt & { referenceRates: DebtReferenceRate[]; extraPayments: DebtExtraPayment[] }>;
   receivables: Array<Receivable & { repayments: ReceivableRepayment[] }>;
@@ -847,18 +874,19 @@ export async function cachedGetWealthData(userId: string): Promise<{
     `user:${userId}`,
     `user:${userId}:investments`,
     `user:${userId}:debts`,
-    `user:${userId}:receivables`
+    `user:${userId}:receivables`,
+    `user:${userId}:reconciliation`
   );
   cacheLife('indefinite');
 
-  const [rawInvestments, rawDebts, rawReceivables] = await Promise.all([
+  const [rawInvestments, rawDebts, receivables] = await Promise.all([
     getInvestmentAccounts(userId),
     getDebts(userId),
-    getReceivables(userId),
+    getReceivablesWithRepayments(userId, month),
   ]);
 
   // Fetch nested data in parallel
-  const [investmentDetails, debtDetails, receivableDetails] = await Promise.all([
+  const [investmentDetails, debtDetails] = await Promise.all([
     Promise.all(
       rawInvestments.map(async (inv) => ({
         ...inv,
@@ -874,17 +902,11 @@ export async function cachedGetWealthData(userId: string): Promise<{
         return { ...debt, referenceRates, extraPayments };
       })
     ),
-    Promise.all(
-      rawReceivables.map(async (rec) => ({
-        ...rec,
-        repayments: await getRepayments(userId, rec.id),
-      }))
-    ),
   ]);
 
   return {
     investments: investmentDetails,
     debts: debtDetails,
-    receivables: receivableDetails,
+    receivables,
   };
 }

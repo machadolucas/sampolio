@@ -133,7 +133,7 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `maintenance.ts` | `previewHistoryCompaction`, `compactHistory` |
 | `planned.ts` | `getPlannedItems`, `getPlannedItemById`, `createPlannedItem`, `updatePlannedItem`, `deletePlannedItem`, `upsertRecurringItemOccurrenceOverride`, `deleteRecurringItemOccurrenceOverride` |
 | `projection.ts` | `getProjection` (Zod-validated id + filters; logic in `computeAccountProjection`, `src/lib/account-projection.ts`) |
-| `receivables.ts` | `getReceivables`, `getReceivableById`, `createReceivable`, `updateReceivable`, `deleteReceivable`, `getRepayments`, `createRepayment`, `deleteRepayment` |
+| `receivables.ts` | `getReceivableDetails`, `getReceivables`, `getReceivableById`, `createReceivable`, `updateReceivable`, `deleteReceivable`, `getRepayments`, `createRepayment`, `deleteRepayment` |
 | `reconciliation.ts` | `getBalanceSnapshots`, `getSnapshotsForEntity`, `getSnapshotsForMonth`, `getLatestSnapshot`, `deleteBalanceSnapshot`, `getAdjustmentsForSnapshot`, `createAdjustment`, `deleteAdjustment`, `getReconciliationSessions`, `getSessionForMonth`, `getLatestCompletedSession`, `updateSessionSnapshots`, `getReconciliationSummary` |
 | `recurring.ts` | `getRecurringItems`, `getRecurringItemById`, `createRecurringItem`, `updateRecurringItem`, `deleteRecurringItem` |
 | `salary.ts` | `getSalaryConfigs`, `getSalaryConfigById`, `createSalaryConfig`, `updateSalaryConfig`, `deleteSalaryConfig` |
@@ -260,7 +260,7 @@ embed child rows.
 
 ## 9. Auth
 
-**Better Auth 1.7.12** (`src/lib/auth/server.ts`, lazy `getAuth()` singleton on `globalThis`)
+**Better Auth 1.7.22** (`src/lib/auth/server.ts`, lazy `getAuth()` singleton on `globalThis`)
 on the SQLCipher DB via the drizzle adapter; tables in `src/lib/db/sqlite/schema/auth.ts`
 (`user`, `session`, `account`, `verification`, `passkey`, `rateLimit`). Config:
 

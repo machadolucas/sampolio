@@ -144,6 +144,7 @@ export async function gatherWealthWithHistory(
         accounts: wealth.accounts,
         investments: wealth.investments,
         receivables: wealth.receivables,
+        receivableRepayments: wealth.repayments,
         debts: wealth.debts,
         snapshots,
         retrospectives: Object.fromEntries(

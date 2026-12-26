@@ -31,7 +31,7 @@ import { getSalaryConfigs } from './salary-configs';
 import { getTaxedIncomes } from './taxed-income';
 import { getInvestmentAccounts, getContributions } from './investments';
 import { getDebts, getReferenceRates, getExtraPayments } from './debts';
-import { getReceivables, getRepayments } from './receivables';
+import { getReceivablesWithRepayments } from './receivables';
 import { getGoals } from './goals';
 import { getBudgets } from './budgets';
 import { getTrips } from './trips';
@@ -65,7 +65,7 @@ export async function readUserDataForExport(userId: string): Promise<DataExport[
       getAccounts(userId),
       getInvestmentAccounts(userId),
       getDebts(userId),
-      getReceivables(userId),
+      getReceivablesWithRepayments(userId),
       getGoals(userId),
       getBudgets(userId),
       getTrips(userId),
@@ -76,7 +76,7 @@ export async function readUserDataForExport(userId: string): Promise<DataExport[
       getUserPreferences(userId),
     ]);
 
-  const [accountsWithItems, investmentsWithDetails, debtsWithDetails, receivablesWithDetails] = await Promise.all([
+  const [accountsWithItems, investmentsWithDetails, debtsWithDetails] = await Promise.all([
     Promise.all(
       accounts.map(async (account) => {
         const [recurringItems, plannedItems, salaryConfigs, taxedIncomes] = await Promise.all([
@@ -98,14 +98,13 @@ export async function readUserDataForExport(userId: string): Promise<DataExport[
         return { ...debt, referenceRates, extraPayments };
       })
     ),
-    Promise.all(receivables.map(async (rec) => ({ ...rec, repayments: await getRepayments(userId, rec.id) }))),
   ]);
 
   return {
     accounts: accountsWithItems,
     investments: investmentsWithDetails,
     debts: debtsWithDetails,
-    receivables: receivablesWithDetails,
+    receivables,
     goals,
     budgets,
     trips,
