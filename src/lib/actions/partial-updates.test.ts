@@ -31,6 +31,7 @@ import { updateAccount } from './accounts';
 import { updateTaxedIncome } from './taxed-income';
 import { createTaxedIncome } from '@/lib/db/taxed-income';
 import { createAccount, getAccountById } from '@/lib/db/accounts';
+import { createBankConnection, setConnectionLinkedAccounts } from '@/lib/db/bank-connections';
 import { createRecurringItem, getRecurringItemById } from '@/lib/db/recurring-items';
 import { createPlannedItem } from '@/lib/db/planned-items';
 
@@ -53,6 +54,11 @@ describe('partial update actions preserve fields that were not sent', () => {
       customEndDate: '2030-12',
     });
     accountId = account.id;
+    const bank = await createBankConnection(userId, { aspspName: 'Test Bank', aspspCountry: 'FI' });
+    await setConnectionLinkedAccounts(userId, bank.id, [{
+      id: 'card-link-1', connectionId: bank.id, accountUid: 'card', currency: 'EUR', accountRole: 'credit-card',
+      linkedFinancialAccountId: accountId, statementDay: 15, paymentDueDay: 25,
+    }]);
   });
 
   afterAll(async () => {

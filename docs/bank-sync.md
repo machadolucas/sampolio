@@ -262,6 +262,14 @@ Display and net worth go through **`effectiveCardNumbers(link)`** (`src/lib/bank
 
 **Cycle spend counts purchases, never card payments.** `cycleSpend` sums purchases (debits) net of merchant refunds (credits with a merchant identity), but skips card **payments/settlements** — the credit that pays down a prior statement. `isCardPayment(t)` classifies a *credit* (positive amount) as a payment when its `bankTransactionCode` matches a settlement keyword (`suoritus`, `payment`, `autopay`, `direct debit`, …), **or** its `counterpartyName` matches the same keywords while carrying no `merchantCategoryCode` (OP reports settlements as a credit named "Suoritus" with no code; the MCC guard keeps merchant refunds from processors named e.g. "…Payments…" in the net), **or** it is a "bare" credit with no `counterpartyName` and no `merchantCategoryCode` (a bank-to-card transfer). Erring toward "payment" for an ambiguous credit only over-estimates the bill slightly (the safe direction); mistaking a payment for a refund would zero out the whole cycle. All three callers (`computeCardBillTransfersForAccount`, `getCardLiabilities`, `getCardStatementBreakdownForAccount`) pass transactions through `toCardTxn(t)`, which carries the fields `isCardPayment` needs.
 
+**Assigning an expense.** `canBillCard` in `src/lib/bank/card-assignment.ts` requires a
+non-excluded card with both cycle days, linked to the active cash account in the
+same currency. An expired consent can still supply local settings. The picker
+and new or changed payment assignments follow this rule. Changing the link later
+can leave a previously saved assignment unresolved. Cashflow offers **Review
+payment** to choose a configured card or cash explicitly. A statement may
+already include the purchase, so the app keeps its saved assignment until edited.
+
 Where bills flow (details in [projections-and-reconciliation.md](projections-and-reconciliation.md)):
 
 - **Cashflow**: `computeCardBillTransfersForAccount` (`src/lib/projection-inputs.ts`) injects statement + open-cycle + forecast bills as read-only `credit-card` expense lines into the paying account's projection (`CardBillTransfer`, 9th param of `calculateProjection`); expenses tagged `paidByCardLinkId` are moved out of direct cash into the bill.

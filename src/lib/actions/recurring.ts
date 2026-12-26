@@ -2,6 +2,8 @@
 
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
+import { CardAssignmentError } from '@/lib/db/card-assignment';
+import { idSchema } from '@/lib/schemas/id.schema';
 import { cachedGetAccountById } from '@/lib/db/cached';
 import {
   createRecurringItem as dbCreateRecurringItem,
@@ -26,7 +28,7 @@ const createRecurringItemSchema = z.object({
   customIntervalMonths: z.number().min(1).optional(),
   startDate: z.string().regex(/^\d{4}-\d{2}$/, 'Invalid date format (YYYY-MM)'),
   endDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
-  paidByCardLinkId: z.string().optional(),
+  paidByCardLinkId: idSchema.optional(),
   isFixedAmount: z.boolean().optional(),
   dueDay: dueDaySchema.optional(),
   isActive: z.boolean().optional(),
@@ -41,7 +43,7 @@ const updateRecurringItemSchema = z.object({
   customIntervalMonths: z.number().min(1).optional(),
   startDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}$/).optional().nullable(),
-  paidByCardLinkId: z.string().optional().nullable(),
+  paidByCardLinkId: idSchema.optional().nullable(),
   isFixedAmount: z.boolean().optional(),
   dueDay: dueDaySchema.nullable().optional(),
   isActive: z.boolean().optional(),
@@ -118,6 +120,7 @@ export async function createRecurringItem(
     updateTag(`user:${session.user.id}:account:${accountId}:recurring`);
     return { success: true, data: item };
   } catch (error) {
+    if (error instanceof CardAssignmentError) return { success: false, error: error.message };
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
@@ -149,6 +152,7 @@ export async function updateRecurringItem(
     updateTag(`user:${session.user.id}:account:${accountId}:recurring`);
     return { success: true, data: item };
   } catch (error) {
+    if (error instanceof CardAssignmentError) return { success: false, error: error.message };
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }

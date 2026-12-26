@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ThemeProvider } from '@/components/providers/theme-provider';
 import { renderWithProviders } from '@/test/render';
-import { createMockAccount, createMockTaxedIncome } from '@/test/mocks';
+import { createMockAccount, createMockPlannedItem, createMockRecurringItem, createMockTaxedIncome } from '@/test/mocks';
 import { DEMO_MODE_STORAGE_KEY, setDemoMask } from '@/lib/demo-mode';
 import { getCashflowItems, type CashflowItemsData } from '@/lib/actions/cashflow-page';
-import { deleteRecurringItemOccurrenceOverride, upsertRecurringItemOccurrenceOverride } from '@/lib/actions/planned';
+import { deleteRecurringItemOccurrenceOverride, updatePlannedItem, upsertRecurringItemOccurrenceOverride } from '@/lib/actions/planned';
 import { createRecurringItem, updateRecurringItem } from '@/lib/actions/recurring';
 import { CashflowItemModal } from './cashflow-item-modal';
 
@@ -234,6 +235,109 @@ describe('CashflowItemModal (prefill and categories)', () => {
     fireEvent.click(await screen.findByLabelText(/Category/));
     expect(await screen.findByRole('option', { name: 'Pets' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Entertainment' })).not.toBeInTheDocument();
+  });
+});
+
+describe('cashflow card selection', () => {
+  const savedExpense = createMockRecurringItem({
+    id: 'gym', accountId: 'acc-1', type: 'expense', name: 'Gym', paidByCardLinkId: 'old-card',
+  });
+  const savedOneOff = createMockPlannedItem({
+    id: 'repair', accountId: 'acc-1', type: 'expense', kind: 'one-off', name: 'Repair',
+    scheduledDate: '2099-03', paidByCardLinkId: 'old-card',
+  });
+  const accounts = [
+    createMockAccount({ id: 'acc-1', name: 'Daily spending' }),
+    createMockAccount({ id: 'acc-2', name: 'Household bills' }),
+  ];
+  const modalProps = { visible: true, accounts, onHide: vi.fn(), onAccountChange: vi.fn() };
+
+  it('shows an unavailable saved card and leaves its tag alone on an unrelated edit', async () => {
+    vi.mocked(getCashflowItems).mockResolvedValue({ success: true, data: { ...noItems, recurring: [savedExpense] } });
+    renderModal('expense', { autoOpenForm: false, editItemId: savedExpense.id });
+
+    expect(await screen.findByLabelText('Paid by card')).toHaveTextContent('Card unavailable');
+    expect(screen.getByText('Main Account (EUR)')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Name', { exact: true }), { target: { value: 'Gym membership' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(updateRecurringItem).toHaveBeenCalledWith(
+      'acc-1', savedExpense.id, expect.objectContaining({ name: 'Gym membership' }),
+    ));
+    expect(vi.mocked(updateRecurringItem).mock.calls[0][2]).not.toHaveProperty('paidByCardLinkId');
+  });
+
+  it('can explicitly remove an unavailable one-off card tag with no replacement cards', async () => {
+    vi.mocked(getCashflowItems).mockResolvedValue({ success: true, data: { ...noItems, planned: [savedOneOff] } });
+    renderModal('expense', { autoOpenForm: false, editItemId: savedOneOff.id });
+
+    await userEvent.click(await screen.findByLabelText('Paid by card'));
+    await userEvent.click(await screen.findByRole('option', { name: 'Paid from cash' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(updatePlannedItem).toHaveBeenCalledWith(
+      'acc-1', savedOneOff.id, expect.objectContaining({ paidByCardLinkId: null }),
+    ));
+  });
+
+  it('requires an explicit payment choice when the subscription card is unavailable', async () => {
+    renderModal('expense', { prefill: { name: 'Gym', amount: 30, paidByCardLinkId: 'old-card' } });
+    const picker = await screen.findByLabelText('Paid by card');
+    expect(await screen.findByText(/This card is unavailable for this account/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(createRecurringItem).not.toHaveBeenCalled();
+
+    await userEvent.click(picker);
+    await userEvent.click(await screen.findByRole('option', { name: 'Paid from cash' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(createRecurringItem).toHaveBeenCalledWith(
+      'acc-1', expect.objectContaining({ name: 'Gym', paidByCardLinkId: undefined }),
+    ));
+  });
+
+  it('keeps a create draft and hides the previous account’s cards during and after a failed switch', async () => {
+    let failNewAccount!: (value: Awaited<ReturnType<typeof getCashflowItems>>) => void;
+    const newAccount = new Promise<Awaited<ReturnType<typeof getCashflowItems>>>((resolve) => { failNewAccount = resolve; });
+    vi.mocked(getCashflowItems).mockImplementation((accountId) => accountId === 'acc-1'
+      ? ok({ ...noItems, cards: [{ linkId: 'daily-visa', label: 'Daily Visa' }] })
+      : newAccount);
+    const createProps = { ...modalProps, initialType: 'expense' as const, autoOpenForm: true };
+    const { rerender } = render(<CashflowItemModal {...createProps} selectedAccountId="acc-1" />, { wrapper: ThemeProvider });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'More options' }));
+    await userEvent.click(await screen.findByLabelText('Paid by card'));
+    await userEvent.click(await screen.findByRole('option', { name: 'Daily Visa' }));
+    fireEvent.change(screen.getByLabelText('Name', { exact: true }), { target: { value: 'Gym membership' } });
+
+    rerender(<CashflowItemModal {...createProps} selectedAccountId="acc-2" />);
+    expect(screen.getByText('Household bills (EUR)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name', { exact: true })).toHaveValue('Gym membership');
+    expect(screen.getByLabelText('Paid by card')).toHaveTextContent('Checking card');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+    await act(async () => failNewAccount({ success: false, error: 'Offline' }));
+    expect(await screen.findByText(/Couldn’t load the cards for this account/)).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Paid by card'));
+    expect(await screen.findByRole('option', { name: 'Paid from cash' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Daily Visa' })).not.toBeInTheDocument();
+  });
+
+  it('saves an open edit to its original payer after the shared account selection changes', async () => {
+    vi.mocked(getCashflowItems).mockResolvedValue({ success: true, data: { ...noItems, recurring: [savedExpense] } });
+    const editProps = { ...modalProps, editItemId: savedExpense.id };
+    const { rerender } = render(<CashflowItemModal {...editProps} selectedAccountId="acc-1" />, { wrapper: ThemeProvider });
+
+    const name = await screen.findByDisplayValue('Gym');
+    fireEvent.change(name, { target: { value: 'Gym membership' } });
+    rerender(<CashflowItemModal {...editProps} selectedAccountId="acc-2" />);
+    expect(screen.getByText('Daily spending (EUR)')).toBeInTheDocument();
+    expect(name).toHaveValue('Gym membership');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(updateRecurringItem).toHaveBeenCalledWith(
+      'acc-1', savedExpense.id, expect.objectContaining({ name: 'Gym membership' }),
+    ));
   });
 });
 

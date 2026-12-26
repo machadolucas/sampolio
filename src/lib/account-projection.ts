@@ -9,7 +9,8 @@
  * can never drift apart.
  */
 
-import { calculateProjection, getUniqueCategories, resolveAnchor } from '@/lib/projection';
+import { calculateProjection, getCurrentYearMonth, getUniqueCategories, resolveAnchor } from '@/lib/projection';
+import { cardItemsToReview } from '@/lib/bank/card-assignment';
 import {
   gatherProjectionInputs,
   computeCardBillTransfersForAccount,
@@ -39,6 +40,8 @@ export interface AccountProjectionResult {
   salaryConfigs: SalaryConfig[];
   taxedIncomes: TaxedIncome[];
   account: FinancialAccount;
+  /** First repair target for Cashflow. Null means the bank read failed. */
+  cardReview?: { first: ReturnType<typeof cardItemsToReview>[number]; count: number } | null;
 }
 
 export interface AccountProjectionOptions {
@@ -50,6 +53,7 @@ export interface AccountProjectionOptions {
   filters?: ProjectionFilters;
   /** Also reconstruct the bank-actuals retrospective (default false). */
   withRetrospective?: boolean;
+  reviewCards?: boolean;
 }
 
 /** Returns null when the account doesn't exist (or isn't this user's). */
@@ -77,19 +81,19 @@ export async function computeAccountProjection(
     anchorLiveAsOf,
     anchorMonthStartBalance,
     bankData,
-    directRecurring,
-    directPlanned,
   } = inputs;
 
   // Computed read-only credit-card bill lines (from the FULL item lists —
   // tagged card spend feeds the forecast cycles) plus, when asked, the
   // bank-actuals retrospective. Both reuse the inputs' memoized bank reads,
   // so each linked ledger is decoded once per projection.
+  let incompleteBills = false;
   const [cardBillTransfers, retrospective] = await Promise.all([
     // Forecast bills past the engine's end month are never used (the Home
     // glance projects to the current month only).
     computeCardBillTransfersForAccount(
-      userId, accountId, account, recurringItems, plannedItems, bankData, options.filters?.endDate
+      userId, accountId, account, recurringItems, plannedItems, bankData, options.filters?.endDate,
+      () => { incompleteBills = true; },
     ),
     options.withRetrospective
       ? getRetrospectiveForAccount(
@@ -100,8 +104,8 @@ export async function computeAccountProjection(
 
   const monthly = calculateProjection(
     account,
-    directRecurring,
-    directPlanned,
+    recurringItems,
+    plannedItems,
     taxedIncomes,
     options.filters,
     latestSnapshot,
@@ -113,8 +117,18 @@ export async function computeAccountProjection(
     tripTransfers
   );
 
+  let cardReview: AccountProjectionResult['cardReview'];
+  if (options.reviewCards) {
+    const connections = await bankData.connections().catch(() => null);
+    if (incompleteBills || !connections) cardReview = null;
+    else {
+      const items = cardItemsToReview(account, connections, recurringItems, plannedItems, getCurrentYearMonth());
+      if (items.length) cardReview = { first: items[0], count: items.length };
+    }
+  }
   return {
     monthly,
+    cardReview,
     retrospective,
     categories: getUniqueCategories(recurringItems, plannedItems),
     salaryConfigs,

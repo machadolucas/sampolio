@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from './fixtures';
 import { readFileSync } from 'node:fs';
 
-function fixture(): { accountId: string } {
+function fixture(): { accountId: string; creditCardAccountId: string } {
   return JSON.parse(readFileSync('test-results/synthetic.json', 'utf8'));
 }
 async function expectAccessibleModal(page: Page) {
@@ -365,6 +365,41 @@ test('personal backup rejects an invalid file and distinguishes missing sections
   await expect(dialog).toBeHidden();
   await expect(page.getByText('Personal backup imported')).toBeVisible();
   await expect(page.getByRole('listitem').filter({ hasText: 'existing shop rules were kept' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('Cashflow repairs an imported expense with incomplete card settings', async ({ page }) => {
+  await ensureAdvanced(page);
+  await page.getByRole('tab', { name: 'Data & Storage', exact: true }).click();
+  const backup = page.getByRole('region', { name: 'Personal backup', exact: true });
+  const download = page.waitForEvent('download');
+  await backup.getByRole('button', { name: 'Export', exact: true }).click();
+  const file = JSON.parse(readFileSync((await (await download).path())!, 'utf8'));
+  const account = file.entities.accounts.find((row: { id: string }) => row.id === fixture().accountId);
+  const item = account.plannedItems.find((row: { name: string }) => row.name === 'Synthetic bike repair');
+  item.paidByCardLinkId = fixture().creditCardAccountId;
+  await backup.locator('input[type="file"]').setInputFiles({
+    name: 'synthetic-card.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)),
+  });
+  await page.getByRole('button', { name: 'Import (merge)', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Review Accounts & Banking' })).toBeVisible();
+  await page.goto('/cashflow');
+  const review = page.getByRole('button', { name: 'Review payment', exact: true });
+  await review.click();
+  const editor = page.getByRole('dialog', { name: 'Edit Item', exact: true });
+  await expect(editor).toContainText('Everyday account (EUR)');
+  await expect(editor.getByLabel('Name', { exact: true })).toHaveValue(item.name);
+  const selection = editor.getByLabel('Paid by card', { exact: true });
+  await expect(selection).toContainText('Card unavailable');
+  await expectAccessibleModal(page);
+  await selection.click();
+  await page.getByRole('option', { name: 'Paid from cash', exact: true }).click();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor).toBeHidden();
+  await expect(review).toBeHidden();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Add Expense', exact: true })).toBeEnabled();
+  await expect(review).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

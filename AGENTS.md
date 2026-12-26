@@ -133,7 +133,8 @@ entity/month (a manual one is the month's opening balance, a bank-sync one a liv
 balance carrying its stored `monthStartBalance`). Monthly check-in saves all
 confirmed rows and completion in one transaction. Settings cleanup preserves all
 check-in history. An override replaces one occurrence. Card-paid expenses
-enter the card bill once. Injected mortgage/budget/card/goal/trip lines are
+enter the bill once. Their expected reimbursements remain cash income.
+Injected mortgage/budget/card/goal/trip lines are
 read-only. Scenarios reuse the same gathered inputs and are never persisted.
 
 Shared mortgage, Budgets, Goals, Trips, Split, avatars, and self-service have

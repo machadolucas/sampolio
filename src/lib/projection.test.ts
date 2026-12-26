@@ -529,6 +529,68 @@ describe('calculateProjection', () => {
       expect(result[1].totalExpenses).toBe(500); // Feb: expense
       expect(result[3].totalIncome).toBe(0);     // Apr: no income (already received)
     });
+
+    it.each([
+      { status: 'pending', expectedIncome: 125 },
+      { status: 'received', expectedIncome: 0 },
+    ] as const)('projects a $status shared card reimbursement independently of the bill', ({ status, expectedIncome }) => {
+      const purchase = createMockPlannedItem({
+        accountId: account.id,
+        name: 'Conference ticket',
+        amount: 500,
+        isShared: true,
+        shareRatio: 0.25,
+        scheduledDate: '2026-02',
+        paidByCardLinkId: 'visa',
+        isReimbursable: true,
+        reimbursementStatus: status,
+        expectedReimbursementMonth: '2026-04',
+      });
+      const bills: CardBillTransfer[] = [
+        { yearMonth: '2026-03', linkId: 'visa', cardName: 'Visa', amount: 175, isEstimate: true, basis: 'forecast' },
+      ];
+
+      const rows = calculateProjection(account, [], [purchase], [], undefined, null, [], [], bills);
+      expect(rows[1].expenseBreakdown).toEqual([]);
+      expect(rows[2].expenseBreakdown).toMatchObject([{ itemId: 'visa', amount: 175, source: 'credit-card' }]);
+      expect(rows[3].incomeBreakdown).toEqual(status === 'pending' ? [{
+        itemId: purchase.id,
+        name: 'Reimbursement: Conference ticket',
+        amount: expectedIncome,
+        category: 'Reimbursement',
+        source: 'planned-one-off',
+      }] : []);
+      expect(rows[3].endingBalance).toBe(account.startingBalance - 175 + expectedIncome);
+    });
+
+    it('matches a booked reimbursement and a closed card bill once each', () => {
+      const purchase = createMockPlannedItem({
+        accountId: account.id,
+        name: 'Conference ticket',
+        amount: 100,
+        scheduledDate: '2026-02',
+        paidByCardLinkId: 'visa',
+        isReimbursable: true,
+        reimbursementStatus: 'pending',
+        expectedReimbursementMonth: '2026-03',
+      });
+      const snapshot = createMockSnapshot({ yearMonth: '2026-03', actualBalance: 1000 });
+      const bills: CardBillTransfer[] = [
+        { yearMonth: '2026-03', linkId: 'visa', cardName: 'Visa', amount: 150, isEstimate: false, basis: 'statement' },
+      ];
+      const actuals: CurrentMonthActuals = {
+        openingBalance: 1000,
+        transactions: [
+          { id: 'repayment', bookingDate: '2026-03-10', amount: 100, counterpartyName: 'Conference ticket' },
+          { id: 'payment', bookingDate: '2026-03-12', amount: -150, counterpartyName: 'Visa' },
+        ],
+      };
+
+      const [march] = calculateProjection(account, [], [purchase], [], undefined, snapshot, [], [], bills, actuals);
+      expect(march.incomeBreakdown).toMatchObject([{ itemId: purchase.id, isPaid: true, matchedTxId: 'repayment', remainingAmount: 0 }]);
+      expect(march.expenseBreakdown).toMatchObject([{ itemId: 'visa', isPaid: true, matchedTxId: 'payment', remainingAmount: 0 }]);
+      expect(march.endingBalance).toBe(950);
+    });
   });
 
   describe('empty inputs', () => {

@@ -17,6 +17,8 @@ Ids that become path segments are validated at the boundary with `idSchema` /
 `yearMonthSchema` / `chunkMonthSchema` (`src/lib/schemas/id.schema.ts`); the DB layer
 re-checks them (`src/lib/db/AGENTS.md`).
 
+`getCashflowItems` scopes card choices to its account with `cardOptionsFor`. `getCashflowPage` asks for `cardReview`, which is absent when clear, null if card bills could not be calculated, or a count and the first repair target.
+
 ### Partial updates: absent keeps, `null` clears
 
 Update schemas accept `null` on optional fields as the explicit "clear this field"

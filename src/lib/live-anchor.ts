@@ -287,7 +287,7 @@ export function anchorMonthActuals(
  * The planned START-of-`month` balance, from the prior anchor:
  *  - same month: the prior anchor's month-start balance O
  *    (`anchorMonthOpeningBalance`) — no forecast involved;
- *  - earlier month: `calculateProjection` (card-paid items excluded, capped at
+ *  - earlier month: `calculateProjection` (direct card expenses excluded, capped at
  *    `month`), actualizing a live prior anchor's month exactly like the
  *    cashflow forecast does (`shouldActualizeAnchorMonth`: start at O + every
  *    booked row of that month, matching forecast lines paid).
@@ -318,8 +318,8 @@ export function plannedOpeningBalance(params: {
     : null;
   const rows = calculateProjection(
     account,
-    params.recurringItems.filter((i) => !i.paidByCardLinkId),
-    params.plannedItems.filter((i) => !i.paidByCardLinkId),
+    params.recurringItems,
+    params.plannedItems,
     params.taxedIncomes,
     { endDate: month },
     priorSnapshot,

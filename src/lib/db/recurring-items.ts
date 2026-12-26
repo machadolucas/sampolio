@@ -5,7 +5,8 @@ import type {
   UpdateRecurringItemRequest
 } from '@/types';
 import { assertSafeId } from './encryption';
-import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { checkCardAssignment } from './card-assignment';
+import { getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
 import { overrideSelections } from './planned-items';
 import { recurringItem } from './sqlite/schema';
@@ -74,7 +75,10 @@ export function insertRecurringItem(userId: string, data: CreateRecurringItemReq
     updatedAt: now,
   };
 
-  putDoc(recurringItem, key(userId, data.accountId, id), item);
+  inTx(() => {
+    checkCardAssignment(userId, data.accountId, item);
+    putDoc(recurringItem, key(userId, data.accountId, id), item);
+  });
 
   return item;
 }
@@ -97,6 +101,7 @@ export function patchRecurringItem(
       updatedAt: new Date().toISOString(),
     };
 
+    checkCardAssignment(userId, accountId, updatedItem, item);
     putDoc(recurringItem, key(userId, accountId, itemId), updatedItem);
     return updatedItem;
   });

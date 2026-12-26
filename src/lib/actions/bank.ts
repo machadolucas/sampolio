@@ -476,31 +476,6 @@ export async function getHomeBankGlance(): Promise<ApiResponse<HomeBankAccountGl
   }
 }
 
-export interface CreditCardOption {
-  linkId: string;
-  label: string;
-}
-
-/** Credit-card links the user can tag an expense as "paid by", for item forms. */
-export async function getCreditCardOptions(): Promise<ApiResponse<CreditCardOption[]>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const connections = await cachedGetBankConnections(session.user.id);
-    const options: CreditCardOption[] = [];
-    for (const conn of connections) {
-      for (const link of conn.linkedAccounts) {
-        if (link.accountRole !== 'credit-card' || link.isExcluded) continue;
-        options.push({ linkId: link.id, label: link.customName || link.name || `${conn.aspspName} card` });
-      }
-    }
-    return { success: true, data: options };
-  } catch (error) {
-    console.error('Get credit card options error:', error);
-    return { success: false, error: 'Failed to load cards' };
-  }
-}
-
 export interface CardStatementBreakdown {
   linkId: string;
   cardName: string;

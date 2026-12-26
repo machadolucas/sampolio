@@ -8,6 +8,7 @@ import {
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
   useId,
@@ -114,6 +115,7 @@ type UnifiedItem = {
   category?: string;
   schedule: string;
   isActive: boolean;
+  paidByCardLinkId?: string;
   // Per-month equivalent for the "Regular items" section (recurring/salary/
   // repeating/recurring-taxed). null for one-time items.
   monthlyEquivalent: number | null;
@@ -305,6 +307,7 @@ export function CashflowItemModal({
   // then, and again after the modal closes). Gates the "item not found" check
   // so it never judges a stale or still-loading list.
   const [loadedAccountId, setLoadedAccountId] = useState<string | null>(null);
+  const [failedAccountId, setFailedAccountId] = useState<string | null>(null);
   // Newest in-flight fetch; older responses are dropped (account switches, bursts).
   const fetchSeqRef = useRef(0);
   // Which standalone-form open (edit target / create variant) already auto-opened.
@@ -317,7 +320,7 @@ export function CashflowItemModal({
   // True while the category value came from guessItemCategory (keeps
   // re-guessing as the name changes); a manual pick turns it off.
   const [categoryAutoSet, setCategoryAutoSet] = useState(false);
-  const [editingItem, setEditingItem] = useState<UnifiedItem | null>(null);
+  const [editingItem, setEditingItem] = useState<(UnifiedItem & { owner: string }) | null>(null);
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>(
     'all',
   );
@@ -327,8 +330,25 @@ export function CashflowItemModal({
     { label: string; value: string }[]
   >([]);
 
-  const account = accounts.find((a) => a.id === selectedAccountId);
+  // Keep an open edit bound to the account that owns the item, even if the
+  // shared account selection changes in the background.
+  const formAccountId = editingItem && (!editItemId || editingItem.id === editItemId)
+    ? editingItem.owner
+    : selectedAccountId;
+  const currentFetchAccount = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentFetchAccount.current = visible ? formAccountId : null;
+    return () => {
+      currentFetchAccount.current = null;
+      fetchSeqRef.current += 1;
+    };
+  }, [visible, formAccountId]);
+
+  const account = accounts.find((a) => a.id === formAccountId);
   const currency = (account?.currency || 'EUR') as Currency;
+  const cardsFailed = failedAccountId === formAccountId;
+  const cardsLoaded = loadedAccountId === formAccountId && !cardsFailed;
+  const availableCards = cardsLoaded ? cardOptions : [];
   const currentYearMonth = getCurrentYearMonth();
   const activeSalary = useMemo(
     () => salaryConfigs.find((s) => s.isActive),
@@ -393,6 +413,15 @@ export function CashflowItemModal({
 
   const recurrence = watch('recurrence');
   const type = watch('type');
+  const paidByCardLinkId = watch('paidByCardLinkId');
+  const selectedCardUnavailable = !!paidByCardLinkId &&
+    !availableCards.some((card) => card.value === paidByCardLinkId);
+  const cardSelectionNeedsRepair = type === 'expense' && selectedCardUnavailable &&
+    paidByCardLinkId !== editingItem?.paidByCardLinkId;
+  const cardStatus = cardsFailed
+    ? 'Couldn’t load the cards for this account.'
+    : cardsLoaded ? 'This card is unavailable for this account.' : 'Checking cards for this account…';
+  const unavailableCardLabel = cardsLoaded || cardsFailed ? 'Card unavailable' : 'Checking card…';
   const tiKind = watch('tiKind');
   const frequency = watch('frequency');
   const useSalaryTaxSettings = watch('useSalaryTaxSettings');
@@ -417,13 +446,15 @@ export function CashflowItemModal({
   // mutation or an external change, when the list is already on screen).
   const fetchAll = useCallback(
     async (opts?: { silent?: boolean }) => {
-      if (!selectedAccountId) return;
+      if (!formAccountId || currentFetchAccount.current !== formAccountId) return;
       const seq = ++fetchSeqRef.current;
+      const currentRequest = () => seq === fetchSeqRef.current && currentFetchAccount.current === formAccountId;
       if (!opts?.silent) setIsLoading(true);
       try {
-        const res = await getCashflowItems(selectedAccountId);
-        if (seq !== fetchSeqRef.current) return;
+        const res = await getCashflowItems(formAccountId);
+        if (!currentRequest()) return;
         if (!res.success || !res.data) {
+          setFailedAccountId(formAccountId);
           toast.error("Couldn't load the items", res.error);
           return;
         }
@@ -432,34 +463,40 @@ export function CashflowItemModal({
         setPlannedItems(planned);
         setSalaryConfigs(salaries);
         setTaxedIncomes(taxed);
-        if (preferences?.taxDefaults) setTaxDefaults(preferences.taxDefaults);
+        setTaxDefaults(preferences?.taxDefaults ?? null);
         setCategoryPrefs(preferences ?? undefined);
         setCardOptions(cards.map((c) => ({ label: c.label, value: c.linkId })));
-        setLoadedAccountId(selectedAccountId);
+        setFailedAccountId(null);
+        setLoadedAccountId(formAccountId);
       } catch (err) {
-        console.error('Failed to fetch items:', err);
+        if (currentRequest()) {
+          setFailedAccountId(formAccountId);
+          console.error('Failed to fetch items:', err);
+        }
       } finally {
-        if (seq === fetchSeqRef.current) setIsLoading(false);
+        if (currentRequest()) setIsLoading(false);
       }
     },
-    [selectedAccountId, toast],
+    [formAccountId, toast],
   );
 
   // (Re)load whenever the modal opens or what it was opened for changes — the
   // instance can stay mounted across opens, so a one-time fetch would go stale.
   useEffect(() => {
     setLoadedAccountId(null);
+    setFailedAccountId(null);
     if (!visible) {
       autoOpenKeyRef.current = null;
       setIsFormOpen(false);
+      setEditingItem(null);
       return;
     }
-    if (selectedAccountId) {
+    if (formAccountId) {
       fetchAll();
     }
   }, [
     visible,
-    selectedAccountId,
+    formAccountId,
     editItemId,
     autoOpenForm,
     initialType,
@@ -499,6 +536,7 @@ export function CashflowItemModal({
         type: item.type,
         recurrence: 'recurring',
         category: item.category,
+        paidByCardLinkId: item.paidByCardLinkId,
         schedule: `${item.frequency}${item.endDate ? `, until ${formatYearMonth(item.endDate)}` : ''}`,
         isActive: item.isActive,
         monthlyEquivalent:
@@ -522,6 +560,7 @@ export function CashflowItemModal({
         type: item.type,
         recurrence: isOneOff ? 'one-off' : 'recurring',
         category: item.category,
+        paidByCardLinkId: item.paidByCardLinkId,
         schedule: isOneOff
           ? item.scheduledDate
             ? formatYearMonth(item.scheduledDate)
@@ -597,7 +636,7 @@ export function CashflowItemModal({
 
   const openEditForm = useCallback(
     (item: UnifiedItem) => {
-      setEditingItem(item);
+      setEditingItem({ ...item, owner: formAccountId });
       // A month that already differs is what the user is looking at.
       const seriesId = item.sourceType === 'salary' ? (item.originalItem as SalaryConfig).linkedRecurringItemId : item.id;
       setEditScope(seriesId && initialYearMonth && findOverride(plannedItems, seriesId, initialYearMonth) ? 'month' : 'series');
@@ -687,7 +726,7 @@ export function CashflowItemModal({
       }
       setIsFormOpen(true);
     },
-    [reset, buildDefaults, taxDefaults, initialYearMonth, plannedItems],
+    [reset, buildDefaults, taxDefaults, initialYearMonth, plannedItems, formAccountId],
   );
 
   // Standalone form mode: open the edit form for `editItemId` (once its list has
@@ -700,7 +739,7 @@ export function CashflowItemModal({
     const key = `${editItemId ?? ''}|${autoOpenForm ? 1 : 0}|${initialType ?? ''}|${initialRecurrence ?? ''}`;
     if (autoOpenKeyRef.current === key) return;
     if (editItemId) {
-      if (loadedAccountId !== selectedAccountId) return;
+      if (loadedAccountId !== formAccountId) return;
       autoOpenKeyRef.current = key;
       const item = unifiedItems.find((i) => i.id === editItemId);
       if (item) {
@@ -728,7 +767,7 @@ export function CashflowItemModal({
     initialRecurrence,
     prefill,
     loadedAccountId,
-    selectedAccountId,
+    formAccountId,
     unifiedItems,
     openEditForm,
     buildDefaults,
@@ -753,6 +792,10 @@ export function CashflowItemModal({
   };
 
   const onValid = async (data: CashflowItemFormData) => {
+    if (!account || cardSelectionNeedsRepair) {
+      addAnotherRef.current = false;
+      return;
+    }
     setIsSaving(true);
     try {
       // Actions return `{ success: false }` instead of throwing, so every
@@ -760,6 +803,10 @@ export function CashflowItemModal({
       // On update, cleared optional fields are sent as `null` — an
       // `undefined` key is dropped in transit and would leave the stored
       // value untouched.
+      const cardLink = data.type === 'expense' ? data.paidByCardLinkId || undefined : undefined;
+      const cardUpdate = cardLink !== editingItem?.paidByCardLinkId
+        ? { paidByCardLinkId: cardLink ?? null }
+        : {};
       let res: { success: boolean; error?: string };
       if (data.recurrence === 'salary') {
         const body = {
@@ -775,12 +822,12 @@ export function CashflowItemModal({
           isLinkedToRecurring: data.isLinkedToRecurring,
         };
         if (editingItem?.sourceType === 'salary') {
-          res = await updateSalaryConfig(selectedAccountId, editingItem.id, {
+          res = await updateSalaryConfig(formAccountId, editingItem.id, {
             ...body,
             endDate: data.endDate || null,
           });
         } else {
-          res = await createSalaryConfig(selectedAccountId, body);
+          res = await createSalaryConfig(formAccountId, body);
         }
       } else if (data.recurrence === 'taxed-income') {
         const kind = data.tiKind ?? 'one-off';
@@ -822,7 +869,7 @@ export function CashflowItemModal({
           // stored values are actually removed (e.g. an end date,
           // custom rates after switching to salary tax settings, or
           // the other kind's schedule fields).
-          res = await updateTaxedIncome(selectedAccountId, editingItem.id, {
+          res = await updateTaxedIncome(formAccountId, editingItem.id, {
             ...body,
             customTaxRate: useSalary ? null : (data.customTaxRate ?? null),
             customContributionsRate: useSalary
@@ -838,7 +885,7 @@ export function CashflowItemModal({
             endDate: kind === 'recurring' ? data.endDate || null : null,
           });
         } else {
-          res = await createTaxedIncome(selectedAccountId, body);
+          res = await createTaxedIncome(formAccountId, body);
         }
       } else if (data.recurrence === 'one-off') {
         const wantsReimbursement =
@@ -850,10 +897,6 @@ export function CashflowItemModal({
           amount: data.amount ?? 0,
           category: data.category || undefined,
           scheduledDate: data.scheduledDate || getCurrentYearMonth(),
-          paidByCardLinkId:
-            data.type === 'expense'
-              ? data.paidByCardLinkId || undefined
-              : undefined,
           isFixedAmount:
             data.type === 'expense'
               ? data.isFixedAmount || undefined
@@ -866,11 +909,10 @@ export function CashflowItemModal({
             : undefined,
         };
         if (editingItem?.sourceType === 'planned') {
-          res = await updatePlannedItem(selectedAccountId, editingItem.id, {
+          res = await updatePlannedItem(formAccountId, editingItem.id, {
             ...body,
             category: data.category || null,
-            paidByCardLinkId:
-              data.type === 'expense' ? data.paidByCardLinkId || null : null,
+            ...cardUpdate,
             isFixedAmount: data.type === 'expense' && !!data.isFixedAmount,
             dueDay: data.dueDay ?? null,
             reimbursementStatus: wantsReimbursement
@@ -878,7 +920,7 @@ export function CashflowItemModal({
               : undefined,
           });
         } else {
-          res = await createPlannedItem(selectedAccountId, body);
+          res = await createPlannedItem(formAccountId, { ...body, paidByCardLinkId: cardLink });
         }
       } else {
         const body = {
@@ -892,10 +934,6 @@ export function CashflowItemModal({
           startDate: data.startDate || getCurrentYearMonth(),
           endDate: data.endDate || undefined,
           isActive: data.isActive,
-          paidByCardLinkId:
-            data.type === 'expense'
-              ? data.paidByCardLinkId || undefined
-              : undefined,
           isFixedAmount:
             data.type === 'expense'
               ? data.isFixedAmount || undefined
@@ -905,13 +943,12 @@ export function CashflowItemModal({
         const clearedOnUpdate = {
           category: data.category || null,
           endDate: data.endDate || null,
-          paidByCardLinkId:
-            data.type === 'expense' ? data.paidByCardLinkId || null : null,
+          ...cardUpdate,
           isFixedAmount: data.type === 'expense' && !!data.isFixedAmount,
           dueDay: data.dueDay ?? null,
         };
         if (editingItem?.sourceType === 'recurring') {
-          res = await updateRecurringItem(selectedAccountId, editingItem.id, {
+          res = await updateRecurringItem(formAccountId, editingItem.id, {
             ...body,
             ...clearedOnUpdate,
           });
@@ -919,7 +956,7 @@ export function CashflowItemModal({
           // A legacy/imported repeating planned item opens in the
           // recurring form; update it in place instead of creating a
           // recurring copy next to it.
-          res = await updatePlannedItem(selectedAccountId, editingItem.id, {
+          res = await updatePlannedItem(formAccountId, editingItem.id, {
             type: body.type,
             kind: 'repeating',
             name: body.name,
@@ -930,7 +967,7 @@ export function CashflowItemModal({
             ...clearedOnUpdate,
           });
         } else {
-          res = await createRecurringItem(selectedAccountId, body);
+          res = await createRecurringItem(formAccountId, { ...body, paidByCardLinkId: cardLink });
         }
       }
 
@@ -973,13 +1010,13 @@ export function CashflowItemModal({
         error: 'Unsupported item',
       };
       if (item.sourceType === 'recurring') {
-        res = await deleteRecurringItem(selectedAccountId, item.id);
+        res = await deleteRecurringItem(formAccountId, item.id);
       } else if (item.sourceType === 'planned') {
-        res = await deletePlannedItem(selectedAccountId, item.id);
+        res = await deletePlannedItem(formAccountId, item.id);
       } else if (item.sourceType === 'salary') {
-        res = await deleteSalaryConfig(selectedAccountId, item.id);
+        res = await deleteSalaryConfig(formAccountId, item.id);
       } else if (item.sourceType === 'taxed-income') {
-        res = await deleteTaxedIncome(selectedAccountId, item.id);
+        res = await deleteTaxedIncome(formAccountId, item.id);
       }
       if (!res.success) {
         toast.error(res.error || 'Failed to delete item');
@@ -1032,15 +1069,15 @@ export function CashflowItemModal({
         error: 'Unsupported item',
       };
       if (item.sourceType === 'recurring') {
-        res = await updateRecurringItem(selectedAccountId, item.id, {
+        res = await updateRecurringItem(formAccountId, item.id, {
           isActive: !item.isActive,
         });
       } else if (item.sourceType === 'salary') {
-        res = await updateSalaryConfig(selectedAccountId, item.id, {
+        res = await updateSalaryConfig(formAccountId, item.id, {
           isActive: !item.isActive,
         });
       } else if (item.sourceType === 'taxed-income') {
-        res = await updateTaxedIncome(selectedAccountId, item.id, {
+        res = await updateTaxedIncome(formAccountId, item.id, {
           isActive: !item.isActive,
         });
       }
@@ -1217,6 +1254,16 @@ export function CashflowItemModal({
     if (isStandaloneFormMode) onHide();
   };
 
+  const itemCardDetail = (item: UnifiedItem) => {
+    if (!item.paidByCardLinkId || item.type !== 'expense') return null;
+    const card = availableCards.find((option) => option.value === item.paidByCardLinkId);
+    return (
+      <span className="block break-words text-xs text-muted-foreground">
+        {card ? `Card: ${card.label}` : cardsLoaded ? 'Card needs review' : 'Card payment'}
+      </span>
+    );
+  };
+
   const amountColumn = (item: UnifiedItem) => (
     <span
       className={`font-medium ${item.type === 'income' ? 'text-green-600' : 'text-red-600'}`}
@@ -1315,6 +1362,7 @@ export function CashflowItemModal({
               </span>
               <span className="shrink-0 text-right">{amountColumn(item)}</span>
             </div>
+            {itemCardDetail(item)}
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground min-w-0 truncate">
                 {!item.isActive && 'Inactive · '}
@@ -1373,16 +1421,23 @@ export function CashflowItemModal({
               <Button
                 label="Add Item"
                 icon={<MdAdd />}
+                disabled={!account || formAccountId !== selectedAccountId}
                 onClick={() => openNewForm()}
               />
             </div>
 
             {/* Items */}
-            {isLoading ? (
+            {failedAccountId === selectedAccountId && (
+              <div className="flex flex-wrap items-center justify-center gap-2 py-8" role="status">
+                <p>Couldn’t load the items for this account.</p>
+                <Button label="Retry" outlined disabled={isLoading} onClick={() => void fetchAll()} />
+              </div>
+            )}
+            {isLoading || (!!selectedAccountId && loadedAccountId !== selectedAccountId && failedAccountId !== selectedAccountId) ? (
               <div className="flex justify-center py-8">
                 <ProgressSpinner style={{ width: '40px', height: '40px' }} />
               </div>
-            ) : regularItems.length === 0 && oneTimeItems.length === 0 ? (
+            ) : loadedAccountId !== selectedAccountId ? null : regularItems.length === 0 && oneTimeItems.length === 0 ? (
               <div className="text-center py-8 opacity-50">
                 No items yet. Click &quot;Add Item&quot; to create one.
               </div>
@@ -1470,6 +1525,7 @@ export function CashflowItemModal({
                                   {item.category}
                                 </span>
                               )}
+                              {itemCardDetail(item)}
                             </div>
                           )}
                         />
@@ -1588,6 +1644,7 @@ export function CashflowItemModal({
                                   {item.category}
                                 </span>
                               )}
+                              {itemCardDetail(item)}
                             </div>
                           )}
                         />
@@ -1641,6 +1698,9 @@ export function CashflowItemModal({
         style={{ width: '550px' }}
         modal
       >
+        <p className="mb-4 break-words text-sm text-muted-foreground">
+          {account ? `${account.name} (${currency})` : 'Cash account unavailable'}
+        </p>
         {monthTarget && (
           <SelectButton
             aria-label="What to change"
@@ -1888,10 +1948,10 @@ export function CashflowItemModal({
           </div>
 
           {/* Paid by card (expenses only) */}
-          {showMore &&
+          {(showMore || paidByCardLinkId) &&
             type === 'expense' &&
             showAmountAndCategory &&
-            cardOptions.length > 0 && (
+            (availableCards.length > 0 || paidByCardLinkId) && (
               <div>
                 <label
                   htmlFor={`${uid}-paid-by-card`}
@@ -1906,19 +1966,27 @@ export function CashflowItemModal({
                     <Dropdown
                       inputId={`${uid}-paid-by-card`}
                       value={field.value}
-                      onChange={(e) => field.onChange(e.value)}
+                      onChange={(e) => { if (e.value !== null) field.onChange(e.value); }}
+                      aria-invalid={cardSelectionNeedsRepair && cardsLoaded}
+                      aria-describedby={selectedCardUnavailable ? `${uid}-card-status` : undefined}
                       options={[
                         { value: '', label: 'Paid from cash' },
-                        ...cardOptions,
+                        ...availableCards,
                       ]}
                       optionLabel="label"
                       optionValue="value"
-                      placeholder="Paid from cash"
+                      placeholder={selectedCardUnavailable ? unavailableCardLabel : 'Paid from cash'}
                       className="w-full"
                     />
                   )}
                 />
-                <HelpTip text="If this is charged to a credit card, pick it here. The expense then stops hitting cash directly — it rolls into that card's statement (real bills when synced, forecast bills for future months), so it isn't double-counted with your card transactions." />
+                {selectedCardUnavailable ? (
+                  <p id={`${uid}-card-status`} role="status" className="mt-1 text-sm text-muted-foreground">
+                    {cardStatus} {cardsLoaded || cardsFailed ? 'Choose a card or cash to change the payment.' : ''}
+                  </p>
+                ) : (
+                  <HelpTip text="Card expenses are included in the card bill for this account." />
+                )}
               </div>
             )}
 
@@ -2887,7 +2955,7 @@ export function CashflowItemModal({
           )}
 
           {/* Buttons */}
-          <div className="flex justify-between gap-2 pt-2">
+          <div className="flex flex-wrap justify-between gap-2 pt-2">
             <div>
               {editingItem && (
                 <Button
@@ -2903,7 +2971,7 @@ export function CashflowItemModal({
                 </Button>
               )}
             </div>
-            <div className="flex gap-2">
+            <div className="ml-auto flex flex-wrap justify-end gap-2">
               <Button
                 label="Cancel"
                 severity="secondary"
@@ -2917,7 +2985,7 @@ export function CashflowItemModal({
                   // Enter means "Save".
                   label="Save & add another"
                   outlined
-                  disabled={isSaving}
+                  disabled={isSaving || !account || cardSelectionNeedsRepair}
                   onClick={(e) => { addAnotherRef.current = true; e.currentTarget.form?.requestSubmit(); }}
                 />
               )}
@@ -2926,7 +2994,7 @@ export function CashflowItemModal({
                 label="Save"
                 icon={<MdCheck />}
                 loading={isSaving}
-                disabled={isDeleting}
+                disabled={isDeleting || !account || cardSelectionNeedsRepair}
               />
             </div>
           </div>

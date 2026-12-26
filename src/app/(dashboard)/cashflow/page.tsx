@@ -30,6 +30,7 @@ import { getCashflowPage, type CashflowPageData } from '@/lib/actions/cashflow-p
 import { getCardStatementBreakdownForAccount } from '@/lib/actions/bank';
 import { lineHref } from '@/lib/line-links';
 import { LoadError } from '@/components/ui/load-error';
+import { AlertBanner } from '@/components/ui/alert-banner';
 import { ChartsPageSkeleton } from '@/components/ui/skeletons';
 import { CashflowHeader } from '@/components/cashflow/cashflow-header';
 import { MonthDetailsPanel } from '@/components/cashflow/month-details-panel';
@@ -69,7 +70,7 @@ export default function CashflowPage() {
     const [failedAccountId, setFailedAccountId] = useState<string>();
     const forecast = loaded?.accountId === selectedAccountId ? loaded.data : undefined;
     const loadFailed = failedAccountId === selectedAccountId;
-    const { monthly: projection, retrospective, salaryConfigs, taxedIncomes } = forecast ?? EMPTY_FORECAST;
+    const { monthly: projection, retrospective, salaryConfigs, taxedIncomes, cardReview } = forecast ?? EMPTY_FORECAST;
     const reconciledMonths = useMemo(() => new Set(forecast?.reconciledMonths), [forecast]);
     // Per-card statement breakdown for the selected month (drills the Sankey's
     // card bill into individual purchases), keyed by the bank link id.
@@ -476,6 +477,24 @@ export default function CashflowPage() {
                 {loadFailed && <LoadError what="this account's forecast" stale={!!forecast} onRetry={loadPage} />}
                 {!forecast && !loadFailed && <ChartsPageSkeleton />}
                 {forecast && <>
+                {cardReview === null && (
+                    <AlertBanner action={{ label: 'Retry', onClick: loadPage }}>
+                        Some card bills could not be calculated. This forecast may be incomplete.
+                    </AlertBanner>
+                )}
+                {cardReview && (
+                    <AlertBanner action={{
+                        label: 'Review payment',
+                        onClick: () => appContext?.openDrawer({
+                            mode: 'edit', accountId: selectedAccountId, entityId: cardReview.first.id,
+                            entityType: cardReview.first.entityType === 'recurring' ? 'expense' : 'planned',
+                        }),
+                    }}>
+                        Check how <strong className="[overflow-wrap:anywhere]">{cardReview.first.name}</strong> is paid.
+                        {cardReview.count > 1 && ` ${cardReview.count.toLocaleString('fi-FI')} expenses need review.`}
+                        {' '}Card costs may be missing or in the wrong currency.
+                    </AlertBanner>
+                )}
 
                 {/* Selected Month Banner */}
                 {selectedProjection && (

@@ -24,7 +24,10 @@ vi.mock('@/lib/db/cached', () => ({
   cachedGetGoals: vi.fn(async () => []),
   cachedGetTrips: vi.fn(async () => []),
 }));
+vi.mock('@/lib/auth', () => ({ auth: async () => ({ user: { id: 'user-alex' } }) }));
+vi.mock('@/lib/wealth-inputs', () => ({ gatherWealthInputs: vi.fn() }));
 
+import { runScenarioProjection } from './actions/scenario';
 import {
   gatherProjectionInputs,
   computeCardBillTransfersForAccount,
@@ -34,6 +37,7 @@ import {
   taggedSpendForMonth,
 } from './projection-inputs';
 import { calculateProjection, resolveAnchor } from './projection';
+import { computeAccountProjection } from './account-projection';
 import { calculateRetrospective } from './retrospective';
 import {
   createMockAccount,
@@ -158,8 +162,8 @@ describe('stale bank-sync anchor (sync stopped last month)', () => {
 
     const monthly = calculateProjection(
       inputs!.account,
-      inputs!.directRecurring,
-      inputs!.directPlanned,
+      inputs!.recurringItems,
+      inputs!.plannedItems,
       inputs!.taxedIncomes,
       undefined,
       inputs!.latestSnapshot,
@@ -231,7 +235,7 @@ describe('bank-sync anchor with stored provenance (R2-1/R2-2)', () => {
       transactions: [expect.objectContaining({ amount: -800 })],
     });
     const sep = calculateProjection(
-      inputs!.account, inputs!.directRecurring, inputs!.directPlanned, inputs!.taxedIncomes,
+      inputs!.account, inputs!.recurringItems, inputs!.plannedItems, inputs!.taxedIncomes,
       undefined, inputs!.latestSnapshot, [], [], [], inputs!.currentMonthActuals
     ).find((m) => m.yearMonth === '2026-09')!;
     expect(sep.startingBalance).toBe(1200); // booked basis: the €50 hold is not counted
@@ -261,7 +265,7 @@ describe('bank-sync anchor with stored provenance (R2-1/R2-2)', () => {
     expect(inputs!.currentMonthActuals?.openingBalance).toBe(1000);
     expect(inputs!.currentMonthActuals?.transactions.map((t) => t.amount)).toEqual([-800]);
     const sep = calculateProjection(
-      inputs!.account, inputs!.directRecurring, inputs!.directPlanned, inputs!.taxedIncomes,
+      inputs!.account, inputs!.recurringItems, inputs!.plannedItems, inputs!.taxedIncomes,
       undefined, inputs!.latestSnapshot, [], [], [], inputs!.currentMonthActuals
     ).find((m) => m.yearMonth === '2026-09')!;
     expect(sep.startingBalance).toBe(200);
@@ -290,7 +294,7 @@ describe('bank-sync anchor with stored provenance (R2-1/R2-2)', () => {
     expect(inputs!.anchorLiveAsOf).toBe('2026-09-10');
     expect(inputs!.anchorMonthStartBalance).toBe(1800); // 1000 − (−800)
     const sep = calculateProjection(
-      inputs!.account, inputs!.directRecurring, inputs!.directPlanned, inputs!.taxedIncomes,
+      inputs!.account, inputs!.recurringItems, inputs!.plannedItems, inputs!.taxedIncomes,
       undefined, inputs!.latestSnapshot, [], [], [], inputs!.currentMonthActuals
     ).find((m) => m.yearMonth === '2026-09')!;
     expect(sep.startingBalance).toBe(940); // 1800 − 800 − 60
@@ -324,7 +328,7 @@ describe('R5-1: bookings after the balance cutoff (gathered inputs)', () => {
     );
     const inputs = await gatherProjectionInputs('user-alex', 'acc');
     const oct = calculateProjection(
-      inputs!.account, inputs!.directRecurring, inputs!.directPlanned, inputs!.taxedIncomes,
+      inputs!.account, inputs!.recurringItems, inputs!.plannedItems, inputs!.taxedIncomes,
       undefined, inputs!.latestSnapshot, [], [], [], inputs!.currentMonthActuals
     ).find((m) => m.yearMonth === '2026-10')!;
     expect(oct.isActualized).toBe(true);
@@ -356,7 +360,7 @@ describe('R5-4: a manual current-month opening is advanced by the booked rows it
     return {
       inputs: inputs!,
       rows: calculateProjection(
-        inputs!.account, inputs!.directRecurring, inputs!.directPlanned, inputs!.taxedIncomes,
+        inputs!.account, inputs!.recurringItems, inputs!.plannedItems, inputs!.taxedIncomes,
         undefined, inputs!.latestSnapshot, [], [], [], inputs!.currentMonthActuals
       ),
     };
@@ -429,6 +433,26 @@ describe('R5-4: a manual current-month opening is advanced by the booked rows it
 });
 
 describe('computeCardBillTransfersForAccount horizon', () => {
+  it('keeps the working card and warns Cashflow if a second ledger fails', async () => {
+    const card = { ...connection.linkedAccounts[1], statementDay: 20, paymentDueDay: 10, lastStatementBalance: 75 };
+    mocks.getBankConnections.mockResolvedValue([{ ...connection, linkedAccounts: [card, { ...card, id: 'broken' }] }]);
+    mocks.getLatestSnapshot.mockResolvedValue(null);
+    mocks.getBankTransactions.mockImplementation(async (_user, id) => {
+      if (id === 'broken') throw new Error('Ledger unavailable');
+      return [];
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await computeAccountProjection('alex', account.id, { reviewCards: true });
+      expect(result?.cardReview).toBeNull();
+      expect(result?.monthly.flatMap(row => row.expenseBreakdown).filter(line => line.source === 'credit-card'))
+        .toMatchObject([{ itemId: card.id, amount: 75 }]);
+      expect(mocks.getBankConnections).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('stops forecast bills at the optional end month', async () => {
     const cardConnection = {
       id: 'conn-1',
@@ -518,7 +542,71 @@ describe('taggedSpendForMonth (card forecast bill)', () => {
   });
 
   it('never counts an override row as extra spend, even if it carries the card tag', () => {
-    const tagged = overrides.map((o) => ({ ...o, paidByCardLinkId: 'card-1' }));
+    const tagged = overrides.map((o) => ({
+      ...o,
+      paidByCardLinkId: 'card-1',
+      isReimbursable: true,
+      reimbursementStatus: 'pending' as const,
+      expectedReimbursementMonth: '2026-05',
+    }));
     expect(taggedSpendForMonth([netflix], tagged, '2026-04', 'card-1')).toBeCloseTo(22.99, 2);
+
+    const cardRows = calculateProjection(account, [netflix], tagged);
+    expect(cardRows.every((row) => row.totalExpenses === 0 && row.totalIncome === 0)).toBe(true);
+
+    const cashParent = { ...netflix, paidByCardLinkId: undefined };
+    expect(taggedSpendForMonth([cashParent], tagged, '2026-04', 'card-1')).toBe(0);
+    const cashRows = calculateProjection(account, [cashParent], tagged);
+    expect(cashRows.find((row) => row.yearMonth === '2026-03')?.expenseBreakdown).toEqual([]);
+    expect(cashRows.find((row) => row.yearMonth === '2026-04')?.expenseBreakdown).toMatchObject([
+      { itemId: cashParent.id, amount: 22.99, isOverridden: true },
+    ]);
+    expect(cashRows.every((row) => row.totalIncome === 0)).toBe(true);
+  });
+});
+
+describe('scenario projection for a reimbursable card purchase', () => {
+  const purchase = createMockPlannedItem({
+    accountId: account.id,
+    id: 'ticket',
+    name: 'Conference ticket',
+    amount: 100,
+    scheduledDate: '2026-11',
+    paidByCardLinkId: 'link-card',
+    isReimbursable: true,
+    reimbursementStatus: 'pending',
+    expectedReimbursementMonth: '2027-01',
+  });
+
+  beforeEach(() => {
+    mocks.getAccountProjectionData.mockResolvedValue({
+      recurringItems: [], plannedItems: [purchase], salaryConfigs: [], taxedIncomes: [],
+    });
+    mocks.getLatestSnapshot.mockResolvedValue(createMockSnapshot({
+      entityId: account.id, yearMonth: '2026-09', actualBalance: 1000, source: 'manual',
+    }));
+    mocks.getBankConnections.mockResolvedValue([{
+      ...connection,
+      linkedAccounts: connection.linkedAccounts.map((link) => link.id === 'link-card'
+        ? { ...link, statementDay: 20, paymentDueDay: 10, lastStatementBalance: 90 }
+        : link),
+    }]);
+    mocks.getBankTransactions.mockResolvedValue([]);
+  });
+
+  it.each([
+    { modification: { type: 'modify-amount', itemId: purchase.id, newAmount: 160 }, amount: 160 },
+    { modification: { type: 'remove-item', itemId: purchase.id }, amount: 0 },
+  ] as const)('uses the modified purchase for the future bill and reimbursement ($modification.type)', async ({ modification, amount }) => {
+    const result = await runScenarioProjection(account.id, [modification]);
+    expect(result.success).toBe(true);
+    for (const [rows, expected] of [[result.data!.current, 100], [result.data!.modified, amount]] as const) {
+      expect(rows.find((row) => row.yearMonth === '2026-10')?.expenseBreakdown).toMatchObject([
+        { itemId: 'link-card', name: 'Card: Visa', amount: 90, cardStatementCloseDate: '2026-09-20' },
+      ]);
+      expect(rows.find((row) => row.yearMonth === '2026-11')?.totalExpenses).toBe(0);
+      expect(rows.find((row) => row.yearMonth === '2026-12')?.totalExpenses).toBe(expected);
+      expect(rows.find((row) => row.yearMonth === '2027-01')?.totalIncome).toBe(expected);
+    }
   });
 });

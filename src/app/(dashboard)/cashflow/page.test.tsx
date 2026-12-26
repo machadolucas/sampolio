@@ -15,8 +15,9 @@ vi.mock('@/lib/actions/cashflow-page', () => ({ getCashflowPage: vi.fn() }));
 vi.mock('@/lib/actions/bank', () => ({
   getCardStatementBreakdownForAccount: vi.fn().mockResolvedValue({ success: true, data: [] }),
 }));
+const openDrawer = vi.fn();
 vi.mock('@/components/layout/app-layout', () => ({
-  useAppContext: () => ({ accounts, accountsLoaded: true }),
+  useAppContext: () => ({ accounts, accountsLoaded: true, openDrawer }),
 }));
 vi.mock('@/components/cashflow/month-strip', () => ({ MonthStrip: () => null }));
 vi.mock('@/components/cashflow/projection-table', () => ({ ProjectionTable: () => null }));
@@ -111,6 +112,19 @@ describe('Cashflow account forecasts', () => {
   afterEach(() => {
     __resetDataRefreshForTests();
     window.history.replaceState(null, '', '/');
+  });
+
+  it('opens the affected item on its own account and clears its card warning when switching', async () => {
+    const result = forecast(everydayBalance, everydayBill);
+    result.data!.cardReview = { first: { entityType: 'recurring', id: 'gym', name: 'Gym' }, count: 2 };
+    forecastRead.mockResolvedValueOnce(result).mockResolvedValueOnce(forecast(travelBalance, travelBill));
+    renderWithProviders(<CashflowPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review payment' }));
+    expect(screen.getByText('Gym')).toBeInTheDocument();
+    expect(openDrawer).toHaveBeenCalledWith({ mode: 'edit', entityType: 'expense', entityId: 'gym', accountId: 'everyday' });
+    fireEvent.change(picker(), { target: { value: 'travel' } });
+    expect(screen.queryByRole('button', { name: 'Review payment' })).toBeNull();
+    expect(await screen.findByText(travelBill)).toBeInTheDocument();
   });
 
   it('keeps the picker available and hides the old forecast while the selected account loads', async () => {

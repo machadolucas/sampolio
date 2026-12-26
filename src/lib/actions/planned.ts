@@ -2,6 +2,8 @@
 
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
+import { CardAssignmentError } from '@/lib/db/card-assignment';
+import { idSchema } from '@/lib/schemas/id.schema';
 import { cachedGetAccountById, cachedGetPlannedItems, cachedGetPlannedItemById } from '@/lib/db/cached';
 import {
   getPlannedItems as dbGetPlannedItems,
@@ -27,7 +29,7 @@ const createPlannedItemSchema = z.object({
   customIntervalMonths: z.number().min(1).optional(),
   firstOccurrence: z.string().regex(/^\d{4}-\d{2}$/).optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
-  paidByCardLinkId: z.string().optional(),
+  paidByCardLinkId: idSchema.optional(),
   isFixedAmount: z.boolean().optional(),
   dueDay: dueDaySchema.optional(),
   isReimbursable: z.boolean().optional(),
@@ -60,7 +62,7 @@ const updatePlannedItemSchema = z.object({
   customIntervalMonths: z.number().min(1).optional(),
   firstOccurrence: z.string().regex(/^\d{4}-\d{2}$/).optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}$/).optional().nullable(),
-  paidByCardLinkId: z.string().optional().nullable(),
+  paidByCardLinkId: idSchema.optional().nullable(),
   isFixedAmount: z.boolean().optional(),
   dueDay: dueDaySchema.nullable().optional(),
   isReimbursable: z.boolean().optional(),
@@ -144,6 +146,7 @@ export async function createPlannedItem(
     updateTag(`user:${session.user.id}:account:${accountId}:planned`);
     return { success: true, data: item };
   } catch (error) {
+    if (error instanceof CardAssignmentError) return { success: false, error: error.message };
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
@@ -175,6 +178,7 @@ export async function updatePlannedItem(
     updateTag(`user:${session.user.id}:account:${accountId}:planned`);
     return { success: true, data: item };
   } catch (error) {
+    if (error instanceof CardAssignmentError) return { success: false, error: error.message };
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }

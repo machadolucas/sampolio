@@ -122,40 +122,31 @@ export async function runScenarioProjection(
       tripTransfers,
       currentMonthActuals,
       bankData,
-      directRecurring,
-      directPlanned,
     } = inputs;
 
-    // Baseline: card bills from the FULL item lists (tagged card spend feeds
-    // the forecast cycles), projection from the card-filtered direct lists —
-    // exactly like getProjection.
+    // Both runs use the full lists for card billing and cashflow, as getProjection does.
     const baselineCardBills = await computeCardBillTransfersForAccount(
       session.user.id, accountId, account, recurringItems, plannedItems, bankData
     );
     const current = calculateProjection(
-      account, directRecurring, directPlanned, taxedIncomes,
+      account, recurringItems, plannedItems, taxedIncomes,
       undefined, latestSnapshot, mortgageTransfers, budgetTransfers, baselineCardBills, currentMonthActuals,
       goalTransfers, tripTransfers
     );
 
-    // Apply the modifications to the UNFILTERED lists (a modified card-tagged
-    // expense must flow into the recomputed card bills), then recompute card
-    // bills from the modified lists, then filter "paid by card" items out of
-    // the direct lists for the projection run.
+    // Modified card expenses feed the recomputed bills and any pending reimbursement.
     const { recurring: modifiedRecurring, planned: modifiedPlanned } = applyScenarioModifications(
       recurringItems, plannedItems, modifications, accountId, new Date().toISOString()
     );
     const modifiedCardBills = await computeCardBillTransfersForAccount(
       session.user.id, accountId, account, modifiedRecurring, modifiedPlanned, bankData
     );
-    const modifiedDirectRecurring = modifiedRecurring.filter((i) => !i.paidByCardLinkId);
-    const modifiedDirectPlanned = modifiedPlanned.filter((i) => !i.paidByCardLinkId);
 
     // Same anchor and same injected transfers, so the delta is meaningful.
     // currentMonthActuals is also shared with the baseline run — the engine
     // re-matches it against each run's own (possibly modified) item lines.
     const modified = calculateProjection(
-      account, modifiedDirectRecurring, modifiedDirectPlanned, taxedIncomes,
+      account, modifiedRecurring, modifiedPlanned, taxedIncomes,
       undefined, latestSnapshot, mortgageTransfers, budgetTransfers, modifiedCardBills, currentMonthActuals,
       goalTransfers, tripTransfers
     );

@@ -13,7 +13,7 @@ import {
   shouldActualizeAnchorMonth,
 } from './live-anchor';
 import { calculateProjection } from './projection';
-import { createMockAccount, createMockRecurringItem, createMockSnapshot } from '@/test/mocks';
+import { createMockAccount, createMockPlannedItem, createMockRecurringItem, createMockSnapshot } from '@/test/mocks';
 import type { BankTransaction } from '@/types';
 
 let n = 0;
@@ -142,6 +142,36 @@ describe('expectedLiveBalance (bank-sync snapshot variance)', () => {
     });
     // Sept opens at €1,200 + outstanding Aug salary €3,000 = €4,200 (rent not charged twice).
     expect(expected).toBe(4200);
+  });
+
+  it.each([false, true])('carries a pending card reimbursement across rollover (booked: %s)', (booked) => {
+    const purchase = createMockPlannedItem({
+      accountId: account.id,
+      name: 'Conference ticket',
+      amount: 100,
+      scheduledDate: '2026-08',
+      paidByCardLinkId: 'visa',
+      isReimbursable: true,
+      reimbursementStatus: 'pending',
+      expectedReimbursementMonth: '2026-08',
+    });
+    const priorSnapshot = createMockSnapshot({
+      entityId: account.id,
+      yearMonth: '2026-08',
+      actualBalance: 1000,
+      monthStartBalance: 1000,
+      source: 'bank-sync',
+      createdAt: SYNC_AUG_20,
+    });
+    const transactions = booked
+      ? [tx({ bookingDate: '2026-08-25', amount: 100, counterpartyName: 'Conference ticket' })]
+      : [];
+
+    const expected = expectedLiveBalance({
+      account, recurringItems: [], plannedItems: [purchase], taxedIncomes: [], priorSnapshot, transactions,
+      month: '2026-09', actualBalance: 1020, monthStartBalance: 1000,
+    });
+    expect(expected).toBe(1120);
   });
 
   it('returns null when the prior anchor lies after the month', () => {

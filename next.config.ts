@@ -55,6 +55,8 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // Keep the idle Next badge off synthetic mobile controls. Errors still surface.
+  ...(process.env.SAMPOLIO_SYNTHETIC_FIXTURE_DIR ? { devIndicators: false as const } : {}),
   // `next dev` prints every server action with its arguments: amounts, names and
   // search text have no place in a log.
   logging: { serverFunctions: false },

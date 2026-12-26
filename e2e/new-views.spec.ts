@@ -281,6 +281,9 @@ test.describe('with a live bank balance, in Simple mode', () => {
 test('a short scroll on Cashflow stays where it was left', async ({ page }) => {
   await page.goto('/cashflow');
   await expect(page.locator('[data-slot="cashflow-month-strip"]').filter({ visible: true }).first()).toBeVisible();
+  // The header can be visible before the delayed loading indicator even
+  // appears. Wait for the forecast content that gives the page its height.
+  await expect(page.getByText('Selected Month', { exact: true })).toBeVisible();
   await expect(page.locator('main .animate-pulse')).toHaveCount(0);
   for (const y of [150, 0, 200, 260, 60, 10, 180]) {
     await page.evaluate((top) => scrollTo({ top, behavior: 'instant' }), y);

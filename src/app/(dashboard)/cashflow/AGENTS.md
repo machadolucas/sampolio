@@ -110,7 +110,7 @@ When the account is linked to a shared mortgage, a confirmed budget, a synced cr
 - a `goal` expense line — a spend goal's target amount at its target month (only goals passing `goalInjectsIntoCashflow`, `src/lib/goal-utils.ts`), and/or
 - a `trip` income line — a trip's expected tax-free per-diem reimbursement at its reimbursement month.
 
-They are not stored cashflow items — clicking them deep-links to `/mortgage`, `/budgets/{id}`, `/bank`, `/goals`, or `/budgets#trips`, where the underlying data is edited. An expense tagged **"paid by card"** (`paidByCardLinkId`) is excluded from direct cash here and instead rolled into its card's bill, so it isn't double-counted (see `docs/bank-sync.md` and `docs/projections-and-reconciliation.md`). The card dropdown in `CashflowItemModal` is populated by `getCreditCardOptions`.
+The injected lines deep-link to `/mortgage`, `/budgets/{id}`, `/bank`, `/goals`, or `/budgets#trips`. A card purchase enters the bill once. Its pending reimbursement stays in the cash forecast. `getCashflowItems` returns the selected account's eligible card choices. For existing assignments needing review, `getCashflowPage` returns the first affected item and count. **Review payment** opens that item without a month override. A bank read failure offers Retry. See `docs/bank-sync.md` and `docs/projections-and-reconciliation.md`.
 
 ## Key Types
 

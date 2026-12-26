@@ -4,6 +4,7 @@ import { updateTag } from '@/lib/cache-tags';
 import packageJson from '../../../package.json';
 import { auth } from '@/lib/auth';
 import { getBankConnections } from '@/lib/db/bank-connections';
+import { canBillCard } from '@/lib/bank/card-assignment';
 import { readUserDataForExport, ReconciliationImportConflict, writeUserDataFromExport, type ImportCounts } from '@/lib/db/data-transfer';
 import { stripOrphanCardLinks } from '@/lib/data-transfer-utils';
 import {
@@ -115,8 +116,7 @@ export async function importUserData(
       // settings need attention. Only a genuinely missing link is stripped.
       const needsSetup = (item: { paidByCardLinkId?: string }) => {
         const link = item.paidByCardLinkId && linksById.get(item.paidByCardLinkId);
-        return !!link && (link.accountRole !== 'credit-card' || link.isExcluded ||
-          link.linkedFinancialAccountId !== account.id || !link.statementDay || !link.paymentDueDay);
+        return !!link && !canBillCard(link, account);
       };
       needsCardSetup ||= recurring.items.some(needsSetup) || planned.items.some(needsSetup);
     }
@@ -124,7 +124,7 @@ export async function importUserData(
       warnings.push(`Missing card links. ${strippedTotal.toLocaleString('fi-FI')} ${strippedTotal === 1 ? 'expense now uses' : 'expenses now use'} direct cash payments.`);
     }
     if (missingAccount) warnings.push('A bank link points to a missing or archived account. Check balance updates and card payment accounts.');
-    if (needsCardSetup) warnings.push('Some card expenses may be missing from forecasts. Check their payment account and billing dates.');
+    if (needsCardSetup) warnings.push('Some card expenses may be missing or in the wrong currency. Check their payment account and billing dates.');
 
     const counts = await writeUserDataFromExport(userId, data, mode);
 

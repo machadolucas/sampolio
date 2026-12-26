@@ -92,7 +92,10 @@ calculateProjection(
 - **Reimbursements**: a one-off with `isReimbursable`, `reimbursementStatus: 'pending'`
   and `expectedReimbursementMonth` additionally emits an income line
   `Reimbursement: {name}` (category `Reimbursement`) in that month, using the
-  share-adjusted amount.
+  share-adjusted amount. The income still applies if the purchase was on a card
+  or before the forecast anchor. A matching booked cash credit in the actualized
+  month consumes the income through the usual matcher. A credit on the card
+  itself cannot settle a cash reimbursement automatically.
 - **Taxed income**: contributes **`netAmount`** (never `grossAmount`), `source:
   'taxed-income'`. One-off fires on `scheduledDate`; recurring uses
   `startDate`/`frequency`/`customIntervalMonths`/`endDate` with the same interval logic
@@ -302,14 +305,15 @@ decode each ledger at most once.
     spend month (`due − 1` month when `paymentDueDay <= statementDay`, else `due`) + the
     card's `expectedMonthlySpend` buffer; always `isEstimate: true`, labeled "(estimate)".
 
-**`paidByCardLinkId` exclusion**: `gatherProjectionInputs` returns
-`directRecurring`/`directPlanned` — the item lists without any recurring/planned item
-whose `paidByCardLinkId` is set — and those are what reach `calculateProjection`; such
-expenses do not hit cash directly and surface only inside the card's bill (via
-`taggedSpendForMonth`, `src/lib/projection-inputs.ts`). `taggedSpendForMonth` applies
-the month's occurrence overrides like the engine does (an override's amount replaces the
-recurring amount, `skipOccurrence` drops it, override rows never add spend of their
-own). Category extraction (`getUniqueCategories`) still sees the unfiltered lists.
+**Card purchases and cash income.** Pass the full recurring and planned lists
+to `calculateProjection`. Its `isDirectCashItem` excludes card-tagged expense
+debits from cash. Pending reimbursement income is independent (§2). The tagged
+purchase contributes to the bill via `taggedSpendForMonth` in
+`src/lib/projection-inputs.ts`. A recurring item's payment method governs
+its overrides, including a skip. Override rows never add spend or income
+independently. `computeCardBillTransfersForAccount` keeps successful cards'
+bills if another card fails, and reports incomplete results to Cashflow.
+See [bank-sync.md](bank-sync.md) for the assignment rules.
 
 - **Goals**: a goal injects only when `goalInjectsIntoCashflow(goal)`
   (`src/lib/goal-utils.ts`) is true — the single predicate, shared by
@@ -600,7 +604,7 @@ plannedOpening + (actualBalance − monthStartBalance)` (`expectedLiveBalance` i
 `src/lib/live-anchor.ts`), so `variance = actual opening − planned opening`, independent
 of the sync day or the balance type served. `plannedOpeningBalance` takes the prior
 anchor's O (§3) when the prior anchor is in the same month; otherwise it runs
-`calculateProjection` from the prior snapshot (card-paid items excluded, `endDate` = this
+`calculateProjection` from the prior snapshot (full item lists, `endDate` = this
 month, actualizing the prior anchor's month when `shouldActualizeAnchorMonth` says so)
 and reads the month's `startingBalance`. Mortgage/budget/card-bill transfers are not
 injected there (background tick, no cached reads), so a month boundary between syncs can
@@ -690,14 +694,12 @@ adjustments survive, and exercises stale previews, rollback and Undo.
 `src/lib/actions/scenario.ts`. Ephemeral by construction: no stored entity, no cache
 tag; the result lives only in the response.
 
-Mechanics: gather the same inputs as `getProjection` via the shared
-`gatherProjectionInputs` (`src/lib/projection-inputs.ts` — account, items, taxed
-incomes, anchor snapshot, mortgage/budget/goal/trip transfers, card-filtered lists,
-`currentMonthActuals`); run `calculateProjection` for `current` with all transfer
-injections; apply the modifications to the **unfiltered** lists (pure logic:
-`applyScenarioModifications` in `src/lib/scenario-utils.ts`), recompute the
-card-bill transfers from the modified lists, re-apply the `paidByCardLinkId`
-filter, and run again for `modified`; return `ScenarioResult`:
+`gatherProjectionInputs` supplies the same full item lists, taxed incomes,
+anchor, transfers and actuals used by `getProjection`. The current run passes
+these to `calculateProjection`. The modified run applies
+`applyScenarioModifications` in `src/lib/scenario-utils.ts` and recomputes
+card bills from the modified lists. Each run independently includes pending
+reimbursement income. Both sets of rows travel in `ScenarioResult`.
 
 ```ts
 { current, modified, summary: { currentEndBalance, modifiedEndBalance, difference, monthsProjected } }
@@ -731,7 +733,7 @@ transactions against its own (possibly modified) lines automatically, since
 - **Never count money twice.** A shared mortgage must not also exist as a `Debt`; a
   linked credit card must not also exist as a `Debt`; the split net balance replaces any
   manual Splitwise receivable; an expense tagged `paidByCardLinkId` must stay excluded
-  from direct cash (it lives inside the card bill).
+  from direct cash (it lives inside the card bill). Retain the expected cash reimbursement.
 - **Taxed income uses `netAmount`**, never `grossAmount`. Salary reaches the projection
   only as a linked recurring item whose amount is `calculateNetSalary` output.
 - **Override flags must survive every write path.** Dropping

@@ -310,7 +310,11 @@ export function generateMonthList(
   return months;
 }
 
-// Calculate projection for a single account
+function isDirectCashItem(item: RecurringItem | PlannedItem): boolean {
+  return item.type !== 'expense' || !item.paidByCardLinkId;
+}
+
+// Calculate projection for a single account from its full item lists.
 export function calculateProjection(
   account: FinancialAccount,
   recurringItems: RecurringItem[],
@@ -403,13 +407,15 @@ export function calculateProjection(
       itemOverrides.set(p.scheduledDate, p);
       return false; // exclude from regular planned-item processing
     }
-    return true;
+    return !p.isRecurringOverride;
   });
 
-  // Build a map of one-off items by month
+  // Card-paid expenses flow through the card bill. Their reimbursement is a
+  // separate cash inflow, built from all regular planned items below.
   const oneOffByMonth = new Map<YearMonth, PlannedItem[]>();
-  for (const item of regularPlannedItems.filter(p => p.kind === 'one-off' && p.scheduledDate)) {
-    const month = item.scheduledDate!;
+  for (const item of regularPlannedItems) {
+    if (item.kind !== 'one-off' || !item.scheduledDate || !isDirectCashItem(item)) continue;
+    const month = item.scheduledDate;
     const existing = oneOffByMonth.get(month);
     if (existing) {
       existing.push(item);
@@ -419,7 +425,7 @@ export function calculateProjection(
   }
 
   // Build a map of repeating items occurrences
-  const repeatingItems = regularPlannedItems.filter(p => p.kind === 'repeating');
+  const repeatingItems = regularPlannedItems.filter(p => p.kind === 'repeating' && isDirectCashItem(p));
   const repeatingOccurrences = new Map<YearMonth, PlannedItem[]>();
 
   if (months.length > 0) {
@@ -442,7 +448,7 @@ export function calculateProjection(
   // Build reimbursement map: month -> items expecting reimbursement in that month
   const reimbursementByMonth = new Map<YearMonth, { item: PlannedItem; effectiveAmount: number }[]>();
   for (const item of regularPlannedItems) {
-    if (item.kind === 'one-off' && item.isReimbursable && item.reimbursementStatus === 'pending' && item.expectedReimbursementMonth) {
+    if (item.type === 'expense' && item.kind === 'one-off' && item.isReimbursable && item.reimbursementStatus === 'pending' && item.expectedReimbursementMonth) {
       const amount = item.isShared ? item.amount * (item.shareRatio ?? 0.5) : item.amount;
       const existing = reimbursementByMonth.get(item.expectedReimbursementMonth) || [];
       existing.push({ item, effectiveAmount: amount });
@@ -470,7 +476,7 @@ export function calculateProjection(
 
     // Process recurring items
     for (const item of recurringItems) {
-      if (!isRecurringItemActiveInMonth(item, yearMonth)) {
+      if (!isDirectCashItem(item) || !isRecurringItemActiveInMonth(item, yearMonth)) {
         continue;
       }
 

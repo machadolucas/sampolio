@@ -122,7 +122,7 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `admin.ts` | `getUsers` (rows carry `passkeyCount`), `getUserById`, `createUser`, `updateUser` (incl. optional `avatarDataUri`; deactivation and password reset revoke sessions, keep passkeys), `deleteUser` (soft delete), `listUserPasskeys`, `removeUserPasskeys`, `getSettings`, `updateSettings`, `revalidateAllCaches` |
 | `app-info.ts` | `getAppVersion` |
 | `auth.ts` | `signUp` (`auth.api.signUpEmail`; signs the user in), `checkSignupEnabled` |
-| `bank.ts` | `getBankFeatureStatus`, `getBankConnections`, `listBankAspsps`, `startBankConnection`, `reconnectBankConnection`, `refreshBankConnection`, `disconnectBankConnection`, `updateBankAccountLink`, `getBankConnectionsNeedingAttention`, `getCardLiabilities`, `getHomeBankGlance`, `getCreditCardOptions`, `getCardStatementBreakdownForAccount`, `getBankSyncRuns`, `getBankConnection` |
+| `bank.ts` | `getBankFeatureStatus`, `getBankConnections`, `listBankAspsps`, `startBankConnection`, `reconnectBankConnection`, `refreshBankConnection`, `disconnectBankConnection`, `updateBankAccountLink`, `getBankConnectionsNeedingAttention`, `getCardLiabilities`, `getHomeBankGlance`, `getCardStatementBreakdownForAccount`, `getBankSyncRuns`, `getBankConnection` |
 | `dashboard-data.ts` | `getOverviewData`, `getHomeData`, `getGoalsPageData` — page-level aggregate **reads** (auth once, Zod-validated empty args, parallel server-side fan-out over cached readers, one `ApiResponse`; no cache tags of their own) — see [`src/lib/actions/AGENTS.md`](../src/lib/actions/AGENTS.md) |
 | `budgets.ts` | `getBudgets`, `getBudgetById`, `createBudget`, `updateBudget`, `deleteBudget`, `confirmBudget`, `unconfirmBudget`, `addBudgetLine`, `updateBudgetLine`, `deleteBudgetLine`, `addBudgetFundingSource`, `updateBudgetFundingSource`, `deleteBudgetFundingSource`, `addBudgetExpenseEntry`, `addTransactionToBudget`, `updateBudgetExpenseEntry`, `deleteBudgetExpenseEntry` |
 | `debts.ts` | `getDebts`, `getDebtById`, `createDebt`, `updateDebt`, `deleteDebt`, `getReferenceRates`, `setReferenceRate`, `deleteReferenceRate`, `getExtraPayments`, `createExtraPayment`, `deleteExtraPayment` |
@@ -597,7 +597,8 @@ number/date entry, nested overlays, table controls, preferences and accessibilit
 390/768/1280px. `scripts/browser-fixture.mjs` requires Node 26 and a clean worktree
 without `.env*` files, creates disposable encrypted data and secrets, blanks external
 banking/webhook configuration and binds loopback port 4999. Production mode builds
-and starts that isolated bundle. One Chromium worker, no WebKit/WebGL on this host.
+and starts that isolated bundle. The synthetic dev fixture hides the idle Next.js
+badge so it cannot cover mobile controls. One Chromium worker, no WebKit/WebGL on this host.
 `e2e/material-surfaces.spec.ts` exercises every Settings and Mortgage tab, auth/offline
 surfaces, capsule selection, contrast and reduced-transparency fallbacks. Route smoke
 checks wait for loaded content before checking material bounds and opaque data cards.

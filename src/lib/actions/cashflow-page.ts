@@ -3,18 +3,17 @@
 /** Reads for the Cashflow page and its item form, one request each (see dashboard-data.ts for why). */
 
 import { auth } from '@/lib/auth';
-import {
-  getCardStatementBreakdownForAccount, getCreditCardOptions, type CardStatementBreakdown, type CreditCardOption,
-} from '@/lib/actions/bank';
+import { getCardStatementBreakdownForAccount, type CardStatementBreakdown } from '@/lib/actions/bank';
+import { cardOptionsFor } from '@/lib/bank/card-assignment';
 import { computeAccountProjection, type AccountProjectionResult } from '@/lib/account-projection';
 import {
-  cachedGetAccountById, cachedGetAccountProjectionData, cachedGetReconciliationSessions, cachedGetUserPreferences,
+  cachedGetAccountById, cachedGetAccountProjectionData, cachedGetBankConnections, cachedGetReconciliationSessions, cachedGetUserPreferences,
 } from '@/lib/db/cached';
 import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
 import type { ApiResponse, PlannedItem, RecurringItem, SalaryConfig, TaxedIncome, UserPreferences, YearMonth } from '@/types';
 
 export interface CashflowPageData
-  extends Pick<AccountProjectionResult, 'monthly' | 'retrospective' | 'salaryConfigs' | 'taxedIncomes'> {
+  extends Pick<AccountProjectionResult, 'monthly' | 'retrospective' | 'salaryConfigs' | 'taxedIncomes' | 'cardReview'> {
   /** Months with a finished check-in. */
   reconciledMonths: YearMonth[];
   /** What the card bill of the asked-for month consists of. */
@@ -29,7 +28,7 @@ export async function getCashflowPage(accountId: string, month: YearMonth): Prom
       return { success: false, error: 'Account not found' };
     }
     const [result, sessions, cards] = await Promise.all([
-      computeAccountProjection(session.user.id, accountId, { withRetrospective: true }),
+      computeAccountProjection(session.user.id, accountId, { withRetrospective: true, reviewCards: true }),
       cachedGetReconciliationSessions(session.user.id),
       getCardStatementBreakdownForAccount(accountId, month),
     ]);
@@ -44,6 +43,7 @@ export async function getCashflowPage(accountId: string, month: YearMonth): Prom
         taxedIncomes,
         reconciledMonths: sessions.filter((s) => s.status === 'completed').map((s) => s.yearMonth),
         cardBreakdowns: cards.data ?? [],
+        cardReview: result.cardReview,
       },
     };
   } catch (error) {
@@ -58,7 +58,7 @@ export interface CashflowItemsData {
   salaries: SalaryConfig[];
   taxedIncomes: TaxedIncome[];
   preferences: UserPreferences | null;
-  cards: CreditCardOption[];
+  cards: ReturnType<typeof cardOptionsFor>;
 }
 
 /** Every item of one account, plus what the item form offers to choose from. */
@@ -67,13 +67,13 @@ export async function getCashflowItems(accountId: string): Promise<ApiResponse<C
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     const userId = session.user.id;
-    if (!idSchema.safeParse(accountId).success || !(await cachedGetAccountById(userId, accountId))) {
-      return { success: false, error: 'Account not found' };
-    }
-    const [items, preferences, cards] = await Promise.all([
+    if (!idSchema.safeParse(accountId).success) return { success: false, error: 'Account not found' };
+    const account = await cachedGetAccountById(userId, accountId);
+    if (!account) return { success: false, error: 'Account not found' };
+    const [items, preferences, connections] = await Promise.all([
       cachedGetAccountProjectionData(userId, accountId),
       cachedGetUserPreferences(userId),
-      getCreditCardOptions(),
+      cachedGetBankConnections(userId),
     ]);
     return {
       success: true,
@@ -83,7 +83,7 @@ export async function getCashflowItems(accountId: string): Promise<ApiResponse<C
         salaries: items.salaryConfigs,
         taxedIncomes: items.taxedIncomes,
         preferences,
-        cards: cards.data ?? [],
+        cards: cardOptionsFor(account, connections),
       },
     };
   } catch (error) {

@@ -5,6 +5,7 @@ import type {
   UpdatePlannedItemRequest
 } from '@/types';
 import { assertSafeId } from './encryption';
+import { checkCardAssignment } from './card-assignment';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
 import { plannedItem } from './sqlite/schema';
@@ -101,7 +102,10 @@ export async function createPlannedItem(
     updatedAt: now,
   };
 
-  putDoc(plannedItem, key(userId, data.accountId, id), item);
+  inTx(() => {
+    checkCardAssignment(userId, data.accountId, item);
+    putDoc(plannedItem, key(userId, data.accountId, id), item);
+  });
 
   return item;
 }
@@ -136,6 +140,7 @@ export async function updatePlannedItem(
       updatedItem.reimbursementStatus = 'pending';
     }
 
+    checkCardAssignment(userId, accountId, updatedItem, item);
     putDoc(plannedItem, key(userId, accountId, itemId), updatedItem);
 
     return updatedItem;

@@ -13,6 +13,7 @@ import { InputText } from "@/components/ui/input-text";
 import { Tag } from "@/components/ui/tag";
 import { Message } from "@/components/ui/message";
 import { AlertBanner } from "@/components/ui/alert-banner";
+import { canBillCard } from "@/lib/bank/card-assignment";
 import { Dialog } from "@/components/ui/dialog";
 import { ConnectBankForm } from "@/components/bank/connect-bank-form";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
@@ -612,6 +613,7 @@ function AccountLinkRow({
     ...accounts.map((a) => ({ label: a.name, value: a.id })),
   ];
   const isCard = link.accountRole === "credit-card";
+  const payer = accounts.find(account => account.id === link.linkedFinancialAccountId);
   const roleIcon = isCard ? (
     <MdCreditCard />
   ) : link.accountRole === "savings" ? (
@@ -859,11 +861,17 @@ function AccountLinkRow({
         />
       </div>
 
-      {isCard && link.linkedFinancialAccountId && (
+      {isCard && !link.isExcluded && (
         <Message
           severity="warn"
           className="w-full mt-3"
-          text="This card now bills automatically into the paying account. Archive any manual card-expense items you used to enter by hand, to avoid counting them twice (nothing is deleted automatically)."
+          text={canBillCard(link, payer)
+            ? "Card bills appear automatically in the paying account. Check for manual payments that would count the bill twice."
+            : !payer || payer.isArchived
+              ? "Choose an active payment account to include this card in Cashflow."
+              : payer.currency !== link.currency
+                ? "The card and payment account use different currencies. Cashflow does not convert amounts."
+                : "Set both the statement day and payment due day to include this card in Cashflow."}
         />
       )}
     </div>

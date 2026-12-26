@@ -160,14 +160,6 @@ export interface ProjectionInputs {
   anchorMonthStartBalance: number;
   /** Memoized bank reads — reuse it for the card-bill and retrospective helpers. */
   bankData: BankDataLoader;
-  /**
-   * The item lists with expenses tagged "paid by card" excluded — those don't
-   * hit cash directly, they roll into the card's injected bill line instead.
-   * Feed THESE to `calculateProjection` (never the unfiltered lists) whenever
-   * card-bill transfers are also injected, to avoid double-counting.
-   */
-  directRecurring: RecurringItem[];
-  directPlanned: PlannedItem[];
 }
 
 /**
@@ -211,12 +203,6 @@ export async function gatherProjectionInputs(
   // month), whose own balance is already the month-start balance.
   const anchorMonthStartBalance = currentMonthActuals?.openingBalance ?? anchor.startBalance;
 
-  // Expenses tagged "paid by card" don't hit cash directly — they roll into
-  // the card's statement/forecast bill (injected separately), so exclude them
-  // from the direct lists to avoid double-counting.
-  const directRecurring = recurringItems.filter((i) => !i.paidByCardLinkId);
-  const directPlanned = plannedItems.filter((i) => !i.paidByCardLinkId);
-
   return {
     account,
     recurringItems,
@@ -232,8 +218,6 @@ export async function gatherProjectionInputs(
     anchorLiveAsOf,
     anchorMonthStartBalance,
     bankData,
-    directRecurring,
-    directPlanned,
   };
 }
 
@@ -463,7 +447,8 @@ export async function computeCardBillTransfersForAccount(
   recurring: RecurringItem[],
   planned: PlannedItem[],
   bankData: BankDataLoader = createBankDataLoader(userId),
-  endDate?: YearMonth
+  endDate?: YearMonth,
+  onIncomplete?: () => void,
 ): Promise<CardBillTransfer[]> {
   try {
     const connections = await bankData.connections();
@@ -487,7 +472,7 @@ export async function computeCardBillTransfersForAccount(
 
     // Cards are independent — load and bill them in parallel, then flatten in
     // connection/link order so the output order stays deterministic.
-    const perCard = await Promise.all(
+    const perCard = await Promise.allSettled(
       cardLinks.map(async ({ link, aspspName }) => {
         const transfers: CardBillTransfer[] = [];
         const txs = await bankData.ledger(link.id);
@@ -553,9 +538,15 @@ export async function computeCardBillTransfersForAccount(
         return transfers;
       })
     );
-    return perCard.flat();
+    // A failed ledger must not discard the other cards' forecasts.
+    if (perCard.some(result => result.status === 'rejected')) {
+      console.error('Some card bills could not be calculated.');
+      onIncomplete?.();
+    }
+    return perCard.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   } catch (error) {
     console.error('Card bill injection failed:', error);
+    onIncomplete?.();
     return [];
   }
 }

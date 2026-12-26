@@ -84,6 +84,8 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 >
 > `getBankLinkedSplitRows(userId)` returns every entry made from a bank transaction in the user's groups, any month, archived groups included. `saveBankRepayment` checks across all Split groups that no entry uses the transaction, by its id in every copy of a shared account (`idsInEveryCopy`, `src/lib/bank/ledger-copies.ts`), inside the same SQLite transaction that attaches the link or inserts the payment. A reconnected payment also claims its original pending transaction ID. Attaching metadata updates only the payment document.
 >
+> **Card assignments** (`card-assignment.ts`). Creation and patching of recurring and planned items call `checkCardAssignment` inside the item transaction. New assignments require an expense and a currently usable card. An unchanged payment choice or explicit clearing is allowed even if the original card is unavailable.
+
 > **Expired overrides** (`maintenance.ts`): `removeExpiredOverrides` recomputes the user-scoped preview and moves an unchanged batch to trash in the same `inTx`. Reconciliation records stay intact.
 >
 > **Monthly check-in** (`reconciliation.ts`): `saveMonthlyCheckIn` scans existing snapshots once and writes openings, current fields and completion in one `inTx`. The current entity must still be active, owned and in the reviewed currency. Earlier history preserves newer fields. See `docs/projections-and-reconciliation.md` §9.
