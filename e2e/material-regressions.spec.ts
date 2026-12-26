@@ -541,7 +541,7 @@ for (const theme of ["light", "dark"] as const) {
         await expect(edit).not.toContainText("€25,00");
         await expect(edit).toContainText("€✱✱✱,✱✱");
         await noOverflow(page);
-        await command(control);
+        await command(control, true);
         await expect(edit).toContainText("€25,00");
       } finally {
         await control.close();
@@ -573,7 +573,7 @@ for (const theme of ["light", "dark"] as const) {
           dialog.getByRole("textbox", { name: "Name", exact: true }),
         ).toHaveValue("Synthetic material draft");
         await expect(amount).toHaveValue(/12,34/);
-        await command(control);
+        await command(control, true);
         await expect(dialog).toBeVisible();
         await expect(amount).toHaveValue(/12,34/);
       } finally {

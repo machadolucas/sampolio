@@ -300,15 +300,11 @@ a linked payment frees the transfer for recording again.
 
 ### Overview fold-in
 
-`getMySplitNetBalance()` sums the logged-in user's net across all groups, archived ones
-included (archiving hides a group, it doesn't forgive what is owed) —
-**summaries only**, no chunk reads. `gatherWealthInputs` reads it (`splitNetCents`) and
-`buildWealthProjectionData` (`src/lib/wealth-assembly.ts`) passes it as
-`WealthProjectionData.splitNetTotal` (`src/lib/wealth-projection.ts` adds it flat to net
-worth, mirroring the card-liability fold-in) and shows a **"Split balance" KPI** when
-non-zero (green when owed, red when owing). It replaces any manually-kept receivable
-mirroring Splitwise totals — **such a manual receivable must be deleted** or the amount
-is double-counted. Split balances are *not* injected into the cashflow projection.
+The Split KPI uses the member's balance through today in the selected currency.
+It includes archived groups and can differ from the group ledger, which includes
+future entries. See [wealth projections](projections-and-reconciliation.md) for
+`getSplitBalanceTimeline` and the forecast. A manual receivable mirroring that
+balance would double-count it. Split balances do not inject cashflow transfers.
 
 ### Archiving, deleting and correcting
 
@@ -756,15 +752,16 @@ gatherer and the goal-plan engine below — it requires `goalType === 'spend'`,
 first; unset sorts after every prioritized goal, ordered by target date, then
 name — `compareGoalsForPlan`) lets goals that compete for the same money queue
 up realistically instead of each pretending it has the whole pool to itself.
-Active goals are planned jointly by `computeGoalPlan(goals, cashProjections,
-wealthProjections)`:
+`planGoals` (`src/lib/goal-plan.ts`) groups active goals by currency and calls
+`computeGoalPlan` within each pool. Overview, Goals, recaps and What If use
+the same currency selection before projecting wealth.
 
-- **Pools**: an account-balance goal draws on its linked account's balance;
-  a net-worth goal draws on total net worth. **Every** non-manual goal's claim
-  (its `targetAmount`, held as a constant reservation) also reduces the
-  net-worth pool — an account reservation is spoken-for wealth at the
-  whole-net-worth level too, so a net-worth goal sees less headroom once an
-  earlier account-balance goal has claimed its share.
+- **Pools**. Account-balance goals draw on the linked account. Each claim on
+  an active account also reduces net worth available to later goals in that
+  currency. Goals linked to an archived account compete only for that account.
+  A goal with a missing account or a currency mismatch stays editable with
+  a review message. It contributes no progress, claims, celebrations, cashflow
+  transfers or Home reserves until repaired.
 - **The double-claim guard**: an injecting goal's claim drops to **0** from its
   target month onward — by then the expense line has already removed the money
   from the projection, so reserving it again would double-count it. The
@@ -782,17 +779,12 @@ wealthProjections)`:
 Archived goals are **not** planned jointly (no claims to reason about) and keep
 the standalone `calculateGoalProgress` path.
 
-**Progress data comes from one aggregate read**, `getGoalsPageData`
-(`src/lib/actions/dashboard-data.ts`): goals, all accounts (archived included, for the
-picker and the missing-account warning), and — whenever **any** active non-manual goal
-exists (an account-balance goal's claim needs the net-worth pool too, not just
-net-worth goals) — the wealth inputs from `gatherWealthInputs`, which also project every
-(archived) goal-linked account (`extraProjectionAccountIds`) without adding it to the
-wealth totals. The page reuses those per-account series for account-balance goals and
-runs `assembleWealthProjection` (`src/lib/wealth-assembly.ts`, shared with Overview) in
-the browser. A failed load shows an error `AlertBanner` with Retry and keeps the last
-loaded goals (never an empty "no goals" state). A goal whose linked account no longer
-exists shows a warning on its card (progress 0). Amounts display in the goal's currency, no conversion. The backend:
+**Progress data** comes from `getGoalsPageData` in `src/lib/actions/dashboard-data.ts`.
+Goals and accounts are loaded together. When an active goal needs projections,
+`gatherWealthInputs` includes the active cash projections and any linked archived
+accounts via `extraProjectionAccountIds`. Only active accounts enter wealth.
+The browser assembles net worth once per currency that needs it. A failed
+load shows Retry and retains the last successful plan.
 
 - **Type** `Goal` (`src/types/index.ts`): `targetAmount`, `currency`,
   `targetDate?: string` (**`YYYY-MM`**), `trackingMethod`, `linkedAccountId?`,
@@ -806,11 +798,12 @@ exists shows a warning on its card (progress 0). Amounts display in the goal's c
   tag `user:{userId}:goals`.
 - **Actions** (`src/lib/actions/goals.ts`): `getGoals`, `getGoalById`, `createGoal`,
   `updateGoal` (accepts `isArchived`), `deleteGoal` — standard auth + Zod + `updateTag`.
-  The action-layer Zod schemas mirror the client `goalSchema`'s `superRefine`:
-  `injectIntoCashflow: true` requires `goalType === 'spend'`, a `targetDate`, and
-  `trackingMethod === 'account-balance'`, or the request is rejected server-side
-  even if a client bypasses the form. Clearing `priority` must send `null`
-  (`.nullable()`) — `undefined` is dropped by server-action serialization.
+  The DB checks the merged active record inside the write transaction.
+  A linked account must belong to the user and match the goal currency.
+  `injectIntoCashflow` needs a spend goal, target month and account tracking.
+  An invalid legacy record can still be archived or removed. The editor keeps
+  an entered amount and asks for review before adopting a different account
+  currency. Clearing `priority` must send `null`.
 - **Form schema**: `goalSchema` in `src/lib/schemas/goal.schema.ts` (no
   schema-level `.default()` on `goalType` — that would diverge zod's input/output
   types and break the RHF resolver's inference; the dialog always sends an
@@ -1001,8 +994,12 @@ year so far: net worth, spending, what stood out, Split and goals. A card withou
 left out. `getRecapData` (`src/lib/actions/recap.ts`) returns figures only; the sentences are
 built in the browser so Demo mode masks them. The monthly Split card reads
 `getSplitInsights(1, through)` for that specific closed month, presents currencies
-separately, and reports incomplete payer coverage. The annual recap skips that
-read. Opened from Home, the search box
+separately, includes carried balances and reports incomplete payer coverage.
+The annual recap skips that read. Net worth uses the first reporting currency.
+Personal spending uses the period's most common currency for the period and
+all comparison months. The cards disclose excluded entries and percentages
+refer to categorized spending. “Goals now” uses current priority-adjusted
+progress. Opened from Home, the search box
 ("Monthly recap", "Year in review") and after a check-in (`AppContext.openRecap`).
 
 ## 6. Overview (`/overview`)
@@ -1012,12 +1009,15 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
 (one `getOverviewData` read, the error/Retry behavior, and the hero derivation in
 `src/lib/overview-hero.ts`). Summary:
 
+- **Currency**. `getWealthCurrencies` supplies the header choices. Tiles, the cash
+  summary, Plan Check, history and forecasts follow the selected currency.
+  The account name beside View month details identifies the Cashflow target.
 - **KPI tiles**: net worth = cash + investments + receivables − debts − card
   liabilities + mortgage equity + split net. Rendered with the shared `KpiTile`
   (`src/components/ui/kpi-tile.tsx`; zero-delta badges suppressed) in **grouped
   sections** — Net / Assets / Debts & liabilities (`KpiGroup`,
   `src/components/overview/kpi-group.tsx`, 2-col grid on mobile). In **Simple mode**
-  only Net Worth + Cash show, behind a "See all balances" expander; jargon-y tile
+  Net Worth and Cash lead, with remaining balances behind “See all balances”. A currency with only Split uses Net Worth and Split balance. Tile
   titles use their plain-language wording there (`plainTerm` from
   `src/lib/plain-language.ts`, e.g. Receivables → "Money owed to you"), and dense
   tiles carry a `HelpHint` "?" tooltip in both modes. Clicking the **Net Worth tile**
@@ -1155,7 +1155,7 @@ current-vs-modified delta view on top, plus:
   corresponding flag pill. Positive booked and pending rows offer **Record repayment** as described in the same section.
 - **Plan check card** (Overview): `PlanCheckCard`
   (`src/components/overview/forecast-vs-actual-card.tsx`, purely presentational — the
-  page passes the primary account's `monthly` + `retrospective` from the
+  page passes the selected currency's first account's `monthly` + `retrospective` from the
   `getOverviewData` aggregate) with two views behind a month toggle, default via
   `pickDefaultView`. **Last month**: `comparePlanToActual`
   (`src/lib/forecast-vs-actual.ts`, pure/tested) joins the *recurring* part of the

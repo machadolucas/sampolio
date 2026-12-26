@@ -52,6 +52,7 @@ function renderComparison(plan: ProjectionLineItem[] | null, actual: ProjectionL
     <PlanCheckCard
       monthly={plan === null ? [] : [month(planMonth, plan)]}
       retrospective={[month(priorMonth, actual, { isActual: true })]}
+      accountName="Everyday account"
       currency="EUR"
     />,
   );
@@ -70,6 +71,7 @@ describe("PlanCheckCard", () => {
       ],
     );
 
+    expect(screen.getByText("Everyday account · EUR")).toBeInTheDocument();
     expect(screen.getByText("1 category on plan.")).toBeInTheDocument();
     expect(screen.getByText("Uncategorized spending")).toBeInTheDocument();
     expect(screen.getByText(eur(3.25))).toBeInTheDocument();
@@ -152,6 +154,7 @@ describe("PlanCheckCard", () => {
           ], { isActualized: true }),
         ]}
         retrospective={[month(priorMonth, [bankExpense("Ref 4827", 18)], { isActual: true })]}
+        accountName="Everyday account"
         currency="EUR"
       />
     );

@@ -9,13 +9,10 @@ vi.mock('@/lib/db/cached', () => ({
   cachedGetBalanceSnapshots: vi.fn(),
   cachedGetMortgagesForUser: vi.fn(),
   cachedGetMortgageProjectionData: vi.fn(),
-  cachedGetSplitGroupsForUser: vi.fn(),
-  cachedGetSplitGroupSummary: vi.fn(),
-  cachedGetSplitExpensesForMonth: vi.fn(),
 }));
 vi.mock('@/lib/account-projection', () => ({ computeAccountProjection: vi.fn() }));
 vi.mock('@/lib/actions/bank', () => ({ getCardLiabilities: vi.fn() }));
-vi.mock('@/lib/actions/split-groups', () => ({ getMySplitNetBalance: vi.fn() }));
+vi.mock('@/lib/db/split-groups', () => ({ getSplitBalanceTimeline: vi.fn() }));
 
 import {
   cachedGetAccounts,
@@ -24,13 +21,10 @@ import {
   cachedGetBalanceSnapshots,
   cachedGetMortgagesForUser,
   cachedGetMortgageProjectionData,
-  cachedGetSplitGroupsForUser,
-  cachedGetSplitGroupSummary,
-  cachedGetSplitExpensesForMonth,
 } from '@/lib/db/cached';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { getCardLiabilities } from '@/lib/actions/bank';
-import { getMySplitNetBalance } from '@/lib/actions/split-groups';
+import { getSplitBalanceTimeline } from '@/lib/db/split-groups';
 import { addMonths } from '@/lib/projection';
 import { WEALTH_HISTORY_MONTHS } from '@/lib/wealth-history';
 import { gatherWealthInputs, gatherWealthWithHistory, WealthInputError } from './wealth-inputs';
@@ -44,7 +38,7 @@ import {
   createMockSharedMortgage,
   createMockSnapshot,
 } from '@/test/mocks';
-import type { SplitExpense, SplitGroup, SplitGroupSummary } from '@/types';
+
 
 const userId = 'alex';
 
@@ -82,7 +76,7 @@ beforeEach(() => {
   vi.mocked(getCardLiabilities).mockResolvedValue({
     success: true, data: [{ linkId: 'card', name: 'Card', currency: 'EUR', outstanding: 120, isEstimated: false, billShares: [] }],
   });
-  vi.mocked(getMySplitNetBalance).mockResolvedValue({ success: true, data: { netCents: -500 } });
+  vi.mocked(getSplitBalanceTimeline).mockReturnValue({ currentCents: { EUR: -500 }, closingCents: {} });
 });
 
 describe('gatherWealthInputs', () => {
@@ -97,7 +91,7 @@ describe('gatherWealthInputs', () => {
     expect(inputs.referenceRates.debt.map((r) => r.id)).toEqual(['r1']);
     expect(inputs.extraPayments.debt.map((e) => e.id)).toEqual(['e1']);
     expect(inputs.cardLiabilities).toHaveLength(1);
-    expect(inputs.splitNetCents).toBe(-500);
+    expect(inputs.splitNetByCurrency.EUR).toBe(-500);
     expect(Object.keys(inputs.cashProjections).sort()).toEqual(['main', 'savings']);
   });
 
@@ -132,7 +126,7 @@ describe('gatherWealthInputs', () => {
 
   it.each([
     ['credit cards', () => vi.mocked(getCardLiabilities).mockResolvedValue({ success: false, error: 'boom' })],
-    ['split balances', () => vi.mocked(getMySplitNetBalance).mockRejectedValue(new Error('disk'))],
+    ['split balances', () => vi.mocked(getSplitBalanceTimeline).mockImplementation(() => { throw new Error('disk'); })],
     ['investments, receivables and debts', () => vi.mocked(cachedGetWealthData).mockRejectedValue(new Error('decrypt'))],
     ['latest balances', () => vi.mocked(cachedGetLatestSnapshotsByEntity).mockRejectedValue(new Error('decrypt'))],
     ['cash projections', () => vi.mocked(computeAccountProjection).mockResolvedValue(null)],
@@ -147,37 +141,7 @@ describe('gatherWealthInputs', () => {
 describe('gatherWealthWithHistory', () => {
   const current = '2026-09';
   const first = addMonths(current, -WEALTH_HISTORY_MONTHS);
-  const old = addMonths(first, -1);
   const firstCheckIn = addMonths(first, 1);
-  const updatedAt = '2026-09-15T12:00:00Z';
-
-  function group(id: string, isArchived = false, owner = userId): SplitGroup {
-    const sam = { userId: 'sam', email: 'sam@example.com', name: 'Sam' };
-    return {
-      id, name: id, currency: 'EUR', isArchived, recurrenceRules: [],
-      members: owner === userId
-        ? [{ userId, email: 'alex@example.com', name: 'Alex', role: 'owner' }, { ...sam, role: 'member' }]
-        : [{ ...sam, role: 'owner' }],
-      createdBy: owner, updatedBy: owner, createdAt: updatedAt, updatedAt,
-    };
-  }
-
-  function summary(groupId: string, netCents: number, monthsWithData: string[]): SplitGroupSummary {
-    return {
-      groupId, netByUserId: { alex: netCents, sam: -netCents },
-      expenseCount: monthsWithData.length, paymentCount: 0, monthsWithData, updatedAt,
-    };
-  }
-
-  function row(groupId: string, month: string, netCents: number): SplitExpense {
-    const date = `${month}-01`;
-    return {
-      kind: 'expense', id: `${groupId}-${date}`, groupId, date, currency: 'EUR',
-      title: 'Shared expense', category: 'Other', amountCents: Math.abs(netCents),
-      netByUserId: { alex: netCents, sam: -netCents },
-      source: 'manual', createdByUserId: userId, createdAt: updatedAt, updatedAt,
-    };
-  }
 
   function useFlatCashHistory() {
     vi.mocked(cachedGetAccounts).mockResolvedValue([createMockAccount({ id: 'main' })]);
@@ -192,9 +156,6 @@ describe('gatherWealthWithHistory', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 8, 15, 12));
     vi.mocked(cachedGetBalanceSnapshots).mockResolvedValue([]);
-    vi.mocked(cachedGetSplitGroupsForUser).mockResolvedValue([]);
-    vi.mocked(cachedGetSplitGroupSummary).mockResolvedValue(summary('active', 0, []));
-    vi.mocked(cachedGetSplitExpensesForMonth).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -202,78 +163,64 @@ describe('gatherWealthWithHistory', () => {
     vi.restoreAllMocks();
   });
 
-  it('sends only the primary account’s past months to the client', async () => {
-    const { wealth, history } = await gatherWealthWithHistory(userId);
+  it('sends a single Plan Check history for the first active account of each currency', async () => {
+    vi.mocked(cachedGetAccounts).mockResolvedValue([
+      createMockAccount({ id: 'main' }), createMockAccount({ id: 'savings' }),
+      createMockAccount({ id: 'dollar', currency: 'USD' }), createMockAccount({ id: 'extra', currency: 'USD' }),
+    ]);
+    const { wealth, historyByCurrency } = await gatherWealthWithHistory(userId);
     expect(wealth.cashProjections.main.retrospective).toHaveLength(1);
     expect(wealth.cashProjections.savings.retrospective).toHaveLength(0);
-    expect(Array.isArray(history)).toBe(true);
+    expect(wealth.cashProjections.dollar.retrospective).toHaveLength(1);
+    expect(wealth.cashProjections.extra.retrospective).toHaveLength(0);
+    expect(Object.keys(historyByCurrency)).toEqual(['EUR', 'USD']);
   });
 
-  it('rewinds active and archived balances for the viewer through each past month end', async () => {
+  it('uses the same as-of day and one Split read for both current and past positions, in cents', async () => {
     useFlatCashHistory();
-    const july = '2026-07';
-    const august = '2026-08';
-    const future = '2027-01';
-    vi.mocked(cachedGetSplitGroupsForUser).mockResolvedValue([
-      group('active'), group('archived', true), group('stale', false, 'sam'),
-    ]);
-    vi.mocked(cachedGetSplitGroupSummary).mockImplementation(async (id) =>
-      id === 'active'
-        ? summary(id, -5900, [first, august, current, future])
-        : summary(id, 2200, [old, july])
-    );
-    const rows = new Map([
-      [july, row('archived', july, -800)],
-      [august, row('active', august, 500)],
-      [current, row('active', current, -1000)],
-      [future, row('active', future, -1400)],
-    ]);
-    vi.mocked(cachedGetSplitExpensesForMonth).mockImplementation(async (_id, month) => {
-      const entry = rows.get(month);
-      return entry ? [entry] : [];
+    vi.mocked(getSplitBalanceTimeline).mockReturnValue({
+      currentCents: { EUR: -3700, USD: 3700 },
+      closingCents: { EUR: { [first]: -1000, '2026-07': -1800, '2026-08': -1300 }, USD: { '2026-08': 1300 } },
     });
-
-    const { history } = await gatherWealthWithHistory(userId);
-
-    expect(cachedGetSplitGroupsForUser).toHaveBeenCalledExactlyOnceWith(userId);
-    expect(vi.mocked(cachedGetSplitGroupSummary).mock.calls).toEqual([['active'], ['archived']]);
-    expect(vi.mocked(cachedGetSplitExpensesForMonth).mock.calls).toEqual([
-      ['active', august], ['active', current], ['active', future], ['archived', july],
-    ]);
+    const { wealth, historyByCurrency } = await gatherWealthWithHistory(userId);
+    expect(getSplitBalanceTimeline).toHaveBeenCalledExactlyOnceWith(userId, '2026-09-15', first);
+    expect(wealth.splitNetByCurrency).toEqual({ EUR: -3700, USD: 3700 });
+    const history = historyByCurrency.EUR!;
     expect(history[0]).toMatchObject({ yearMonth: first, netWorth: 990 });
     expect(history.slice(-2).map(({ yearMonth, netWorth }) => [yearMonth, netWorth])).toEqual([
-      [july, 982], [august, 987],
+      ['2026-07', 982], ['2026-08', 987],
     ]);
+    expect(historyByCurrency.USD).toEqual([]);
   });
 
-  it('carries an archived balance without reading chunks before the window', async () => {
+  it('keeps the currencies of cash, investments, loans and Split separate in recorded history', async () => {
     useFlatCashHistory();
-    vi.mocked(cachedGetSplitGroupsForUser).mockResolvedValue([group('archived', true)]);
-    vi.mocked(cachedGetSplitGroupSummary).mockResolvedValue(summary('archived', 6000, [old]));
-
-    const { history } = await gatherWealthWithHistory(userId);
-
-    expect(cachedGetSplitExpensesForMonth).not.toHaveBeenCalled();
-    expect(history).toHaveLength(WEALTH_HISTORY_MONTHS);
-    expect(history.every((month) => month.netWorth === 1060)).toBe(true);
+    vi.mocked(cachedGetAccounts).mockResolvedValue([createMockAccount({ id: 'main' }), createMockAccount({
+      id: 'second', currency: 'USD', startingBalance: 200, startingDate: firstCheckIn,
+    })]);
+    vi.mocked(cachedGetWealthData).mockResolvedValue({
+      investments: [{ ...createMockInvestment({ id: 'i', currency: 'USD', valuationDate: '2024-01', startingValuation: 700 }), contributions: [] }],
+      debts: [{ ...createMockDebt({ id: 'd', currency: 'EUR', startDate: '2024-01', originalPrincipal: 120 }), referenceRates: [], extraPayments: [] }],
+      receivables: [],
+    });
+    vi.mocked(getSplitBalanceTimeline).mockReturnValue({
+      currentCents: { EUR: 0, USD: -500 },
+      closingCents: { EUR: { '2026-08': 1500 }, USD: { '2026-08': -500 } },
+    });
+    const { historyByCurrency } = await gatherWealthWithHistory(userId);
+    expect(historyByCurrency.EUR?.at(-1)).toMatchObject({ netWorth: 895, debtsTotal: 120, investmentsTotal: 0 });
+    expect(historyByCurrency.USD?.at(-1)).toMatchObject({ netWorth: 895, cashAccountsTotal: 200, debtsTotal: 0, investmentsTotal: 700 });
   });
 
-  it.each([
-    ['groups', () => vi.mocked(cachedGetSplitGroupsForUser).mockRejectedValue(new Error('groups'))],
-    ['summary', () => vi.mocked(cachedGetSplitGroupSummary).mockRejectedValue(new Error('summary'))],
-    ['month chunks', () => vi.mocked(cachedGetSplitExpensesForMonth).mockRejectedValue(new Error('chunk'))],
-  ])('keeps current totals when Split history %s cannot be read', async (_part, failRead) => {
+  it.each(['split', 'snapshots'])('keeps current totals when the optional %s history fails', async (part) => {
     useFlatCashHistory();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.mocked(cachedGetSplitGroupsForUser).mockResolvedValue([group('active')]);
-    vi.mocked(cachedGetSplitGroupSummary).mockResolvedValue(summary('active', -500, [current]));
-    failRead();
-
-    const { wealth, history } = await gatherWealthWithHistory(userId);
-
-    expect(history).toEqual([]);
+    if (part === 'split') vi.mocked(getSplitBalanceTimeline).mockImplementationOnce(() => { throw new Error('damaged history'); });
+    else vi.mocked(cachedGetBalanceSnapshots).mockRejectedValueOnce(new Error('snapshots'));
+    const { wealth, historyByCurrency } = await gatherWealthWithHistory(userId);
+    expect(historyByCurrency).toEqual({});
     expect(wealth.accounts.map((account) => account.id)).toEqual(['main']);
-    expect(wealth.splitNetCents).toBe(-500);
+    expect(wealth.splitNetByCurrency).toEqual({ EUR: -500 });
     expect(log).toHaveBeenCalledOnce();
   });
 });

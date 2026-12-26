@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
-import * as os from 'os';
-import * as path from 'path';
-import * as fs from 'fs/promises';
+import { useTempDataDir } from '@/test/temp-data-dir';
 
 // Action-layer tests: exercise the real auth-guard → Zod → db → updateTag
 // pipeline with auth() and Next's cache APIs mocked (there is no request
@@ -28,31 +26,38 @@ import { auth } from '@/lib/auth';
 import { updateTag } from 'next/cache';
 import { getGoals, createGoal, updateGoal, deleteGoal, addToGoal, recordGoalMilestone } from './goals';
 import { createPlannedItem } from './planned';
-import { createAccount } from '@/lib/db/accounts';
+import { archiveAccount, createAccount } from '@/lib/db/accounts';
+import { getGoalById } from '@/lib/db/goals';
+import { closeDb } from '@/lib/db/sqlite/client';
+import { putDoc } from '@/lib/db/sqlite/docs';
+import { goal as goalTable } from '@/lib/db/sqlite/schema';
 import { getPlannedItems } from '@/lib/db/planned-items';
+import type { CreateGoalRequest, Goal } from '@/types';
 
 const mockAuth = vi.mocked(auth);
-const userId = 'action-test-user';
+const userId = 'alex';
 
 describe('server actions: auth guard + validation + persistence', () => {
-  let dataDir: string;
+  let temp: ReturnType<typeof useTempDataDir>;
   let accountId: string;
+  const accountSetup = {
+    name: 'Test account',
+    currency: 'EUR' as const,
+    startingBalance: 1000,
+    startingDate: '2026-01',
+    planningHorizonMonths: 12,
+  };
 
   beforeAll(async () => {
-    dataDir = path.join(os.tmpdir(), `sampolio-actions-test-${process.pid}`);
-    process.env.DATA_DIR = dataDir;
-    const account = await createAccount(userId, {
-      name: 'Test account',
-      currency: 'EUR',
-      startingBalance: 1000,
-      startingDate: '2026-01',
-      planningHorizonMonths: 12,
-    });
+    closeDb();
+    temp = useTempDataDir('sampolio-goal-actions-');
+    const account = await createAccount(userId, accountSetup);
     accountId = account.id;
   });
 
-  afterAll(async () => {
-    await fs.rm(dataDir, { recursive: true, force: true }).catch(() => {});
+  afterAll(() => {
+    closeDb();
+    temp.cleanup();
   });
 
   beforeEach(() => {
@@ -62,6 +67,17 @@ describe('server actions: auth guard + validation + persistence', () => {
   });
 
   describe('goals actions', () => {
+    function accountGoal(overrides: Partial<CreateGoalRequest> = {}): CreateGoalRequest {
+      return {
+        name: 'New sofa',
+        targetAmount: 1200,
+        currency: 'EUR',
+        trackingMethod: 'account-balance',
+        linkedAccountId: accountId,
+        ...overrides,
+      };
+    }
+
     it('rejects every operation without a session', async () => {
       mockAuth.mockResolvedValue(null as never);
       expect((await getGoals()).error).toBe('Unauthorized');
@@ -157,6 +173,76 @@ describe('server actions: auth guard + validation + persistence', () => {
       expect(updated.success).toBe(true);
       expect(updated.data?.name).toBe('Legacy goal renamed');
       expect(updated.data?.goalType).toBeUndefined();
+    });
+
+    it('requires an owned same-currency account and a valid target month', async () => {
+      const foreign = await createAccount('sam', accountSetup);
+      for (const linkedAccountId of [undefined, '../account', 'missing-account', foreign.id]) {
+        expect((await createGoal(accountGoal({ linkedAccountId }))).success).toBe(false);
+      }
+      const mismatched = await createGoal(accountGoal({ currency: 'USD' }));
+      expect(mismatched.error).toMatch(/goal’s currency/);
+      expect((await createGoal(accountGoal({ targetDate: '2026-13' }))).error).toMatch(/invalid month/i);
+      expect(updateTag).not.toHaveBeenCalled();
+
+      const { data: saved } = await createGoal(accountGoal());
+      const goalId = saved!.id;
+      vi.clearAllMocks();
+      expect((await updateGoal(goalId, { currency: 'USD' })).success).toBe(false);
+      expect((await updateGoal(goalId, { linkedAccountId: foreign.id })).success).toBe(false);
+      expect((await updateGoal(goalId, { targetDate: '2026-00' })).success).toBe(false);
+      expect(updateTag).not.toHaveBeenCalled();
+      expect(await getGoalById(userId, goalId)).toEqual(saved);
+    });
+
+    it('validates injection against the full saved goal when a single field changes', async () => {
+      const { data: saved } = await createGoal(accountGoal({ goalType: 'spend', targetDate: '2026-12' }));
+      const goalId = saved!.id;
+      const enabled = await updateGoal(goalId, { injectIntoCashflow: true });
+      expect(enabled.data?.injectIntoCashflow).toBe(true);
+
+      vi.clearAllMocks();
+      expect((await updateGoal(goalId, { goalType: 'reserve' })).error).toMatch(/requires a spend goal/);
+      expect((await updateGoal(goalId, { targetDate: null })).success).toBe(false);
+      expect((await updateGoal(goalId, { trackingMethod: 'net-worth' })).success).toBe(false);
+      expect(updateTag).not.toHaveBeenCalled();
+      expect(await getGoalById(userId, goalId)).toEqual(enabled.data);
+      const disabled = await updateGoal(goalId, { injectIntoCashflow: false, targetDate: null });
+      expect(disabled.success).toBe(true);
+      expect(disabled.data?.targetDate).toBeUndefined();
+    });
+
+    it('keeps already-linked archived accounts and ignores irrelevant links for other tracking methods', async () => {
+      const account = await createAccount(userId, accountSetup);
+      const { data: saved } = await createGoal(accountGoal({ linkedAccountId: account.id }));
+      await archiveAccount(userId, account.id);
+      expect((await updateGoal(saved!.id, { name: 'Archived account linked' })).success).toBe(true);
+
+      for (const trackingMethod of ['manual', 'net-worth'] as const) {
+        const result = await createGoal(accountGoal({ trackingMethod, linkedAccountId: 'missing-account' }));
+        expect(result.success).toBe(true);
+      }
+    });
+
+    it('lets invalid legacy records be archived, repaired, reactivated, or deleted', async () => {
+      const legacy: Goal = {
+        ...accountGoal({ currency: 'USD', linkedAccountId: 'missing-account', targetDate: '2026-13' }),
+        id: 'legacy',
+        userId,
+        isArchived: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      };
+      putDoc(goalTable, { userId, id: legacy.id }, legacy);
+      expect((await updateGoal(legacy.id, { isArchived: true })).data?.isArchived).toBe(true);
+      expect((await updateGoal(legacy.id, { isArchived: false })).success).toBe(false);
+      const repaired = await updateGoal(legacy.id, { isArchived: false, currency: 'EUR', linkedAccountId: accountId, targetDate: null });
+      expect(repaired.data).toMatchObject({ isArchived: false, currency: 'EUR', linkedAccountId: accountId });
+      expect(repaired.data?.targetDate).toBeUndefined();
+
+      putDoc(goalTable, { userId, id: legacy.id }, legacy);
+      expect((await deleteGoal(legacy.id)).success).toBe(true);
+      expect(await getGoalById(userId, legacy.id)).toBeNull();
     });
   });
 

@@ -142,6 +142,10 @@ function PlanCheckRow({
   );
 }
 
+export function hasPlanCheck(monthly: MonthlyProjection[], retrospective: MonthlyProjection[]): boolean {
+  return retrospective.length > 0 || !!monthly[0]?.isActualized;
+}
+
 /**
  * "Plan check" — two views on how the plan is holding up:
  *
@@ -157,10 +161,12 @@ function PlanCheckRow({
 export function PlanCheckCard({
   monthly,
   retrospective,
+  accountName,
   currency,
 }: {
   monthly: MonthlyProjection[];
   retrospective: MonthlyProjection[];
+  accountName: string;
   currency: Currency;
 }) {
   const { theme } = useTheme();
@@ -216,7 +222,7 @@ export function PlanCheckCard({
     return comparePlanToActual(plan, actuals);
   }, [current, lastActual]);
 
-  if (retrospective.length === 0 && !monthly[0]?.isActualized) return null;
+  if (!hasPlanCheck(monthly, retrospective)) return null;
 
   const showToggle = hasLastView && hasMonthView;
   // A view with no data can't be shown even if it's the selected one.
@@ -272,12 +278,13 @@ export function PlanCheckCard({
   return (
     <Card>
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-        <h2
-          className="text-lg font-semibold text-foreground"
-        >
-          {plainTerm("planCheck", isSimple)}
-          <HelpHint text={helpText("planCheck")} />
-        </h2>
+        <div className="min-w-0">
+          <h2 className="text-lg font-semibold text-foreground">
+            {plainTerm("planCheck", isSimple)}
+            <HelpHint text={helpText("planCheck")} />
+          </h2>
+          <p className="text-sm wrap-anywhere text-muted-foreground">{accountName} · {currency}</p>
+        </div>
         {showToggle && current && lastActual && (
           <div
             role="group"

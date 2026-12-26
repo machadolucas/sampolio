@@ -9,7 +9,7 @@ const spend = (month: string, category: string, amount: number, merchant = categ
 });
 const usual = ['2026-08', '2026-09', '2026-10'].flatMap((m) => [spend(m, 'Food & Groceries', 400), spend(m, 'Travel', 0.01), spend(m, 'Shopping', 100)]);
 const worth = (yearMonth: string, netWorth: number, estimated = false) => ({ yearMonth, netWorth, estimated });
-const base = (over: Partial<RecapInput> = {}): RecapInput => ({ history: [], entries: [], split: null, goals: [], money, ...over });
+const base = (over: Partial<RecapInput> = {}): RecapInput => ({ currency: 'EUR', worthCurrency: 'EUR', otherCurrencyCount: 0, history: [], entries: [], split: null, goals: [], money, ...over });
 const card = (recap: ReturnType<typeof buildMonthlyRecap>, kind: string) => recap?.cards.find((c) => c.kind === kind);
 
 describe('buildMonthlyRecap', () => {
@@ -25,9 +25,9 @@ describe('buildMonthlyRecap', () => {
     expect(recap.title).toBe('November 2026');
     expect(recap.cards.map((c) => c.kind)).toEqual(['net-worth', 'top-category', 'surprise', 'split', 'goals']);
     expect(card(recap, 'net-worth')).toMatchObject({ headline: '+€250', tone: 'good' });
-    expect(card(recap, 'top-category')).toMatchObject({ headline: 'Food & Groceries: €420', detail: "49% of what you spent. Usually it's about €400." });
+    expect(card(recap, 'top-category')).toMatchObject({ headline: 'Food & Groceries: €420', detail: "49% of categorized EUR purchases. Usually it's about €400." });
     expect(card(recap, 'surprise')).toMatchObject({ headline: 'Travel: €350 more', tone: 'bad' });
-    expect(card(recap, 'split')?.detail).toBe("You paid 75% of it. Your month-end net was €50,00.");
+    expect(card(recap, 'split')?.detail).toBe("You paid 75% of it. At month end you were owed €50,00 net.");
     expect(card(recap, 'goals')?.headline).toBe('Bike: 62%');
   });
 
@@ -39,11 +39,22 @@ describe('buildMonthlyRecap', () => {
     const result = card(buildMonthlyRecap('2026-11', { ...input, split }), 'split');
     expect(result?.currencyRows).toMatchObject([
       { currency: 'USD', spent: '$100,00', detail: expect.stringContaining('Payer unknown for $100,00') },
-      { currency: 'EUR', spent: '€20,00', detail: expect.stringContaining('month-end net was −€10,00') },
+      { currency: 'EUR', spent: '€20,00', detail: expect.stringContaining('you owed €10,00 net') },
     ]);
     const only = card(buildMonthlyRecap('2026-11', { ...input, split: split.slice(0, 1) }), 'split');
     expect(only?.headline).toBe('$100,00');
     expect(only?.detail).not.toMatch(/settled|paid 0%/i);
+  });
+
+  it('includes a balance with no spending and keeps worth separate from the spending currency', () => {
+    const recap = buildMonthlyRecap('2026-11', {
+      ...input, worthCurrency: 'USD',
+      split: [{ currency: 'GBP', spentCents: 0, netCents: -4000, paidByMeCents: 0, unknownPaidCents: 0 }],
+    });
+    expect(card(recap, 'net-worth')).toMatchObject({ title: 'Net worth · USD', headline: '+$250,00' });
+    expect(card(recap, 'top-category')?.headline).toContain('€420');
+    expect(card(recap, 'split')).toMatchObject({ headline: 'No new expenses', detail: 'At month end you owed £40,00 net.' });
+    expect(card(recap, 'goals')?.title).toBe('Goals now');
   });
 
   it('notices a category that went quiet, and a month without surprises', () => {

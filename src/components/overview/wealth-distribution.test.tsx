@@ -32,7 +32,7 @@ const ZERO = {
 function renderBar(overrides: Partial<typeof ZERO> = {}, isSimple = false) {
   const values = { ...ZERO, ...overrides };
   return renderWithProviders(
-    <WealthDistribution values={values} currency="EUR" isMixedCurrency={false} isSimple={isSimple} />
+    <WealthDistribution values={values} currency="EUR" isSimple={isSimple} />
   );
 }
 

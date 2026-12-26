@@ -2,12 +2,13 @@
 
 import { PageHeader, ControlGroup, MaterialToolbar } from '@/components/ui/page-header';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { useSession } from '@/lib/auth-client';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Dropdown } from '@/components/ui/dropdown';
 import { SelectButton } from '@/components/ui/select-button';
 import { KpiGridSkeleton } from '@/components/ui/skeletons';
 import { Tag } from '@/components/ui/tag';
@@ -17,14 +18,16 @@ import { getOverviewData, type OverviewData } from '@/lib/actions/dashboard-data
 import {
     assembleWealthProjection,
     currentCashBalances,
+    getEuriborDue,
+    getWealthCurrencies,
     pickBudgetBanner,
+    selectWealthCurrency,
     summarizeCardCredit,
-    type WealthAssembly,
 } from '@/lib/wealth-assembly';
 import { deriveHeroSummary, isZeroMoney } from '@/lib/overview-hero';
 import { computeScopedNetWorth, WEALTH_SCOPE_TEXT } from '@/lib/wealth-chart-style';
 import { netWorthChangeSinceLastMonth } from '@/lib/wealth-history';
-import type { FinancialAccount, TimeHorizon, Currency } from '@/types';
+import type { TimeHorizon, Currency } from '@/types';
 import { StatusHeroCard } from '@/components/ui/status-hero-card';
 import { KpiTile } from '@/components/ui/kpi-tile';
 import { AlertBanner } from '@/components/ui/alert-banner';
@@ -33,7 +36,7 @@ import { KpiGroup } from '@/components/overview/kpi-group';
 import { NetWorthExplainDialog } from '@/components/overview/net-worth-explain-dialog';
 import { WealthDistribution } from '@/components/overview/wealth-distribution';
 import { plainTerm, helpText } from '@/lib/plain-language';
-import { PlanCheckCard } from '@/components/overview/forecast-vs-actual-card';
+import { hasPlanCheck, PlanCheckCard } from '@/components/overview/forecast-vs-actual-card';
 import { MdSync, MdShowChart, MdEuro, MdAccountBalanceWallet, MdBarChart, MdGroup, MdCreditCard, MdArrowForward, MdAddCircle, MdRemoveCircle, MdHouse, MdHomeWork, MdErrorOutline } from 'react-icons/md';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { oneOf, useUrlParam } from '@/lib/hooks/use-url-param';
@@ -58,16 +61,10 @@ const WealthChart = dynamic(
 
 type EntityCategory = 'cash' | 'investments' | 'receivables' | 'debts';
 
-/** Derive the display currency from the primary (first non-archived) account, default EUR */
-function getPrimaryCurrency(accounts: FinancialAccount[]): Currency {
-    const primary = accounts.find(a => !a.isArchived);
-    return primary?.currency ?? 'EUR';
-}
-
-/** Check if accounts span multiple currencies */
-function hasMixedCurrencies(accounts: FinancialAccount[]): boolean {
-    const currencies = new Set(accounts.filter(a => !a.isArchived).map(a => a.currency));
-    return currencies.size > 1;
+function buildOverviewSnapshot(data: OverviewData, currencies: Currency[], currency: Currency, asOf: Date) {
+    const wealth = selectWealthCurrency(data.wealth, currency);
+    const month = `${asOf.getFullYear()}-${String(asOf.getMonth() + 1).padStart(2, '0')}`;
+    return { data, currencies, currency, asOf, wealth, assembly: assembleWealthProjection(wealth, data.userId, month, 60, asOf) };
 }
 
 type OverviewHorizon = Exclude<TimeHorizon, 'custom'>;
@@ -109,7 +106,8 @@ export default function OverviewPage() {
     // The last SUCCESSFUL load: raw inputs + the assembled wealth projection.
     // A failed refresh keeps it on screen (with an error banner) rather than
     // replacing it with totals computed from missing data.
-    const [snapshot, setSnapshot] = useState<{ data: OverviewData; assembly: WealthAssembly } | null>(null);
+    const [snapshot, setSnapshot] = useState<ReturnType<typeof buildOverviewSnapshot> | null>(null);
+    const pickedCurrency = useRef<Currency | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [retrying, setRetrying] = useState(false);
 
@@ -121,16 +119,28 @@ export default function OverviewPage() {
                 setLoadError(res.error || "Couldn't load the overview. Try again.");
                 return;
             }
-            const now = new Date();
-            const startDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-            const assembly = assembleWealthProjection(res.data.wealth, res.data.userId, startDate, 60, now);
-            setSnapshot({ data: res.data, assembly });
+            const currencies = getWealthCurrencies(res.data.wealth);
+            const pick = pickedCurrency.current;
+            const currency = pick && currencies.includes(pick) ? pick : currencies[0];
+            setSnapshot(buildOverviewSnapshot(res.data, currencies, currency, new Date()));
+            if (currency !== pick) pickedCurrency.current = null;
             setLoadError(null);
         } catch (err) {
             console.error('Failed to fetch data:', err);
             setLoadError("Couldn't load the overview. Check your connection and try again.");
         }
     }, []);
+
+    const handleCurrencyChange = (currency: Currency) => {
+        if (!snapshot || currency === snapshot.currency || !snapshot.currencies.includes(currency)) return;
+        try {
+            setSnapshot(buildOverviewSnapshot(snapshot.data, snapshot.currencies, currency, snapshot.asOf));
+            pickedCurrency.current = currency;
+        } catch (error) {
+            console.error('Failed to assemble the selected Overview currency:', error);
+            setLoadError("Couldn't show that currency. Try again.");
+        }
+    };
 
     useEffect(() => {
         // A mount immediately cleaned up by React should not queue a second
@@ -152,13 +162,14 @@ export default function OverviewPage() {
     }, [fetchData]);
 
     // Everything below derives from the last successful snapshot.
-    const wealth = snapshot?.data.wealth;
+    const displayCurrency = snapshot?.currency ?? 'EUR';
+    const wealth = snapshot?.wealth;
     const accounts = useMemo(() => wealth?.accounts ?? [], [wealth]);
     const investments = useMemo(() => wealth?.investments ?? [], [wealth]);
     const receivables = useMemo(() => wealth?.receivables ?? [], [wealth]);
     const debts = useMemo(() => wealth?.debts ?? [], [wealth]);
     const projection = useMemo(() => snapshot?.assembly.months ?? [], [snapshot]);
-    const history = useMemo(() => snapshot?.data.history ?? [], [snapshot]);
+    const history = useMemo(() => snapshot?.data.historyByCurrency[displayCurrency] ?? [], [snapshot, displayCurrency]);
     const cashCurrentBalances = useMemo(() => (wealth ? currentCashBalances(wealth) : new Map<string, number>()), [wealth]);
     const { outstandingTotal: cardLiabilitiesTotal, credit: cardCredit } = useMemo(
         () => summarizeCardCredit(wealth?.cardLiabilities ?? []),
@@ -167,25 +178,23 @@ export default function OverviewPage() {
     const hasEstimatedCard = wealth?.cardLiabilities.some((card) => card.isEstimated);
     const splitNetTotal = (wealth?.splitNetCents ?? 0) / 100;
     const mortgageSummary = snapshot?.assembly.mortgageSlice ?? null;
-    const euriborDue = snapshot?.assembly.euriborDue ?? null;
+    const data = snapshot?.data;
+    const asOf = snapshot?.asOf;
+    const euriborDue = useMemo(() => data && asOf ? getEuriborDue(data.wealth.mortgages, asOf) : null, [data, asOf]);
     const lastReconciled = snapshot?.data.lastReconciledMonth ?? null;
     const bankAttention = snapshot?.data.bankAttention ?? [];
     const checkInRemindersEnabled = snapshot?.data.checkInRemindersEnabled ?? true;
-    // The "Plan check" card compares the primary account's plan against its
-    // bank-actual history (the aggregate only reconstructs it for that account).
-    const planCheck = useMemo(() => {
-        const primaryId = wealth?.accounts[0]?.id;
-        return primaryId ? wealth?.cashProjections[primaryId] ?? null : null;
-    }, [wealth]);
-
-    const displayCurrency = useMemo(() => getPrimaryCurrency(accounts), [accounts]);
-    const isMixedCurrency = useMemo(() => hasMixedCurrencies(accounts), [accounts]);
+    const primaryAccount = accounts[0];
+    const planCheck = primaryAccount ? wealth?.cashProjections[primaryAccount.id] : undefined;
+    const showPlanCheck = planCheck && hasPlanCheck(planCheck.monthly, planCheck.retrospective);
+    const hasCashAccounts = Boolean(data?.wealth.accounts.length);
+    const showCashSetup = !hasCashAccounts && isZeroMoney(splitNetTotal);
+    const splitOnly = !primaryAccount && !isZeroMoney(splitNetTotal) && !investments.length &&
+        !receivables.length && !debts.length && !wealth?.cardLiabilities.length && !wealth?.mortgages.length;
+    const compactBalances = (isSimple || splitOnly) && !showAllKpis;
 
     // Current month
-    const currentYearMonth = useMemo(() => {
-        const now = new Date();
-        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    }, []);
+    const currentYearMonth = snapshot?.assembly.startDate ?? '';
 
     const budgetBanner = useMemo(
         () => pickBudgetBanner(snapshot?.data.budgets ?? [], currentYearMonth),
@@ -299,11 +308,25 @@ export default function OverviewPage() {
         );
     }
 
+    const checkInText = lastReconciled ? ` Last check-in: ${formatYearMonth(lastReconciled)}.` : '';
+    const showCurrencyPicker = snapshot.currencies.length > 1;
+
     return (
         <div className="space-y-4 lg:space-y-6 max-w-360 mx-auto py-4 lg:py-8">
             <PageHeader title="Overview"
-                description={lastReconciled ? `Last check-in: ${formatYearMonth(lastReconciled)}` : 'Your balances and long-term picture.'}
-                actions={!checkInBannerVisible && <Button label="Monthly check-in" icon={<MdSync />} severity="success" onClick={() => appContext?.openReconcile()} />}
+                description={`${showCurrencyPicker ? 'Amounts are shown one currency at a time.' : `Balances and projections in ${displayCurrency}.`}${checkInText}`}
+                actions={(showCurrencyPicker || !checkInBannerVisible) && <>
+                    {showCurrencyPicker && (
+                        <Dropdown
+                            aria-label="Overview currency"
+                            value={displayCurrency}
+                            options={snapshot.currencies.map((currency) => ({ label: currency, value: currency }))}
+                            onChange={({ value }) => value && handleCurrencyChange(value)}
+                            className="w-24 [&_.ui-input]:min-h-11"
+                        />
+                    )}
+                    {!checkInBannerVisible && <Button label="Monthly check-in" icon={<MdSync />} severity="success" onClick={() => appContext?.openReconcile()} />}
+                </>}
             />
 
             {errorBanner}
@@ -321,16 +344,17 @@ export default function OverviewPage() {
                 onOpenBudget={(id) => router.push(`/budgets/${id}`)}
             />
 
-            {/* Hero Card */}
-            <StatusHeroCard
-                userName={session?.user?.name || 'there'}
-                summary={heroSummary}
-                currency={displayCurrency}
-            />
+            {(primaryAccount || showCashSetup) && (
+                <StatusHeroCard
+                    userName={session?.user?.name || 'there'}
+                    summary={heroSummary}
+                    currency={displayCurrency}
+                />
+            )}
 
             {/* KPI tiles, grouped Net / Assets / Debts & liabilities. Simple mode
                 shows just Net Worth + Cash with a "See all" expander. */}
-            {isSimple && !showAllKpis && (
+            {compactBalances && (
                 <div className="space-y-2">
                     <div className="grid grid-cols-2 gap-3 sm:gap-4">
                         <KpiTile
@@ -344,21 +368,33 @@ export default function OverviewPage() {
                             severity="info"
                             onClick={() => setExplainNetWorthVisible(true)}
                         />
-                        <KpiTile
-                            title="Cash"
-                            value={kpiValues.cashTotal}
-                            currency={displayCurrency}
-                            icon={<MdAccountBalanceWallet />}
-                            severity="success"
-                            onClick={() => setEntityDrawer({ visible: true, category: 'cash' })}
-                        />
+                        {primaryAccount || showCashSetup ? (
+                            <KpiTile
+                                title="Cash"
+                                value={kpiValues.cashTotal}
+                                currency={displayCurrency}
+                                icon={<MdAccountBalanceWallet />}
+                                severity="success"
+                                onClick={() => setEntityDrawer({ visible: true, category: 'cash' })}
+                            />
+                        ) : !isZeroMoney(splitNetTotal) && (
+                            <KpiTile
+                                title="Split balance"
+                                help={helpText('splitBalance')}
+                                value={splitNetTotal}
+                                currency={displayCurrency}
+                                icon={<MdGroup />}
+                                severity={splitNetTotal < 0 ? 'danger' : 'warning'}
+                                onClick={() => router.push('/split')}
+                            />
+                        )}
                     </div>
                     <div className="text-center">
                         <Button label="See all balances" text size="small" severity="secondary" onClick={() => setShowAllKpis(true)} />
                     </div>
                 </div>
             )}
-            {(!isSimple || showAllKpis) && (
+            {!compactBalances && (
                 <div className={`space-y-4 ${isSimple ? 'animate-fade-in' : ''}`}>
                     <KpiGroup title="Net">
                         <KpiTile
@@ -382,14 +418,16 @@ export default function OverviewPage() {
                         />
                     </KpiGroup>
                     <KpiGroup title="Assets">
-                        <KpiTile
-                            title="Cash"
-                            value={kpiValues.cashTotal}
-                            currency={displayCurrency}
-                            icon={<MdAccountBalanceWallet />}
-                            severity="success"
-                            onClick={() => setEntityDrawer({ visible: true, category: 'cash' })}
-                        />
+                        {(primaryAccount || showCashSetup) && (
+                            <KpiTile
+                                title="Cash"
+                                value={kpiValues.cashTotal}
+                                currency={displayCurrency}
+                                icon={<MdAccountBalanceWallet />}
+                                severity="success"
+                                onClick={() => setEntityDrawer({ visible: true, category: 'cash' })}
+                            />
+                        )}
                         <KpiTile
                             title="Investments"
                             value={kpiValues.investmentsTotal}
@@ -485,14 +523,13 @@ export default function OverviewPage() {
             <WealthDistribution
                 values={kpiValues}
                 currency={displayCurrency}
-                isMixedCurrency={isMixedCurrency}
                 isSimple={isSimple}
             />
 
             {/* Main Chart Section */}
-            {!isSimple && <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {!isSimple && <div className={`grid grid-cols-1 gap-6 ${showPlanCheck ? 'lg:grid-cols-3' : ''}`}>
                 {/* Net Worth Chart */}
-                <div className="lg:col-span-2">
+                <div className={showPlanCheck ? 'min-w-0 lg:col-span-2' : 'min-w-0'}>
                     <Card>
                         <div className="flex flex-col gap-3 mb-4">
                             <div className="flex items-center justify-between gap-2">
@@ -530,6 +567,9 @@ export default function OverviewPage() {
                         {wealthScope === 'liquid' && (
                             <p className="mb-1 text-sm text-muted-foreground">{WEALTH_SCOPE_TEXT.liquid}</p>
                         )}
+                        {wealthScope === 'total' && !isZeroMoney(splitNetTotal) && (
+                            <p className="mb-1 text-sm text-muted-foreground">The forecast carries today’s Split balance forward unchanged.</p>
+                        )}
                         {showBreakdown ? (
                             <WealthChart data={filteredProjection} currency={displayCurrency} scope={wealthScope} />
                         ) : (
@@ -545,23 +585,29 @@ export default function OverviewPage() {
                 </div>
 
                 {/* Plan-vs-reality feedback loop */}
-                <div className="space-y-6">
-                    {planCheck && (
-                        <PlanCheckCard
-                            monthly={planCheck.monthly}
-                            retrospective={planCheck.retrospective}
-                            currency={displayCurrency}
+                {primaryAccount && (
+                    <div className={showPlanCheck ? 'min-w-0 space-y-6' : 'flex flex-wrap items-center justify-between gap-2 -mt-4 px-2'}>
+                        {showPlanCheck ? (
+                            <PlanCheckCard
+                                key={primaryAccount.id}
+                                monthly={planCheck.monthly}
+                                retrospective={planCheck.retrospective}
+                                accountName={primaryAccount.name}
+                                currency={primaryAccount.currency}
+                            />
+                        ) : (
+                            <span className="min-w-0 wrap-anywhere text-sm text-muted-foreground">{primaryAccount.name} · {primaryAccount.currency}</span>
+                        )}
+                        <Button
+                            label="View month details"
+                            icon={<MdArrowForward />}
+                            iconPos="right"
+                            text
+                            className={showPlanCheck ? 'w-full' : 'min-h-11'}
+                            onClick={() => router.push(`/cashflow?account=${encodeURIComponent(primaryAccount.id)}`)}
                         />
-                    )}
-                    <Button
-                        label="View month details"
-                        icon={<MdArrowForward />}
-                        iconPos="right"
-                        text
-                        className="w-full"
-                        onClick={() => router.push('/cashflow')}
-                    />
-                </div>
+                    </div>
+                )}
             </div>}
 
             {!isSimple && endMonth && projectedWorth !== undefined && (
@@ -578,7 +624,6 @@ export default function OverviewPage() {
                         <div className="min-w-0 text-left sm:text-right">
                             <p data-slot="projected-worth" className="text-2xl sm:text-3xl font-bold tabular-nums wrap-anywhere text-foreground">
                                 {formatCurrency(projectedWorth, displayCurrency)}
-                                {isMixedCurrency && <span className="text-sm font-normal ml-2 text-muted-foreground">(mixed currencies)</span>}
                             </p>
                             {isZeroMoney(projectedChange) ? (
                                 <span className="text-sm text-muted-foreground">Unchanged from today</span>
@@ -606,22 +651,24 @@ export default function OverviewPage() {
 
             {/* Quick Actions */}
             <MaterialToolbar aria-label="Quick actions" className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <Button
-                    label="Add Income"
-                    icon={<MdAddCircle />}
-                    severity="success"
-                    outlined
-                    className="justify-center"
-                    onClick={() => appContext?.openDrawer({ mode: 'create', entityType: 'income' })}
-                />
-                <Button
-                    label="Add Expense"
-                    icon={<MdRemoveCircle />}
-                    severity="danger"
-                    outlined
-                    className="justify-center"
-                    onClick={() => appContext?.openDrawer({ mode: 'create', entityType: 'expense' })}
-                />
+                {(primaryAccount || showCashSetup) && <>
+                    <Button
+                        label="Add Income"
+                        icon={<MdAddCircle />}
+                        severity="success"
+                        outlined
+                        className="justify-center"
+                        onClick={() => appContext?.openDrawer({ mode: 'create', entityType: 'income', accountId: primaryAccount?.id })}
+                    />
+                    <Button
+                        label="Add Expense"
+                        icon={<MdRemoveCircle />}
+                        severity="danger"
+                        outlined
+                        className="justify-center"
+                        onClick={() => appContext?.openDrawer({ mode: 'create', entityType: 'expense', accountId: primaryAccount?.id })}
+                    />
+                </>}
                 <Button
                     label="Add Receivable"
                     icon={<MdGroup />}

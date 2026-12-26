@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BankConnection, BankTransaction } from '@/types';
 
 const mocks = vi.hoisted(() => ({
+  getGoals: vi.fn(async (): Promise<unknown[]> => []),
   getMerchantRules: vi.fn(async (): Promise<unknown[]> => []),
   getAccountById: vi.fn(),
   getAccountProjectionData: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock('@/lib/db/cached', () => ({
   cachedGetMortgagesForUser: vi.fn(async () => []),
   cachedGetMortgageProjectionData: vi.fn(async () => null),
   cachedGetBudgets: vi.fn(async () => []),
-  cachedGetGoals: vi.fn(async () => []),
+  cachedGetGoals: mocks.getGoals,
   cachedGetTrips: vi.fn(async () => []),
 }));
 vi.mock('@/lib/auth', () => ({ auth: async () => ({ user: { id: 'user-alex' } }) }));
@@ -32,6 +33,7 @@ import {
   gatherProjectionInputs,
   computeCardBillTransfersForAccount,
   getLinkedCashBankTransactions,
+  getGoalTransfersForAccount,
   getCardPaymentSourcesForAccount,
   shouldActualizeAnchorMonth,
   taggedSpendForMonth,
@@ -626,4 +628,15 @@ describe('scenario projection for a reimbursable card purchase', () => {
       expect(rows.find((row) => row.yearMonth === '2027-01')?.totalIncome).toBe(expected);
     }
   });
+});
+
+it('never injects an imported goal in a different currency into cashflow', async () => {
+  const goal = {
+    id: 'eur', name: 'Holiday', currency: 'EUR', trackingMethod: 'account-balance', linkedAccountId: 'cash',
+    goalType: 'spend', targetDate: '2026-03', targetAmount: 1200, injectIntoCashflow: true, isArchived: false,
+  };
+  mocks.getGoals.mockResolvedValueOnce([goal, { ...goal, id: 'dollar', currency: 'USD' }]);
+  expect(await getGoalTransfersForAccount('alex', 'cash', 'EUR')).toEqual([
+    { yearMonth: '2026-03', goalId: 'eur', goalName: 'Holiday', amount: 1200 },
+  ]);
 });

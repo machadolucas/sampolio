@@ -36,6 +36,7 @@ import { CashflowHeader } from '@/components/cashflow/cashflow-header';
 import { MonthDetailsPanel } from '@/components/cashflow/month-details-panel';
 import { ProjectionTable } from '@/components/cashflow/projection-table';
 import { useMonthSelection } from '@/lib/hooks/use-month-selection';
+import { useUrlParam } from '@/lib/hooks/use-url-param';
 import type { FinancialAccount, MonthFlowData, CashflowItem, Currency, SalaryConfig, TaxedIncome } from '@/types';
 import { MdAccountBalanceWallet, MdAdd, MdAccountTree, MdBarChart, MdTableChart, MdInfoOutline, MdHistory } from 'react-icons/md';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -60,10 +61,11 @@ export default function CashflowPage() {
     const isLoading = !(appContext?.accountsLoaded ?? false);
     // The user's explicit pick; the effective selection falls back to the first
     // active account (and re-picks if the chosen one is archived/deleted).
-    const [pickedAccountId, setSelectedAccountId] = useState<string>('');
-    const selectedAccountId = accounts.some((a) => a.id === pickedAccountId)
-        ? pickedAccountId
-        : (accounts[0]?.id ?? '');
+    const [selectedAccountId, setSelectedAccountId] = useUrlParam<string>(
+        'account',
+        (value) => accounts.find((a) => a.id === value)?.id ?? null,
+        accounts[0]?.id ?? '',
+    );
     // Keep the result and its owner together. A refresh can retain the current
     // forecast, but a new selection must never relabel another account's data.
     const [loaded, setLoaded] = useState<{ accountId: string; data: CashflowPageData }>();

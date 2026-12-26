@@ -3,8 +3,8 @@
  * plan the Goals page shows, computed with and without the change.
  */
 
-import { computeGoalPlan } from '@/lib/goal-utils';
-import { assembleWealthProjection, type WealthInputs } from '@/lib/wealth-assembly';
+import { planGoals } from '@/lib/goal-plan';
+import type { WealthInputs } from '@/lib/wealth-assembly';
 import type { Goal, MonthlyProjection, YearMonth } from '@/types';
 
 export interface GoalShift {
@@ -25,12 +25,13 @@ export function computeGoalShifts(
   currentMonth: YearMonth
 ): GoalShift[] {
   // A manual goal only moves when the user adds money to it.
-  const active = goals.filter((g) => !g.isArchived && g.trackingMethod !== 'manual');
+  const account = wealth.accounts.find((a) => a.id === accountId);
+  if (!account) return [];
+  const active = goals.filter((g) => !g.isArchived && g.trackingMethod !== 'manual' && g.currency === account.currency);
   if (active.length === 0) return [];
   const reachedIn = (inputs: WealthInputs) => {
-    const cash = new Map(Object.entries(inputs.cashProjections).map(([id, p]) => [id, p.monthly]));
-    const months = assembleWealthProjection(inputs, userId, currentMonth).months;
-    return new Map(computeGoalPlan(active, cash, months).entries.map((e) => [e.goal.id, e.progress.projectedDate]));
+    const plan = planGoals(active, inputs, userId, currentMonth);
+    return new Map(plan.entries.filter((e) => !e.warning).map((e) => [e.goal.id, e.progress.projectedDate]));
   };
   const before = reachedIn(wealth);
   const after = reachedIn({

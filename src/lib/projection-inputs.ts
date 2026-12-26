@@ -197,7 +197,7 @@ export async function gatherProjectionInputs(
   const [mortgageTransfers, budgetTransfers, goalTransfers, tripTransfers, currentMonthActuals] = await Promise.all([
     getMortgageTransfersForAccount(userId, accountId),
     getBudgetTransfersForAccount(userId, accountId),
-    getGoalTransfersForAccount(userId, accountId),
+    getGoalTransfersForAccount(userId, account.id, account.currency),
     getTripTransfersForAccount(userId, accountId),
     getCurrentMonthActualsForAccount(userId, accountId, account, storedSnapshot, bankData),
   ]);
@@ -587,11 +587,11 @@ export async function getBudgetTransfersForAccount(userId: string, accountId: st
  * linked to this account. One transfer per goal, at its target month.
  * Returns [] when no such goal is linked, so other accounts are unaffected.
  */
-export async function getGoalTransfersForAccount(userId: string, accountId: string): Promise<GoalTransfer[]> {
+export async function getGoalTransfersForAccount(userId: string, accountId: string, currency: FinancialAccount['currency']): Promise<GoalTransfer[]> {
   try {
     const goals = await cachedGetGoals(userId);
     return goals
-      .filter((g) => goalInjectsIntoCashflow(g) && g.linkedAccountId === accountId)
+      .filter((g) => goalInjectsIntoCashflow(g) && g.linkedAccountId === accountId && g.currency === currency)
       .map((g) => ({ yearMonth: g.targetDate!, goalId: g.id, goalName: g.name, amount: g.targetAmount }));
   } catch (error) {
     // A goal problem must never break the core cashflow projection.

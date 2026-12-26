@@ -25,18 +25,23 @@ dashboard aggregate reads (`src/lib/actions/dashboard-data.ts`). The wealth proj
 inputs are gathered **server-side** by `gatherWealthInputs` (`src/lib/wealth-inputs.ts`:
 entities + child rows, one `cachedGetLatestSnapshotsByEntity` read, per-account
 `computeAccountProjection`, the member's mortgages, card liabilities via
-`getCardLiabilities`, and `getMySplitNetBalance`) and returned by `getOverviewData` /
-`getGoalsPageData`; the engine itself still runs **in the browser** through
-`assembleWealthProjection` (`src/lib/wealth-assembly.ts`, pure, client-safe), which
-Overview and net-worth goals share.
+`getCardLiabilities`, and `getSplitBalanceTimeline`) and returned by `getOverviewData` /
+`getGoalsPageData`. `getWealthCurrencies` lists currencies with active positions, starting
+with the first active cash account. When there are no positions it falls back to EUR.
+`selectWealthCurrency` filters entities and chooses the matching Split balance before
+`assembleWealthProjection` (`src/lib/wealth-assembly.ts`) runs. The same selection
+feeds Overview's tiles, both projection charts, net-worth goals and scenario impacts.
+There is no exchange-rate conversion.
 
-`gatherWealthWithHistory` also builds up to 24 prior month ends for Overview and the
-monthly recap via `computeWealthHistory`. A history read failure leaves current inputs
-intact and returns no history. `gatherSplitHistory` works back from each member group's
-all-time balance in cents, including archived groups. It reads only chunks after the
-oldest displayed month and backs out later entries, including future-dated ones, before
-returning each signed month-end balance. History and forecast rows expose the signed
-`splitNetTotal` in currency units. See [known-gaps.md](known-gaps.md) item 26 for limits.
+`gatherWealthWithHistory` also builds up to 24 prior month ends per currency for
+Overview and recaps via `computeWealthHistory`. A history failure can leave current
+inputs intact if the required current balances are readable. The synchronous
+`getSplitBalanceTimeline` reader in `src/lib/db/split-groups.ts` checks current membership
+including archived groups. It uses the running summary and indexed monthly sums
+after the oldest requested close to calculate today's net and each closed balance
+in integer cents. Future dates, even later this month, contribute to neither.
+`splitNetTotal` is in currency units in history and forecast rows. Forecasts hold
+today's signed balance flat. See [known-gaps.md](known-gaps.md) item 26 for limits.
 
 **Reconciliation is the anchoring backbone.** Every engine re-bases on the latest
 `BalanceSnapshot` per entity via `resolveAnchor` (`src/lib/projection.ts`), so a monthly

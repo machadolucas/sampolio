@@ -127,6 +127,11 @@ export function RecapDialog({ request, onHide }: { request: RecapRequest | null;
             </p>
             <p className={`text-2xl font-bold break-words ${TONE[card.tone]}`}>{card.headline}</p>
             <p className="text-sm text-muted-foreground">{card.detail}</p>
+            {data.otherCurrencyCount > 0 && ['top-category', 'surprise', 'biggest', 'favourite'].includes(card.kind) && (
+              <p className="text-xs text-muted-foreground">
+                {data.currency} only · Excludes {data.otherCurrencyCount} {data.otherCurrencyCount === 1 ? 'entry' : 'entries'} in other currencies.
+              </p>
+            )}
             {card.currencyRows && (
               <ul className="w-full divide-y divide-border text-left text-sm wrap-anywhere">
                 {card.currencyRows.map((row) => (

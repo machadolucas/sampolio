@@ -4,15 +4,15 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { getSplitInsights } from '@/lib/actions/split-groups';
 import { cachedGetGoals } from '@/lib/db/cached';
-import { calculateGoalProgress } from '@/lib/goal-utils';
+import { planGoals } from '@/lib/goal-plan';
 import type { RecapInput } from '@/lib/monthly-recap';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { yearMonthSchema } from '@/lib/schemas/id.schema';
-import { onlyMyShare, type SpendingEntry } from '@/lib/spending';
+import { mostUsedCurrency, onlyMyShare } from '@/lib/spending';
 import { gatherSpending } from '@/lib/spending-inputs';
-import { assembleWealthProjection } from '@/lib/wealth-assembly';
+import { getWealthCurrencies } from '@/lib/wealth-assembly';
 import { gatherWealthWithHistory, WealthInputError } from '@/lib/wealth-inputs';
-import type { ApiResponse, Currency, YearMonth } from '@/types';
+import type { ApiResponse, YearMonth } from '@/types';
 
 const requestSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('month'), month: yearMonthSchema }),
@@ -24,7 +24,6 @@ const requestSchema = z.discriminatedUnion('kind', [
  * (`src/lib/monthly-recap.ts`), because Demo mode masks amounts only there.
  */
 export interface RecapData extends Omit<RecapInput, 'money'> {
-  currency: Currency;
   /** Last month the recap covers. */
   through: YearMonth;
 }
@@ -38,7 +37,8 @@ export async function getRecapData(request: z.infer<typeof requestSchema>): Prom
     const parsed = requestSchema.safeParse(request);
     if (!parsed.success) return { success: false, error: 'Invalid period' };
     const userId = session.user.id;
-    const lastMonth = addMonths(getCurrentYearMonth(), -1);
+    const current = getCurrentYearMonth();
+    const lastMonth = addMonths(current, -1);
     // A month still running has no story yet; the current year runs to last month.
     const wanted = parsed.data.kind === 'month' ? parsed.data.month : `${parsed.data.year}-12`;
     const through = wanted < lastMonth ? wanted : lastMonth;
@@ -47,7 +47,7 @@ export async function getRecapData(request: z.infer<typeof requestSchema>): Prom
     }
     const from = parsed.data.kind === 'month' ? addMonths(through, -MONTHS_TO_COMPARE) : `${parsed.data.year}-01`;
 
-    const [{ wealth, history }, spending, goals, insights] = await Promise.all([
+    const [{ wealth, historyByCurrency }, spending, goals, insights] = await Promise.all([
       gatherWealthWithHistory(userId),
       gatherSpending(userId, from),
       cachedGetGoals(userId),
@@ -55,8 +55,15 @@ export async function getRecapData(request: z.infer<typeof requestSchema>): Prom
     ]);
     if (insights && (!insights.success || !insights.data)) return { success: false, error: 'Could not load shared expenses. Try again.' };
 
-    const months = assembleWealthProjection(wealth, userId, getCurrentYearMonth()).months;
-    const cash = new Map(Object.entries(wealth.cashProjections).map(([id, p]) => [id, p.monthly]));
+    const worthCurrency = getWealthCurrencies(wealth)[0];
+    const history = historyByCurrency[worthCurrency] ?? [];
+    const plan = planGoals(goals.filter((g) => !g.isArchived), wealth, userId, current);
+    // Pick a reporting currency from purchases in this period, so comparison
+    // months cannot outvote the month being described.
+    const all = onlyMyShare(spending.entries).filter((e) => e.month >= from && e.month <= through);
+    const period = parsed.data.kind === 'month' ? all.filter((e) => e.month === through) : all;
+    const currency = period.length ? mostUsedCurrency(period) : worthCurrency;
+    const entries = all.filter((e) => e.currency === currency);
     const split = insights?.data?.map((report) => ({
       currency: report.currency,
       spentCents: Object.values(report.spendByGroup[through] ?? {}).reduce((sum, c) => sum + c, 0),
@@ -69,14 +76,14 @@ export async function getRecapData(request: z.infer<typeof requestSchema>): Prom
       success: true,
       data: {
         through,
-        currency: wealth.accounts[0]?.currency ?? 'EUR',
+        currency,
+        worthCurrency,
+        otherCurrencyCount: period.filter((e) => e.currency !== currency).length,
         history: history.map(({ yearMonth, netWorth, estimated }) => ({ yearMonth, netWorth, estimated })),
-        // "You spent" means the user's own part of shared purchases.
-        entries: onlyMyShare(spending.entries).filter((e: SpendingEntry) => e.month <= through),
+        entries,
         split,
-        goals: goals
-          .filter((g) => !g.isArchived)
-          .map((g) => ({ name: g.name, emoji: g.emoji, percentComplete: calculateGoalProgress(g, cash, months).percentComplete })),
+        goals: plan.entries.filter((e) => !e.warning)
+          .map(({ goal, progress }) => ({ name: goal.name, emoji: goal.emoji, percentComplete: progress.percentComplete })),
       },
     };
   } catch (error) {

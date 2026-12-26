@@ -86,7 +86,7 @@ export interface OverviewData {
   /** The signed-in user, so the page can assemble the member's own slice at once. */
   userId: string;
   /** Real month-end net worth before this month (oldest first; may be empty). */
-  history: WealthHistoryMonth[];
+  historyByCurrency: Partial<Record<Currency, WealthHistoryMonth[]>>;
   /** Every wealth-projection input (required: any failed read fails the action). */
   wealth: WealthInputs;
   /** Month of the latest completed check-in, or null. */
@@ -110,7 +110,7 @@ export async function getOverviewData(...args: unknown[]): Promise<ApiResponse<O
     if (!noArgsSchema.safeParse(args).success) return { success: false, error: 'Invalid request' };
     const userId = session.user.id;
 
-    const [{ wealth, history }, lastSession, budgets, prefs, bankAttention] = await Promise.all([
+    const [{ wealth, historyByCurrency }, lastSession, budgets, prefs, bankAttention] = await Promise.all([
       gatherWealthWithHistory(userId),
       soft<ReconciliationSession | null>('check-in session', null, () => cachedGetLatestCompletedSession(userId)),
       soft('budgets', [] as Budget[], async () => {
@@ -128,7 +128,7 @@ export async function getOverviewData(...args: unknown[]): Promise<ApiResponse<O
       success: true,
       data: {
         userId,
-        history,
+        historyByCurrency,
         wealth,
         lastReconciledMonth: lastSession?.yearMonth ?? null,
         budgets,
@@ -274,7 +274,7 @@ async function computeHomeOutlook(userId: string): Promise<{ glance: HomeGlance 
   );
   const goalTargets = goals
     .filter((g) => !g.isArchived && g.trackingMethod === 'account-balance'
-      && g.linkedAccountId === primary.account.id && g.goalType !== 'spend')
+      && g.linkedAccountId === primary.account.id && g.currency === primary.account.currency && g.goalType !== 'spend')
     .map((g) => g.targetAmount);
 
   return {

@@ -45,7 +45,7 @@ beforeEach(() => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   vi.mocked(auth).mockResolvedValue({ user: { id: 'alex', email: 'alex@example.com', name: 'Alex', role: 'user' } } as any);
   vi.mocked(gatherWealthInputs).mockResolvedValue(wealth);
-  vi.mocked(gatherWealthWithHistory).mockResolvedValue({ wealth, history: [] });
+  vi.mocked(gatherWealthWithHistory).mockResolvedValue({ wealth, historyByCurrency: {} });
   vi.mocked(cachedGetGoals).mockResolvedValue([]);
   vi.mocked(cachedGetLatestCompletedSession).mockResolvedValue(null);
   vi.mocked(cachedGetUserPreferences).mockResolvedValue({ checkInRemindersEnabled: false } as never);
@@ -69,7 +69,7 @@ describe('getOverviewData', () => {
     const res = await getOverviewData();
     expect(res.success).toBe(true);
     expect(gatherWealthWithHistory).toHaveBeenCalledExactlyOnceWith('alex');
-    expect(res.data).toMatchObject({ userId: 'alex', history: [], wealth, lastReconciledMonth: '2026-08', checkInRemindersEnabled: false, budgets: [], bankAttention: [] });
+    expect(res.data).toMatchObject({ userId: 'alex', historyByCurrency: {}, wealth, lastReconciledMonth: '2026-08', checkInRemindersEnabled: false, budgets: [], bankAttention: [] });
   });
 
   it('fails as a whole, naming the part, when a required wealth read fails', async () => {
@@ -135,9 +135,10 @@ describe('getHomeData', () => {
   it('answers what is safe to spend and what is coming up from the bank-actualized month', async () => {
     const ym = format(new Date(), 'yyyy-MM');
     vi.mocked(cachedGetGoals).mockResolvedValue([
-      { trackingMethod: 'account-balance', linkedAccountId: 'main', targetAmount: 100, goalType: 'reserve' },
-      { trackingMethod: 'account-balance', linkedAccountId: 'other', targetAmount: 999, goalType: 'reserve' },
-      { trackingMethod: 'account-balance', linkedAccountId: 'main', targetAmount: 999, goalType: 'spend' },
+      { trackingMethod: 'account-balance', currency: 'EUR', linkedAccountId: 'main', targetAmount: 100, goalType: 'reserve' },
+      { trackingMethod: 'account-balance', currency: 'USD', linkedAccountId: 'main', targetAmount: 5000, goalType: 'reserve' },
+      { trackingMethod: 'account-balance', currency: 'EUR', linkedAccountId: 'other', targetAmount: 999, goalType: 'reserve' },
+      { trackingMethod: 'account-balance', currency: 'EUR', linkedAccountId: 'main', targetAmount: 999, goalType: 'spend' },
     ] as never);
     vi.mocked(cachedGetAccounts).mockResolvedValue([createMockAccount({ id: 'main', name: 'Everyday', startingDate: '2020-01' })]);
     vi.mocked(computeAccountProjection).mockResolvedValue({

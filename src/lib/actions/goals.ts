@@ -9,6 +9,7 @@ import {
   deleteGoal as dbDeleteGoal,
   addToGoal as dbAddToGoal,
   recordGoalMilestone as dbRecordGoalMilestone,
+  GoalValidationError,
 } from '@/lib/db/goals';
 import {
   cachedGetGoals,
@@ -16,34 +17,17 @@ import {
 } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
-import { idSchema } from '@/lib/schemas/id.schema';
+import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
 import type { ApiResponse, Goal, GoalMilestone, Deleted } from '@/types';
 
-// Server-side defense mirroring the client's `goalSchema` (`src/lib/schemas/goal.schema.ts`):
-// injectIntoCashflow requires a spend goal, an account-balance target, and a target date.
-function refineInjectIntoCashflow(
-  data: { goalType?: 'reserve' | 'spend'; targetDate?: string; trackingMethod?: 'account-balance' | 'net-worth' | 'manual'; injectIntoCashflow?: boolean },
-  ctx: z.RefinementCtx
-) {
-  if (data.injectIntoCashflow) {
-    if ((data.goalType ?? 'reserve') !== 'spend' || !data.targetDate || data.trackingMethod !== 'account-balance') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['injectIntoCashflow'],
-        message: 'Injecting into cashflow requires a spend goal tracked against an account balance with a target date',
-      });
-    }
-  }
-}
-
-const createGoalObjectSchema = z.object({
+const createGoalSchema = z.object({
   name: z.string().min(1, 'Name is required'),
   emoji: z.string().max(16).optional(),
   targetAmount: z.number().positive('Target amount must be positive'),
   currency: z.enum(CURRENCY_VALUES),
-  targetDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+  targetDate: yearMonthSchema.optional(),
   trackingMethod: z.enum(['account-balance', 'net-worth', 'manual']),
-  linkedAccountId: z.string().optional(),
+  linkedAccountId: idSchema.optional(),
   description: z.string().optional(),
   currentManualAmount: z.number().min(0).optional(),
   goalType: z.enum(['reserve', 'spend']).optional(),
@@ -51,15 +35,13 @@ const createGoalObjectSchema = z.object({
   injectIntoCashflow: z.boolean().optional(),
 });
 
-const createGoalSchema = createGoalObjectSchema.superRefine(refineInjectIntoCashflow);
-
 // `null` clears an optional field (React drops `undefined` on the way here).
-const updateGoalSchema = createGoalObjectSchema.partial().extend({
+const updateGoalSchema = createGoalSchema.partial().extend({
   isArchived: z.boolean().optional(),
   emoji: z.string().max(16).nullable().optional(),
   description: z.string().nullable().optional(),
-  targetDate: z.string().regex(/^\d{4}-\d{2}$/).nullable().optional(),
-}).superRefine((data, ctx) => refineInjectIntoCashflow({ ...data, targetDate: data.targetDate ?? undefined }, ctx));
+  targetDate: yearMonthSchema.nullable().optional(),
+});
 
 // ============================================================
 // GOALS ACTIONS
@@ -114,6 +96,7 @@ export async function createGoal(
     updateTag(`user:${session.user.id}:goals`);
     return { success: true, data: goal };
   } catch (error) {
+    if (error instanceof GoalValidationError) return { success: false, error: error.message };
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
@@ -133,7 +116,7 @@ export async function updateGoal(
     }
 
     const validated = clearNullsInPatch(updateGoalSchema.parse(data), ['emoji', 'description', 'targetDate']);
-    const goal = await dbUpdateGoal(session.user.id, goalId, validated);
+    const goal = await dbUpdateGoal(session.user.id, idSchema.parse(goalId), validated);
 
     if (!goal) {
       return { success: false, error: 'Goal not found' };
@@ -142,6 +125,7 @@ export async function updateGoal(
     updateTag(`user:${session.user.id}:goals`);
     return { success: true, data: goal };
   } catch (error) {
+    if (error instanceof GoalValidationError) return { success: false, error: error.message };
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
@@ -157,7 +141,9 @@ export async function deleteGoal(goalId: string): Promise<ApiResponse<Deleted>> 
       return { success: false, error: 'Unauthorized' };
     }
 
-    const undoId = await dbDeleteGoal(session.user.id, goalId);
+    const id = idSchema.safeParse(goalId);
+    if (!id.success) return { success: false, error: 'Goal not found' };
+    const undoId = await dbDeleteGoal(session.user.id, id.data);
     updateTag(`user:${session.user.id}:goals`);
     return { success: true, data: { undoId } };
   } catch (error) {

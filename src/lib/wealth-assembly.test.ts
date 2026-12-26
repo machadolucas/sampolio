@@ -6,7 +6,8 @@ import {
   describeCashBalance,
   pickBudgetBanner,
   summarizeCardCredit,
-  type WealthInputs,
+  type ScopedWealthInputs,
+  getWealthCurrencies, selectWealthCurrency,
 } from './wealth-assembly';
 import { snapshotEntityKey } from './latest-snapshots';
 import { addMonths, getCurrentYearMonth } from './projection';
@@ -21,10 +22,11 @@ import {
   createMockMortgageRate,
   createMockSharedMortgage,
   createMockSnapshot,
+  createMockReceivable,
 } from '@/test/mocks';
 import type { MonthlyProjection } from '@/types';
 
-function emptyInputs(overrides: Partial<WealthInputs> = {}): WealthInputs {
+function emptyInputs(overrides: Partial<ScopedWealthInputs> = {}): ScopedWealthInputs {
   return {
     accounts: [],
     investments: [],
@@ -38,7 +40,7 @@ function emptyInputs(overrides: Partial<WealthInputs> = {}): WealthInputs {
     cashProjections: {},
     mortgages: [],
     cardLiabilities: [],
-    splitNetCents: 0,
+    currency: 'EUR', splitNetCents: 0,
     ...overrides,
   };
 }
@@ -240,5 +242,46 @@ describe('describeCashBalance', () => {
     expect(describeCashBalance(account, {})).toEqual({ amount: 10, source: 'starting', asOf: '2026-01' });
     expect(describeCashBalance(account, withSnapshot({ source: 'manual' }))).toEqual({ amount: 42, source: 'check-in', asOf: '2026-05' });
     expect(describeCashBalance(account, withSnapshot({ source: 'bank-sync', balanceAsOf: '2026-05-20' }))).toEqual({ amount: 42, source: 'bank', asOf: '2026-05-20' });
+  });
+});
+
+describe('wealth currency selection', () => {
+  it('uses the first cash account then exposes every other position without changing currencies', () => {
+    const source = {
+      ...emptyInputs(),
+      accounts: [createMockAccount({ currency: 'USD', id: 'us' }), createMockAccount({ currency: 'EUR', id: 'eu' })],
+      investments: [createMockInvestment({ currency: 'AUD' })],
+      receivables: [createMockReceivable({ currency: 'BRL' })],
+      debts: [createMockDebt({ currency: 'DKK' })],
+      mortgages: [{ name: 'Home', inputs: {
+        mortgage: createMockSharedMortgage({ currency: 'CHF' }), rates: [], costs: [], extraPayments: [], snapshots: [], actuals: [],
+      } }],
+      cashProjections: {
+        eu: { monthly: [row('2026-09', 500)], retrospective: [] },
+        us: { monthly: [row('2026-09', 800)], retrospective: [] },
+      },
+      cardLiabilities: [{ currency: 'GBP' as const, linkId: 'card', name: 'Card', outstanding: 100, isEstimated: false, billShares: [] }],
+      splitNetByCurrency: { EUR: 100, GBP: -100, CAD: 650, SEK: 0 },
+    };
+    expect(getWealthCurrencies(source)).toEqual(['USD', 'EUR', 'AUD', 'BRL', 'DKK', 'GBP', 'CHF', 'CAD']);
+    const euros = selectWealthCurrency(source, 'EUR');
+    expect(euros).toMatchObject({
+      accounts: [{ id: 'eu' }], investments: [], receivables: [], debts: [], mortgages: [], cardLiabilities: [], splitNetCents: 100,
+    });
+    expect(Object.keys(euros.cashProjections)).toEqual(['eu']);
+    expect(assembleWealthProjection(euros, 'alex', getCurrentYearMonth()).months[0].splitNetTotal).toBe(1);
+    expect(selectWealthCurrency(source, 'CHF').mortgages).toHaveLength(1);
+    expect(selectWealthCurrency(source, 'BRL').receivables).toHaveLength(1);
+    expect(selectWealthCurrency(source, 'AUD').investments).toHaveLength(1);
+    expect(selectWealthCurrency(source, 'DKK').debts).toHaveLength(1);
+    const pounds = selectWealthCurrency(source, 'GBP');
+    expect(assembleWealthProjection(pounds, 'alex', getCurrentYearMonth()).months[0].netWorth).toBe(-101);
+    expect(source.accounts).toHaveLength(2);
+  });
+
+  it('shows a foreign-only position without creating an empty euro balance', () => {
+    const source = { ...emptyInputs(), splitNetByCurrency: {} };
+    expect(getWealthCurrencies(source)).toEqual(['EUR']);
+    expect(getWealthCurrencies({ ...source, splitNetByCurrency: { GBP: -300 } })).toEqual(['GBP']);
   });
 });

@@ -22,18 +22,16 @@ import {
   cachedGetLatestSnapshotsByEntity,
   cachedGetMortgagesForUser,
   cachedGetMortgageProjectionData,
-  cachedGetSplitGroupsForUser,
-  cachedGetSplitGroupSummary,
-  cachedGetSplitExpensesForMonth,
 } from '@/lib/db/cached';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { getCardLiabilities } from '@/lib/actions/bank';
-import { getMySplitNetBalance } from '@/lib/actions/split-groups';
+import { getSplitBalanceTimeline } from '@/lib/db/split-groups';
+import { format } from 'date-fns';
 import { calculateMortgageProjection } from '@/lib/mortgage-projection';
-import { addMonths, getCurrentYearMonth } from '@/lib/projection';
+import { addMonths } from '@/lib/projection';
 import { computeWealthHistory, WEALTH_HISTORY_MONTHS, type WealthHistoryMonth } from '@/lib/wealth-history';
-import type { ApiResponse, YearMonth } from '@/types';
-import type { CashProjectionSlice, WealthInputs, WealthMortgageInput } from '@/lib/wealth-assembly';
+import type { ApiResponse, Currency } from '@/types';
+import { getWealthCurrencies, selectWealthCurrency, type CashProjectionSlice, type WealthInputs, type WealthMortgageInput } from '@/lib/wealth-assembly';
 
 /** A required wealth input could not be read; `part` is user-presentable. */
 export class WealthInputError extends Error {
@@ -75,14 +73,31 @@ export async function gatherWealthInputs(
   userId: string,
   options: GatherWealthInputsOptions = {}
 ): Promise<WealthInputs> {
-  const [allAccounts, wealth, latestSnapshots, mortgages, cardLiabilities, splitNet] = await Promise.all([
+  return (await gatherInputs(userId, options, format(new Date(), 'yyyy-MM-dd'))).wealth;
+}
+
+function readBalances(userId: string, today: string, withHistory: boolean) {
+  if (withHistory) {
+    try {
+      return getSplitBalanceTimeline(userId, today, addMonths(today.slice(0, 7), -WEALTH_HISTORY_MONTHS));
+    } catch (error) {
+      // A damaged history must never turn a missing balance into zero. Only
+      // retain the current view if a separate current-only read succeeds.
+      console.error('Split history failed:', error);
+    }
+  }
+  return { currentCents: getSplitBalanceTimeline(userId, today).currentCents, closingCents: null };
+}
+
+async function gatherInputs(userId: string, options: GatherWealthInputsOptions, today: string) {
+  const [allAccounts, wealth, latestSnapshots, mortgages, cardLiabilities, split] = await Promise.all([
     requirePart('cash accounts', () => cachedGetAccounts(userId)),
     requirePart('investments, receivables and debts', () => cachedGetWealthData(userId)),
     requirePart('latest balances', () => cachedGetLatestSnapshotsByEntity(userId)),
     requirePart('shared mortgages', () => gatherMortgages(userId)),
     // Reused read actions (auth() is request-deduped) — their logic stays in one place.
     requirePart('credit cards', async () => unwrapPart('credit cards', await getCardLiabilities())),
-    requirePart('split balances', async () => unwrapPart('split balances', await getMySplitNetBalance())),
+    requirePart('split balances', async () => readBalances(userId, today, !!options.withRetrospectives)),
   ]);
 
   const accounts = allAccounts.filter((a) => !a.isArchived);
@@ -104,7 +119,7 @@ export async function gatherWealthInputs(
   const receivables = wealth.receivables.filter((r) => !r.isArchived);
   const debts = wealth.debts.filter((d) => !d.isArchived);
 
-  return {
+  const inputs: WealthInputs = {
     accounts,
     // Strip the embedded child arrays — they travel keyed by parent id below.
     investments: investments.map((i) => omit(i, 'contributions')),
@@ -118,98 +133,65 @@ export async function gatherWealthInputs(
     cashProjections: Object.fromEntries(projections),
     mortgages,
     cardLiabilities,
-    splitNetCents: splitNet.netCents,
+    splitNetByCurrency: split.currentCents,
   };
+  return { wealth: inputs, closingCents: split.closingCents };
 }
 
 /**
  * Overview's wealth inputs plus the real month-end history before the current
- * month. The history is an extra: a failure there is logged and yields [].
- * Only the primary account's retrospective travels to the client (Plan check);
- * the others are needed for the history alone.
+ * month. The history is an extra: a failure there is logged and omits unavailable series.
+ * Only the first active account per currency keeps its retrospective for
+ * Plan Check. All others contribute to their own currency's history here.
  */
-export async function gatherWealthWithHistory(
-  userId: string
-): Promise<{ wealth: WealthInputs; history: WealthHistoryMonth[] }> {
-  const wealth = await gatherWealthInputs(userId, { withRetrospectives: true });
-  let history: WealthHistoryMonth[] = [];
-  try {
-    const current = getCurrentYearMonth();
-    const [snapshots, splitNetByMonth] = await Promise.all([
-      cachedGetBalanceSnapshots(userId),
-      gatherSplitHistory(userId, current),
-    ]);
-    history = computeWealthHistory(
-      {
-        accounts: wealth.accounts,
-        investments: wealth.investments,
-        receivables: wealth.receivables,
-        receivableRepayments: wealth.repayments,
-        debts: wealth.debts,
-        snapshots,
-        retrospectives: Object.fromEntries(
-          wealth.accounts.map((a) => [a.id, wealth.cashProjections[a.id]?.retrospective ?? []])
-        ),
-        mortgages: wealth.mortgages.map(({ name, inputs }) => ({
-          name,
-          months: calculateMortgageProjection(inputs, addMonths(current, -1)),
-        })),
-        splitNetByMonth,
-        userId,
-      },
-      current
-    );
-  } catch (error) {
-    console.error('Wealth history failed:', error);
+export async function gatherWealthWithHistory(userId: string): Promise<{
+  wealth: WealthInputs;
+  historyByCurrency: Partial<Record<Currency, WealthHistoryMonth[]>>;
+}> {
+  const today = format(new Date(), 'yyyy-MM-dd');
+  const current = today.slice(0, 7);
+  const { wealth, closingCents } = await gatherInputs(userId, { withRetrospectives: true }, today);
+  const currencies = getWealthCurrencies(wealth);
+  const historyByCurrency: Partial<Record<Currency, WealthHistoryMonth[]>> = {};
+  if (closingCents) {
+    try {
+      const snapshots = await cachedGetBalanceSnapshots(userId);
+      for (const currency of currencies) {
+        const scope = selectWealthCurrency(wealth, currency);
+        const cents = closingCents[currency] ?? {};
+        historyByCurrency[currency] = computeWealthHistory({
+          accounts: scope.accounts,
+          investments: scope.investments,
+          receivables: scope.receivables,
+          receivableRepayments: scope.repayments,
+          debts: scope.debts,
+          snapshots,
+          retrospectives: Object.fromEntries(
+            scope.accounts.map((a) => [a.id, scope.cashProjections[a.id]?.retrospective ?? []])
+          ),
+          mortgages: scope.mortgages.map(({ name, inputs }) => ({
+            name, months: calculateMortgageProjection(inputs, addMonths(current, -1)),
+          })),
+          splitNetByMonth: Object.fromEntries(Object.entries(cents).map(([m, net]) => [m, net / 100])),
+          userId,
+        }, current);
+      }
+    } catch (error) {
+      console.error('Wealth history failed:', error);
+    }
   }
-  const primaryId = wealth.accounts[0]?.id;
+  const primaryIds = new Set(currencies.map((currency) => wealth.accounts.find((a) => a.currency === currency)?.id));
   return {
     wealth: {
       ...wealth,
       cashProjections: Object.fromEntries(
         Object.entries(wealth.cashProjections).map(([id, slice]) => [
-          id,
-          id === primaryId ? slice : { ...slice, retrospective: [] },
+          id, primaryIds.has(id) ? slice : { ...slice, retrospective: [] },
         ])
       ),
     },
-    history,
+    historyByCurrency,
   };
-}
-
-/** Rewind all-time Split balances to each past month end, including archived groups. */
-async function gatherSplitHistory(
-  userId: string,
-  current: YearMonth
-): Promise<Record<YearMonth, number>> {
-  const first = addMonths(current, -WEALTH_HISTORY_MONTHS);
-  const deltaByMonth = new Map<YearMonth, number>();
-  let netCents = 0;
-  for (const group of await cachedGetSplitGroupsForUser(userId)) {
-    if (!group.members.some((member) => member.userId === userId)) continue;
-    const summary = await cachedGetSplitGroupSummary(group.id);
-    netCents += summary.netByUserId[userId] ?? 0;
-
-    // The summary already contains everything through the first month end.
-    // Only later chunks need to be read, including current and future months.
-    const months = summary.monthsWithData.filter((month) => month > first);
-    const deltas = await Promise.all(months.map(async (month) => {
-      const rows = await cachedGetSplitExpensesForMonth(group.id, month);
-      return rows.reduce((sum, row) => sum + (row.netByUserId[userId] ?? 0), 0);
-    }));
-    months.forEach((month, index) => {
-      const delta = deltas[index];
-      if (month >= current) netCents -= delta;
-      else deltaByMonth.set(month, (deltaByMonth.get(month) ?? 0) + delta);
-    });
-  }
-
-  const history: Record<YearMonth, number> = {};
-  for (let month = addMonths(current, -1); month >= first; month = addMonths(month, -1)) {
-    history[month] = netCents / 100;
-    netCents -= deltaByMonth.get(month) ?? 0;
-  }
-  return history;
 }
 
 function omit<T extends object, K extends keyof T>(obj: T, ...keys: K[]): Omit<T, K> {

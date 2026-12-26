@@ -22,6 +22,7 @@ import type {
   CashBalance,
   Budget,
   CardLiability,
+  Currency,
   Debt,
   DebtExtraPayment,
   DebtReferenceRate,
@@ -65,7 +66,49 @@ export interface WealthInputs {
   cashProjections: Record<string, CashProjectionSlice>;
   mortgages: WealthMortgageInput[];
   cardLiabilities: CardLiability[];
+  /** Today's balance, including archived groups, in the ledger's own cents. */
+  splitNetByCurrency: Partial<Record<Currency, number>>;
+}
+
+/** Raw multi-currency inputs cannot be passed to the projection engine. */
+export interface ScopedWealthInputs extends Omit<WealthInputs, 'splitNetByCurrency'> {
+  currency: Currency;
   splitNetCents: number;
+}
+
+/** Keep the primary account first. An account is not required to hold a
+ * foreign investment, loan, credit card, mortgage or open Split balance. */
+export function getWealthCurrencies(inputs: WealthInputs): Currency[] {
+  const currencies = new Set<Currency>();
+  for (const list of [inputs.accounts, inputs.investments, inputs.receivables, inputs.debts, inputs.cardLiabilities]) {
+    for (const item of list) currencies.add(item.currency);
+  }
+  for (const { inputs: { mortgage } } of inputs.mortgages) currencies.add(mortgage.currency);
+  for (const [currency, cents] of Object.entries(inputs.splitNetByCurrency)) {
+    if (cents) currencies.add(currency as Currency);
+  }
+  return currencies.size ? [...currencies] : ['EUR'];
+}
+
+/** Filter before any arithmetic. Child records are looked up only by the
+ * parent's id. Limit projections too, including extra linked accounts. */
+export function selectWealthCurrency(inputs: WealthInputs, currency: Currency): ScopedWealthInputs {
+  const matches = (item: { currency: Currency }) => item.currency === currency;
+  const accounts = inputs.accounts.filter(matches);
+  const { splitNetByCurrency, ...rest } = inputs;
+  return {
+    ...rest,
+    currency,
+    accounts,
+    cashProjections: Object.fromEntries(accounts.flatMap(({ id }) =>
+      inputs.cashProjections[id] ? [[id, inputs.cashProjections[id]]] : [])),
+    investments: inputs.investments.filter(matches),
+    receivables: inputs.receivables.filter(matches),
+    debts: inputs.debts.filter(matches),
+    mortgages: inputs.mortgages.filter(({ inputs: { mortgage } }) => matches(mortgage)),
+    cardLiabilities: inputs.cardLiabilities.filter(matches),
+    splitNetCents: splitNetByCurrency[currency] ?? 0,
+  };
 }
 
 export interface WealthAssembly {
@@ -82,14 +125,14 @@ function toMap<T>(record: Record<string, T>): Map<string, T> {
   return new Map(Object.entries(record));
 }
 
-function snapshotMap(inputs: WealthInputs, type: 'investment' | 'receivable' | 'debt', ids: string[]) {
+function snapshotMap(inputs: ScopedWealthInputs, type: 'investment' | 'receivable' | 'debt', ids: string[]) {
   return new Map<string, BalanceSnapshot | null>(
     ids.map((id) => [id, inputs.latestSnapshots[snapshotEntityKey(type, id)] ?? null])
   );
 }
 
 /** The engine's input shape, minus the mortgage series (added by `assembleWealthProjection`). */
-export function buildWealthProjectionData(inputs: WealthInputs, currentUserId: string | undefined): WealthProjectionData {
+export function buildWealthProjectionData(inputs: ScopedWealthInputs, currentUserId: string | undefined): WealthProjectionData {
   return {
     cashAccounts: inputs.accounts,
     cashProjections: new Map(
@@ -113,12 +156,21 @@ export function buildWealthProjectionData(inputs: WealthInputs, currentUserId: s
   };
 }
 
+/** Reminders apply to all mortgages even when viewing another currency. */
+export function getEuriborDue(mortgages: WealthMortgageInput[], now: Date): WealthAssembly['euriborDue'] {
+  for (const { name, inputs } of mortgages) {
+    const due = isEuriborUpdateDue(inputs.mortgage, inputs.rates, now);
+    if (due.due) return { name, lastResetDate: due.lastResetDate };
+  }
+  return null;
+}
+
 /**
  * Project mortgages to the wealth horizon, fold them in, and run the wealth
  * engine from `startDate` (the current month).
  */
 export function assembleWealthProjection(
-  inputs: WealthInputs,
+  inputs: ScopedWealthInputs,
   currentUserId: string | undefined,
   startDate: YearMonth,
   horizonMonths = 60,
@@ -127,12 +179,10 @@ export function assembleWealthProjection(
   const data = buildWealthProjectionData(inputs, currentUserId);
   const endDate = getLatestEndDate(data, horizonMonths);
 
-  let euriborDue: WealthAssembly['euriborDue'] = null;
+  const euriborDue = getEuriborDue(inputs.mortgages, now);
   for (const { name, inputs: m } of inputs.mortgages) {
     data.mortgageProjections!.push(calculateMortgageProjection(m, endDate));
     data.mortgageNames!.push(name);
-    const due = isEuriborUpdateDue(m.mortgage, m.rates, now);
-    if (due.due && !euriborDue) euriborDue = { name, lastResetDate: due.lastResetDate };
   }
 
   const months = calculateWealthProjection(data, startDate, endDate);

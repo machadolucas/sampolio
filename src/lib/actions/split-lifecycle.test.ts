@@ -8,10 +8,10 @@ vi.mock('next/cache', () => ({ cacheTag: vi.fn(), cacheLife: vi.fn(), updateTag:
 vi.mock('@/lib/split-notify', async (original) => ({ ...(await original<object>()), notifySplitActivity: vi.fn() }));
 
 import { closeDb } from '@/lib/db/sqlite/client';
-import { addExpense, createSplitGroup, getAllExpenses, getSplitGroupById, getSplitGroupSummary, updateSplitGroup as dbUpdate } from '@/lib/db/split-groups';
+import { addExpense, createSplitGroup, getAllExpenses, getSplitGroupById, getSplitGroupSummary, getSplitBalanceTimeline, updateSplitGroup as dbUpdate } from '@/lib/db/split-groups';
 import { getSplitGroupPage, getSplitListData } from './split-page';
 import {
-  catchUpGroupRecurrences, createSplitExpense, deleteSplitExpense, deleteSplitGroup, getMySplitNetBalance,
+  catchUpGroupRecurrences, createSplitExpense, deleteSplitExpense, deleteSplitGroup,
   recordSettleUp, updateSplitExpense, updateSplitGroup, updateSplitPayment,
 } from './split-groups';
 import type { SplitExpenseItem, SplitPayment } from '@/types';
@@ -63,9 +63,9 @@ describe('archiving a group', () => {
         split: { paidByUserId: 'alex', splitMode: 'equal' }, lastGeneratedThrough: '2026-06-05', createdAt: '', updatedAt: '',
       }],
     } as Parameters<typeof dbUpdate>[1], 'alex');
-    const before = (await getMySplitNetBalance()).data!.netCents;
+    const before = getSplitBalanceTimeline(h.userId, '2026-12-01').currentCents.EUR;
     expect((await updateSplitGroup(group.id, { isArchived: true })).success).toBe(true);
-    expect((await getMySplitNetBalance()).data!.netCents).toBe(before);
+    expect(getSplitBalanceTimeline(h.userId, '2026-12-01').currentCents.EUR).toBe(before);
     expect((await pay(group.id)).error).toMatch(/archived/);
     expect((await createSplitExpense(group.id, { title: 'x', category: 'General', amountCents: 100, date: '2026-12-01', split: { paidByUserId: 'alex', splitMode: 'equal' } } as Parameters<typeof createSplitExpense>[1])).error).toMatch(/archived/);
     expect((await catchUpGroupRecurrences(group.id)).data).toEqual({ generated: 0, changed: false });

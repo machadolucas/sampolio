@@ -364,26 +364,6 @@ export async function getSplitActivity(limit = 20, groupId?: string): Promise<Ap
   }
 }
 
-/** Logged-in user's net split balance across all groups, in cents (for Overview KPIs). */
-export async function getMySplitNetBalance(): Promise<ApiResponse<{ netCents: number }>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const userId = session.user.id;
-    // Archiving hides a group; it doesn't forgive what is still owed in it.
-    const groups = await cachedGetSplitGroupsForUser(userId);
-    let netCents = 0;
-    for (const g of groups) {
-      const summary = await cachedGetSplitGroupSummary(g.id);
-      netCents += summary.netByUserId[userId] ?? 0;
-    }
-    return { success: true, data: { netCents } };
-  } catch (error) {
-    console.error('Get split net balance error:', error);
-    return { success: false, error: 'Failed to compute split balance' };
-  }
-}
-
 /** How the viewer would name whoever added an entry; undefined once that person left the group. */
 function addedByFor(row: SplitExpense, group: SplitGroup, viewerId: string): string | undefined {
   if (row.createdByUserId === viewerId) return 'you';

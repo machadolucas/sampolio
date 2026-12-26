@@ -13,7 +13,7 @@ const saving = (from: number, perMonth: number): MonthlyProjection[] =>
 const wealth = {
   accounts: [{ id: 'acc', isArchived: false, currency: 'EUR', startingBalance: 1000, startingDate: START }],
   investments: [], receivables: [], debts: [], contributions: {}, repayments: {}, referenceRates: {}, extraPayments: {},
-  latestSnapshots: {}, cashProjections: { acc: { monthly: saving(1000, 100), retrospective: [] } }, mortgages: [], cardLiabilities: [], splitNetCents: 0,
+  latestSnapshots: {}, cashProjections: { acc: { monthly: saving(1000, 100), retrospective: [] } }, mortgages: [], cardLiabilities: [], splitNetByCurrency: {},
 } as unknown as WealthInputs;
 const goal = (over: Partial<Goal>): Goal => ({
   id: 'g', userId: 'alex', name: 'Holiday', targetAmount: 2000, currency: 'EUR', trackingMethod: 'account-balance', linkedAccountId: 'acc',

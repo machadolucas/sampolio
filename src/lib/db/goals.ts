@@ -1,19 +1,48 @@
 import { v4 as uuidv4 } from 'uuid';
 import type {
+  FinancialAccount,
   Goal,
   GoalMilestone,
   CreateGoalRequest,
   UpdateGoalRequest,
 } from '@/types';
+import { isSafeId, isYearMonth } from '@/lib/safe-id';
 import { assertSafeId } from './encryption';
-import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
-import { goal as goalTable } from './sqlite/schema';
+import { finAccount, goal as goalTable } from './sqlite/schema';
 
 const goalKey = (userId: string, goalId: string) => ({
   userId: assertSafeId(userId, 'userId'),
   id: assertSafeId(goalId),
 });
+
+export class GoalValidationError extends Error {}
+
+function assertTargetMonth(month: string | undefined): void {
+  if (month !== undefined && !isYearMonth(month)) {
+    throw new GoalValidationError('Choose a valid target month.');
+  }
+}
+
+function validateActiveGoal(userId: string, goal: Goal): void {
+  assertTargetMonth(goal.targetDate);
+  if (goal.injectIntoCashflow && (
+    goal.goalType !== 'spend' || goal.trackingMethod !== 'account-balance' || !goal.targetDate
+  )) {
+    throw new GoalValidationError('Injecting into cashflow requires a spend goal tracked against an account balance with a target date.');
+  }
+  if (goal.trackingMethod !== 'account-balance') return;
+
+  if (!isSafeId(goal.linkedAccountId)) {
+    throw new GoalValidationError('Choose an account for this goal.');
+  }
+  const account = getDoc<FinancialAccount>(finAccount, { userId, id: goal.linkedAccountId });
+  if (!account) throw new GoalValidationError('Choose an account you own for this goal.');
+  if (account.currency !== goal.currency) {
+    throw new GoalValidationError('Choose an account in the goal’s currency or change the goal currency.');
+  }
+}
 
 // ============================================================
 // GOALS CRUD
@@ -53,9 +82,12 @@ export async function createGoal(userId: string, data: CreateGoalRequest): Promi
     updatedAt: now,
   };
 
-  putDoc(goalTable, goalKey(userId, id), goal);
-
-  return goal;
+  return inTx(() => {
+    const key = goalKey(userId, id);
+    validateActiveGoal(key.userId, goal);
+    putDoc(goalTable, key, goal);
+    return goal;
+  });
 }
 
 export async function updateGoal(
@@ -64,7 +96,8 @@ export async function updateGoal(
   updates: UpdateGoalRequest
 ): Promise<Goal | null> {
   return inTx(() => {
-    const goal = getDoc<Goal>(goalTable, goalKey(userId, goalId));
+    const key = goalKey(userId, goalId);
+    const goal = getDoc<Goal>(goalTable, key);
     if (!goal) {
       return null;
     }
@@ -78,7 +111,10 @@ export async function updateGoal(
       updatedAt: new Date().toISOString(),
     };
 
-    putDoc(goalTable, goalKey(userId, goalId), updatedGoal);
+    // Let an invalid legacy goal be archived and repaired before reactivation.
+    if (updatedGoal.isArchived) assertTargetMonth(updates.targetDate);
+    else validateActiveGoal(key.userId, updatedGoal);
+    putDoc(goalTable, key, updatedGoal);
     return updatedGoal;
   });
 }

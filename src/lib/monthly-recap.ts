@@ -4,7 +4,7 @@
  * left out; `null` means there isn't enough to tell a story.
  */
 
-import { formatCents, formatYearMonth } from '@/lib/constants';
+import { formatCents, formatCurrency, formatYearMonth } from '@/lib/constants';
 import { addMonths } from '@/lib/projection';
 import { totalsByCategory, totalsByMerchant, typicalByCategory, UNCATEGORIZED, type SpendingEntry } from '@/lib/spending';
 import type { Currency, YearMonth } from '@/types';
@@ -29,6 +29,10 @@ export interface Recap {
 }
 
 export interface RecapInput {
+  /** Personal purchases and the primary account's net worth can use different currencies. */
+  currency: Currency;
+  worthCurrency: Currency;
+  otherCurrencyCount: number;
   /** Month-end net worth, any order. */
   history: readonly { yearMonth: YearMonth; netWorth: number; estimated: boolean }[];
   /** Purchases, covering the period and the months to compare with. */
@@ -51,14 +55,15 @@ function netWorthCard(input: RecapInput, from: YearMonth, to: YearMonth, span: s
   const start = at(from);
   const end = at(to);
   if (!start || !end) return null;
+  const money = input.worthCurrency === input.currency ? input.money : (n: number) => formatCurrency(n, input.worthCurrency);
   const change = end.netWorth - start.netWorth;
   const flat = Math.abs(change) < 1;
   return {
     kind: 'net-worth',
     emoji: flat ? '⚖️' : change > 0 ? '📈' : '📉',
-    title: 'Net worth',
-    headline: flat ? 'No change' : `${change > 0 ? '+' : ''}${input.money(change)}`,
-    detail: `You ended ${span} with ${input.money(end.netWorth)}.`,
+    title: `Net worth · ${input.worthCurrency}`,
+    headline: flat ? 'No change' : `${change > 0 ? '+' : ''}${money(change)}`,
+    detail: `You ended ${span} with ${money(end.netWorth)}.`,
     tone: flat ? 'neutral' : change > 0 ? 'good' : 'bad',
   };
 }
@@ -69,7 +74,7 @@ function goalsCard(input: RecapInput): RecapCard | null {
     .sort((a, b) => b.percentComplete - a.percentComplete);
   if (reached.length > 0) {
     return {
-      kind: 'goals', emoji: '🎉', title: 'Goals',
+      kind: 'goals', emoji: '🎉', title: 'Goals now',
       headline: reached.length === 1 ? `${reached[0].name}: reached!` : `${reached.length} goals reached`,
       detail: open[0] ? `Next up: ${open[0].name}, ${Math.floor(open[0].percentComplete)}% there.` : 'Time to set a new one?',
       tone: 'good',
@@ -77,7 +82,7 @@ function goalsCard(input: RecapInput): RecapCard | null {
   }
   if (!open[0]) return null;
   return {
-    kind: 'goals', emoji: open[0].emoji || '🎯', title: 'Goals',
+    kind: 'goals', emoji: open[0].emoji || '🎯', title: 'Goals now',
     headline: `${open[0].name}: ${Math.floor(open[0].percentComplete)}%`,
     detail: open.length > 1 ? `Your closest of ${open.length} goals.` : 'Every bit counts.',
     tone: 'neutral',
@@ -85,14 +90,18 @@ function goalsCard(input: RecapInput): RecapCard | null {
 }
 
 function splitCard(input: RecapInput): RecapCard | null {
-  const rows = input.split?.filter((s) => s.spentCents > 0).map((s) => {
+  const rows = input.split?.filter((s) => s.spentCents > 0 || s.netCents !== 0).map((s) => {
     const money = (cents: number) => formatCents(cents, s.currency);
+    const position = s.netCents < 0 ? `At month end you owed ${money(-s.netCents)} net.`
+      : s.netCents > 0 ? `At month end you were owed ${money(s.netCents)} net.`
+        : 'Your month-end net was zero.';
+    if (!s.spentCents) return { currency: s.currency, spent: 'No new expenses', detail: position };
     const paid = s.unknownPaidCents > 0
       ? `Recorded as paid by you ${money(s.paidByMeCents)}. Payer unknown for ${money(s.unknownPaidCents)}.`
       : `You paid ${pct(s.paidByMeCents, s.spentCents)} of it.`;
     return {
       currency: s.currency, spent: money(s.spentCents),
-      detail: `${paid} Your month-end net was ${money(s.netCents)}.`,
+      detail: `${paid} ${position}`,
     };
   });
   if (!rows?.length) return null;
@@ -129,7 +138,7 @@ export function buildMonthlyRecap(month: YearMonth, input: RecapInput): Recap | 
     ? {
         kind: 'top-category', emoji: '🛒', title: 'Biggest category',
         headline: `${top.category}: ${money(top.total)}`,
-        detail: `${pct(top.total, spent)} of what you spent.${usualTop ? ` Usually it's about ${money(usualTop)}.` : ''}`,
+        detail: `${pct(top.total, spent)} of categorized ${input.currency} purchases.${usualTop ? ` Usually it's about ${money(usualTop)}.` : ''}`,
         tone: 'neutral',
       }
     : null;
@@ -184,7 +193,7 @@ export function buildYearRecap(year: number, through: YearMonth, input: RecapInp
       ? {
           kind: 'top-category', emoji: '🛒', title: 'Biggest category',
           headline: `${totals[0].category}: ${money(totals[0].total)}`,
-          detail: `${pct(totals[0].total, spent)} of the ${money(spent)} you spent.`, tone: 'neutral',
+          detail: `${pct(totals[0].total, spent)} of ${money(spent)} in categorized ${input.currency} purchases.`, tone: 'neutral',
         }
       : null,
     visits && visits.count >= 3

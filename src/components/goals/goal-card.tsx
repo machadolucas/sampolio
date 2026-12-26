@@ -59,10 +59,12 @@ export function GoalCard({
   onToggleArchive: () => void;
   onDelete: () => void;
 }) {
-  const tag = progressTag(goal, progress);
+  const tag = warning && !goal.isArchived
+    ? { value: "Review", severity: "warning" as const }
+    : progressTag(goal, progress);
   const percent = Math.round(progress.percentComplete);
   const goalType = goal.goalType ?? "reserve";
-  const injects = goalType === "spend" && !!goal.injectIntoCashflow;
+  const injects = !warning && goalType === "spend" && !!goal.injectIntoCashflow && !goal.isArchived;
 
   return (
     <div
@@ -100,7 +102,7 @@ export function GoalCard({
       </div>
 
       <p className="text-sm text-muted-foreground mt-1">
-        {TRACKING_LABELS[goal.trackingMethod]}
+        {TRACKING_LABELS[goal.trackingMethod]} · {goal.currency}
         {goal.targetDate && <> · by {formatYearMonth(goal.targetDate)}</>}
       </p>
       {goal.description && (
@@ -109,7 +111,9 @@ export function GoalCard({
         </p>
       )}
 
-      <div className="mt-3">
+      {warning ? (
+        <p className="mt-3 text-sm font-medium">Target {formatCurrency(goal.targetAmount, goal.currency)}</p>
+      ) : <div className="mt-3">
         <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm mb-1">
           <span className="font-medium">
             {formatCurrency(progress.currentAmount, goal.currency)}
@@ -131,7 +135,7 @@ export function GoalCard({
             </span>
           ))}
         </div>
-      </div>
+      </div>}
 
       {plan && plan.competingGoalIds.length > 0 && (
         <p className="text-xs text-muted-foreground mt-2">
@@ -141,7 +145,7 @@ export function GoalCard({
       )}
 
       {warning ? (
-        <p className="text-xs mt-2 text-amber-500">{warning}</p>
+        <p className="text-xs mt-2 text-amber-800 dark:text-amber-300">{warning}</p>
       ) : progress.projectedDate ? (
         <p className="text-xs text-muted-foreground mt-2">
           Projected to reach the target in{" "}
@@ -149,7 +153,7 @@ export function GoalCard({
         </p>
       ) : goal.trackingMethod !== "manual" && progress.percentComplete < 100 ? (
         <p
-          className={`text-xs mt-2 ${goal.targetDate && !progress.onTrack ? "text-amber-500" : "text-muted-foreground"}`}
+          className={`text-xs mt-2 ${goal.targetDate && !progress.onTrack ? "text-amber-800 dark:text-amber-300" : "text-muted-foreground"}`}
         >
           Not reached within the projection horizon.
         </p>

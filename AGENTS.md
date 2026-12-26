@@ -138,7 +138,7 @@ enter the bill once. Their expected reimbursements remain cash income.
 Injected mortgage/budget/card/goal/trip lines are
 read-only. Scenarios reuse the same gathered inputs and are never persisted.
 
-Split receipt and recurring rule edits preserve the saved allocation unless explicitly changed. Review historical charges and removals before saving a rule. Keep Split reporting by currency and never infer who paid from net balances.
+Split receipt and recurring rule edits preserve the saved allocation unless explicitly changed. Review historical charges and removals before saving a rule. Keep Split reports, wealth and goal funding pools separate by currency. Never infer who paid from net balances.
 Shared mortgage, Budgets, Goals, Trips, Split, avatars, and self-service have
 their authoritative references in `docs/features.md`, `docs/mortgage.md`, and
 the nested action/component/DB guides. Do not duplicate their mechanics here.

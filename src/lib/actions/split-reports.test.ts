@@ -6,11 +6,11 @@ vi.mock('@/lib/auth', () => ({ auth: async () => viewer.id ? { user: { id: viewe
 vi.mock('@/lib/cache-tags', () => ({ updateTag: vi.fn() }));
 vi.mock('next/cache', () => ({ cacheTag: vi.fn(), cacheLife: vi.fn(), updateTag: vi.fn() }));
 vi.mock('@/lib/wealth-inputs', () => ({
-  gatherWealthWithHistory: async () => ({ wealth: { accounts: [{ currency: 'EUR' }], cashProjections: {} }, history: [] }),
+  gatherWealthWithHistory: async () => ({ wealth: { accounts: [{ currency: 'EUR' }], cashProjections: {} }, historyByCurrency: {} }),
   WealthInputError: class extends Error {},
 }));
-vi.mock('@/lib/wealth-assembly', () => ({ assembleWealthProjection: () => ({ months: [] }) }));
-vi.mock('@/lib/spending-inputs', () => ({ gatherSpending: async () => ({ entries: [] }) }));
+vi.mock('@/lib/wealth-assembly', () => ({ getWealthCurrencies: () => ['EUR'], assembleWealthProjection: () => ({ months: [] }) }));
+vi.mock('@/lib/spending-inputs', () => ({ gatherSpending: vi.fn(async () => ({ entries: [] })) }));
 vi.mock('@/lib/db/split-groups', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/db/split-groups')>();
   return { ...actual, getSplitReportWindow: vi.fn(actual.getSplitReportWindow) };
@@ -30,6 +30,7 @@ import { addExpense, createSplitGroup, updateSplitGroup, getSplitNetAfterMonth, 
 import { getMySplitGroups, getSplitActivity, getSplitInsights } from './split-groups';
 import { getSplitGroupPage, getSplitListData } from './split-page';
 import { getRecapData } from './recap';
+import { gatherSpending } from '@/lib/spending-inputs';
 import type { Currency, SplitGroup } from '@/types';
 
 let tmp: ReturnType<typeof useTempDataDir>;
@@ -113,6 +114,19 @@ describe('period and currency boundaries in Split reports', () => {
     vi.clearAllMocks();
     expect((await getRecapData({ kind: 'year', year: 2025 })).data?.split).toBeNull();
     expect(cachedGetSplitGroupsForUser).not.toHaveBeenCalled();
+  });
+
+  it('compares only purchases in the period’s most frequent currency across all baseline months', async () => {
+    const purchase = (currency: Currency, month: string, amount: number) => ({ currency, month, amount, category: 'Dining out' });
+    vi.mocked(gatherSpending).mockResolvedValueOnce({
+      entries: [
+        purchase('USD', '2026-02', 20), purchase('EUR', '2026-02', 500), purchase('USD', '2026-02', 15),
+        purchase('USD', '2026-01', 10), ...Array.from({ length: 5 }, () => purchase('EUR', '2026-01', 900)),
+      ],
+    } as Awaited<ReturnType<typeof gatherSpending>>);
+    const { data } = await getRecapData({ kind: 'month', month: '2026-02' });
+    expect(data).toMatchObject({ currency: 'USD', worthCurrency: 'EUR', otherCurrencyCount: 1 });
+    expect(data?.entries.map((e) => e.amount)).toEqual([20, 15, 10]);
   });
 
   it('returns a retryable chart failure or a failed group list without publishing partial figures', async () => {

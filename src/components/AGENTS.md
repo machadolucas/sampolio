@@ -62,9 +62,9 @@ Trip/project budget UI (`budget-card.tsx` is a `next/link` to `/budgets/{id}`; `
 Split-group UI (Splitwise replacement): quick-add sheet (amount field first + autofocused), expense/settle/recurrence/import dialogs, activity feed, shared history search and filter controls (matching rules in `docs/features.md` §1), category icons, `group-period-card.tsx` — the detail page's "Last 30 days" insights card (default-open `.collapse-grid` details with two CSS mini-treemaps — "By category" on `getCategoryColor`, "Who paid" on `getAvatarColor`, rects from the pure `computeTreemapLayout` in `src/lib/treemap-layout.ts`; each is `role="img"` labelled with names+percentages, money in legends/tooltips only — plus top expenses / `describeGroupPeriod` sentences; pure math in `computeGroupPeriodInsights`, deliberately no ECharts import) — and `bank-link-details-dialog.tsx` — display-only dialog for a linked bank transaction the viewer has no copy of (member, bank, date, amount, counterparty; never an IBAN). Expense rows open the editor from their main button and expose a separate row menu; payment rows open the menu. Titles wrap at every breakpoint. Quick-add and expense editor actions stay in persistent footers. The editor delegates confirmation and deletion to optional `onDelete(): Promise<boolean>`, closes only on true, and restores Delete focus after a cancelled or failed attempt once re-enabled. Split workflows and deletion reconciliation are in `docs/features.md` §1.
 
 ### `goals/`
-Financial goal UI (rendered by `/goals`):
+Financial goals use `planGoals` per currency. A goal with a missing or mismatched account shows a review message instead of progress or milestones.
 - `goal-card.tsx` — Progress bar, on-track/behind/achieved tag, projected reach date, edit/archive/delete actions.
-- `goal-dialog.tsx` — Create/edit dialog (RHF + `zodResolver(goalSchema)`); conditional fields per tracking method (account dropdown / manual amount).
+- `goal-dialog.tsx` — Create/edit dialog (RHF + `zodResolver(goalSchema)`); account choices show their currency. A filled target keeps its denomination until the user accepts a change and reviews the amount.
 
 ### `trips/`
 Trip per-diem UI (rendered as the Trips section of the merged `/budgets` page; `/trips` redirects there):

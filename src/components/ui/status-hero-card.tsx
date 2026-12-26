@@ -86,6 +86,7 @@ export function StatusHeroCard({
                     <h2 className="text-xl font-semibold text-foreground">
                         Hi {firstName}, here&apos;s your {monthName} overview
                     </h2>
+                    {summary && <p className="text-sm text-muted-foreground">Cash accounts · {currency}</p>}
                     <p className={`text-lg mt-1 ${colors.text} font-medium`}>
                         {summaryText}
                     </p>

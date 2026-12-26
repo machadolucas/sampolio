@@ -113,6 +113,7 @@ async function seed() {
   );
   // Additional synthetic accounts make all admin pagination sizes meaningful.
   let bankUserId = "";
+  let currencyPeer = "";
   for (let index = 1; index <= 10; index++) {
     const extra = await createUser(
       `sam${index}@example.com`,
@@ -120,6 +121,29 @@ async function seed() {
       `Sam ${String(index).padStart(2, "0")}`,
     );
     if (index === 1) bankUserId = extra.id;
+    if (index === 2) currencyPeer = extra.id;
+    if (index === 3) {
+      await updateUserPreferences(extra.id, { hasCompletedOnboarding: true, displayMode: "advanced", checkInRemindersEnabled: false });
+      for (const [currency, startingBalance] of [["USD", 240], ["EUR", 1000]] as const) {
+        await createAccount(extra.id, {
+          name: `Everyday ${currency}`, currency, startingBalance, startingDate: start, planningHorizonMonths: 24,
+        });
+        await createGoal(extra.id, { name: `${currency} target`, currency, trackingMethod: "net-worth", targetAmount: 2000 });
+      }
+      const creator = { userId: extra.id, name: extra.name, email: extra.email };
+      for (const [currency, cents] of [["EUR", 1300], ["USD", -1300], ["GBP", 5200]] as const) {
+        const group = await createSplitGroup(creator, { name: `Shared ${currency}`, currency }, [
+          { userId: currencyPeer, name: "Sam", email: "sam2@example.com", role: "member" },
+        ]);
+        for (const [date, net] of [[today, cents], [format(addDays(now, 1), "yyyy-MM-dd"), 5000]] as const) {
+          await addExpense(group.id, {
+            id: uuidv4(), groupId: group.id, kind: "expense", title: "Test lunch", category: "Other", date,
+            currency, amountCents: Math.abs(net * 2), netByUserId: { [extra.id]: net, [currencyPeer]: -net },
+            source: "manual", createdByUserId: extra.id, createdAt: timestamp, updatedAt: timestamp,
+          });
+        }
+      }
+    }
     if (process.env.SAMPOLIO_FIXTURE_DELETE === "1" && index >= 4 && index <= 6) {
       await createBankConnection(extra.id, { aspspName: "Synthetic deletion bank", aspspCountry: "FI" });
       await updateUserPreferences(extra.id, { hasCompletedOnboarding: true });

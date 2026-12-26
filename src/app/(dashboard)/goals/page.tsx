@@ -10,8 +10,8 @@ import { MdAdd, MdErrorOutline, MdFlag } from 'react-icons/md';
 import { useToast } from '@/components/providers/toast-provider';
 import { updateGoal, deleteGoal } from '@/lib/actions/goals';
 import { getGoalsPageData } from '@/lib/actions/dashboard-data';
-import { calculateGoalProgress, computeGoalPlan } from '@/lib/goal-utils';
-import { assembleWealthProjection } from '@/lib/wealth-assembly';
+import { planGoals, type GoalPlan } from '@/lib/goal-plan';
+import { getCurrentYearMonth } from '@/lib/projection';
 import { AlertBanner } from '@/components/ui/alert-banner';
 import { PageHeader } from '@/components/ui/page-header';
 import { GoalCard } from '@/components/goals/goal-card';
@@ -19,7 +19,7 @@ import { AddMoneyDialog } from '@/components/goals/add-money-dialog';
 import { useGoalMilestones } from '@/lib/hooks/use-goal-milestones';
 import { useHighlightParam } from '@/lib/hooks/use-highlight-param';
 import { GoalDialog } from '@/components/goals/goal-dialog';
-import type { FinancialAccount, Goal, MonthlyProjection, WealthProjectionMonth } from '@/types';
+import type { FinancialAccount, Goal } from '@/types';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 
@@ -40,16 +40,14 @@ function GoalsPageInner() {
   const announceDeleted = useUndoToast();
 
   const [isLoading, setIsLoading] = useState(true);
-  const [goals, setGoals] = useState<Goal[]>([]);
+  const [goalPlan, setGoalPlan] = useState<GoalPlan>({ entries: [], archived: [] });
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
-  const [cashProjections, setCashProjections] = useState<Map<string, MonthlyProjection[]>>(new Map());
-  const [wealthMonths, setWealthMonths] = useState<WealthProjectionMonth[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const goalList = useRef<HTMLDivElement>(null);
   const [addingTo, setAddingTo] = useState<Goal | null>(null);
-  const hasLoadedOnce = useRef(false);
+  const latest = useRef(0);
   // True once any load succeeded — a failed FIRST load must not render the
   // "Set your first goal" empty state as if the user had no goals.
   const [hasLoadedData, setHasLoadedData] = useState(false);
@@ -57,86 +55,53 @@ function GoalsPageInner() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const fetchData = useCallback(async () => {
-    if (!hasLoadedOnce.current) setIsLoading(true);
+    const request = ++latest.current;
     try {
       // One aggregate read: goals + accounts + (when any goal needs them) the
       // wealth inputs, whose per-account projections also serve the
       // account-balance goals — each projection is computed exactly once.
       const res = await getGoalsPageData();
+      if (request !== latest.current) return;
       if (!res.success || !res.data) {
         // Keep whatever loaded last; never fall back to an empty "no goals" state.
         setLoadError(res.error || "Couldn't load your goals. Try again.");
         return;
       }
       const { userId, goals: loadedGoals, accounts: loadedAccounts, wealth } = res.data;
-      setGoals(loadedGoals);
+      const plan = planGoals(loadedGoals, wealth, userId, getCurrentYearMonth(), loadedAccounts);
+      setGoalPlan(plan);
       setAccounts(loadedAccounts);
-
-      // Projections only for the accounts goals actually track.
-      const linkedAccountIds = new Set(
-        loadedGoals
-          .filter((g) => !g.isArchived && g.trackingMethod === 'account-balance' && g.linkedAccountId)
-          .map((g) => g.linkedAccountId as string)
-      );
-      setCashProjections(new Map(
-        [...linkedAccountIds].map((id) => [id, wealth?.cashProjections[id]?.monthly ?? []] as [string, MonthlyProjection[]])
-      ));
-
-      // The full wealth projection is needed for net-worth goals directly, AND
-      // for the joint plan whenever ANY non-manual goal exists — an
-      // account-balance goal's claim also reduces the net-worth pool for
-      // later net-worth goals (see computeGoalPlan in goal-utils.ts). The
-      // action returns `wealth` exactly in that case.
-      if (wealth) {
-        const now = new Date();
-        const startDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-        setWealthMonths(assembleWealthProjection(wealth, userId, startDate, 60, now).months);
-      } else {
-        setWealthMonths([]);
-      }
       setLoadError(null);
       setHasLoadedData(true);
     } catch (err) {
+      if (request !== latest.current) return;
       console.error('Failed to load goals:', err);
       setLoadError("Couldn't load your goals. Check your connection and try again.");
     } finally {
-      hasLoadedOnce.current = true;
-      setIsLoading(false);
+      if (request === latest.current) setIsLoading(false);
     }
   }, []);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => { if (active) void fetchData(); });
+    return () => { active = false; };
+  }, [fetchData]);
   useDataRefresh(fetchData);
 
-  const warningFor = (goal: Goal): string | undefined => {
-    if (goal.trackingMethod === 'account-balance' && goal.linkedAccountId && !accounts.some((a) => a.id === goal.linkedAccountId)) {
-      return 'The linked account no longer exists — edit the goal to pick another.';
-    }
-    return undefined;
-  };
-
-  // Active goals share pools (an account's balance, or net worth) — plan them
-  // jointly so cards reflect what's actually left for each goal once earlier
-  // (higher-priority / earlier-dated) goals have claimed their share.
-  const activeGoals = goals.filter((g) => !g.isArchived);
-  const archived = goals.filter((g) => g.isArchived);
-  const goalPlan = useMemo(
-    () => computeGoalPlan(activeGoals, cashProjections, wealthMonths),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeGoals.map((g) => g.id).join(','), activeGoals.map((g) => g.updatedAt).join(','), cashProjections, wealthMonths]
-  );
-
-  useGoalMilestones(goalPlan.entries);
+  const { entries: active, archived } = goalPlan;
+  const tracked = useMemo(() => active.filter((entry) => !entry.warning), [active]);
+  useGoalMilestones(tracked);
   const requestedGoal = useHighlightParam('goal', {
     ready: !isLoading && hasLoadedData,
     canReportMissing: !loadError,
     container: goalList,
     onMissing: () => toast.info('Goal could not be found'),
     onHighlighted: (id) => {
-      if (archived.some((goal) => goal.id === id)) setShowArchived(true);
+      if (archived.some(({ goal }) => goal.id === id)) setShowArchived(true);
     },
   });
-  const archivedExpanded = showArchived || archived.some((goal) => goal.id === requestedGoal);
+  const archivedExpanded = showArchived || archived.some(({ goal }) => goal.id === requestedGoal);
 
   const openCreate = () => { setEditingGoal(null); setDialogOpen(true); };
   const openEdit = (goal: Goal) => { setEditingGoal(goal); setDialogOpen(true); };
@@ -170,8 +135,6 @@ function GoalsPageInner() {
     });
   };
 
-  const active = activeGoals;
-
   if (isLoading) {
     return <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-4">
       <PageHeader title="Goals" description="Set savings targets and see when your plan reaches them." />
@@ -179,17 +142,14 @@ function GoalsPageInner() {
     </div>;
   }
 
-  // Active goals render in plan order (priority, then target date, then name)
-  // with the joint-plan context; archived goals keep the standalone
-  // calculateGoalProgress path (no pool claims — they're no longer competing).
   const renderActiveGrid = () => (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-      {goalPlan.entries.map(({ goal: g, progress, competingGoalIds, requiredMonthlySaving, targetDatePassed }) => (
+      {active.map(({ goal: g, progress, warning, competingGoalIds, requiredMonthlySaving, targetDatePassed }) => (
         <GoalCard
           key={g.id}
           goal={g}
           progress={progress}
-          warning={warningFor(g)}
+          warning={warning}
           plan={{ competingGoalIds, requiredMonthlySaving, targetDatePassed }}
           onAddMoney={g.trackingMethod === 'manual' ? () => setAddingTo(g) : undefined}
           onEdit={() => openEdit(g)}
@@ -200,16 +160,15 @@ function GoalsPageInner() {
     </div>
   );
 
-  const renderArchivedGrid = (list: Goal[]) => (
+  const renderArchivedGrid = () => (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-      {list.map((g) => {
-        const progress = calculateGoalProgress(g, cashProjections, wealthMonths);
+      {archived.map(({ goal: g, progress, warning }) => {
         return (
           <GoalCard
             key={g.id}
             goal={g}
             progress={progress}
-            warning={warningFor(g)}
+            warning={warning}
             onEdit={() => openEdit(g)}
             onToggleArchive={() => handleToggleArchive(g)}
             onDelete={() => handleDelete(g)}
@@ -255,7 +214,7 @@ function GoalsPageInner() {
                 severity="secondary"
                 onClick={() => setShowArchived((s) => !s)}
               />
-              {archivedExpanded && <div className="animate-fade-in mt-2">{renderArchivedGrid(archived)}</div>}
+              {archivedExpanded && <div className="animate-fade-in mt-2">{renderArchivedGrid()}</div>}
             </div>
           )}
         </>

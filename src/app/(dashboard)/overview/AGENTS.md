@@ -12,6 +12,14 @@ Shared material contracts live in `src/components/AGENTS.md`.
 
 ## Features
 
+### Currency
+`getWealthCurrencies` finds the available currencies. When there are several, the
+header picker selects one for `buildOverviewSnapshot`. Switching reuses the loaded
+data. History, forecasts and current balances use the same currency. An account-free
+Split position can stand alone, with the other tiles behind “See all balances”.
+The account and currency beside “View month details” identify the Cashflow target
+even without bank history. Euribor reminders cover all mortgages.
+
 ### KPI Tiles (grouped)
 Shared `KpiTile` components (`src/components/ui/kpi-tile.tsx` — zero-delta change
 badges render as muted "unchanged", never "+€0,00") organized into three `KpiGroup`
@@ -23,7 +31,7 @@ Net Worth + Cash render, with a "See all balances" expander revealing the full
 groups. Tile semantics:
 - **Net Worth**: Sum of all assets minus liabilities (includes mortgage equity and **folds in credit-card liabilities**). Its "vs last month" delta (`netWorthChangeSinceLastMonth`, `src/lib/wealth-history.ts`) compares with last month's end in the recorded history, without credit cards on either side (past card debt isn't stored; the label says so), and is hidden when last month is missing or only estimated
 - **Liquid Assets**: Cash + investments
-- **Cash**: Total across all cash accounts — uses each account's latest snapshot balance (bank-sync or check-in) when one exists (`currentCashBalances` in `src/lib/wealth-assembly.ts`), falling back to `startingBalance`. The list behind the tile shows the same balance and where it comes from (`describeCashBalance`, `getCashAccountDetails`)
+- **Cash**: Total across cash accounts in the selected currency — uses each account's latest snapshot balance (bank-sync or check-in) when one exists (`currentCashBalances` in `src/lib/wealth-assembly.ts`), falling back to `startingBalance`. The list behind the tile shows the same balance and where it comes from (`describeCashBalance`, `getCashAccountDetails`)
 - **Investments**: Total investment valuations
 - **Receivables**: Money owed to the user
 - **Debts**: Outstanding liabilities (shown as negative)
@@ -46,7 +54,7 @@ segmented bar + legend showing how the **current** asset total splits across Cas
 Investments, Receivables, Home equity and a positive Split balance. Rendered directly
 below the KPI tiles in **both display modes** (deliberately outside the chart grid,
 which Simple mode hides). A dumb display component: it takes the page's `kpiValues`
-(already in the display currency), `displayCurrency`, `isMixedCurrency` and `isSimple` —
+(already in the display currency), `displayCurrency` and `isSimple` —
 nothing is fetched or converted.
 
 - Only categories above €0.005 form segments. The card renders `null` only when **no**
@@ -60,8 +68,7 @@ nothing is fetched or converted.
   Investments 40%."), and the legend + footer carry the same information as text. Tiny
   non-zero segments keep a `0.375rem` minimum width so they stay visible.
 - Title/labels via `plainTerm`/`helpText` (`wealthMix`, plus `receivables`,
-  `homeEquity`, `investments`, `splitBalance`), with a `HelpHint` next to the title and
-  the page's "(mixed currencies)" note when accounts span currencies.
+  `homeEquity`, `investments`, `splitBalance`), with a `HelpHint` next to the title.
 - The footer deducts debts, credit cards and any negative categories (including cash,
   Split or home equity) from the sum of positive segments to reach the Net Worth KPI.
   Home equity already includes the mortgage liability.
@@ -74,7 +81,7 @@ Tested in `src/components/overview/wealth-distribution.test.tsx` (jsdom).
 `HORIZON_MONTHS` selects 6M, 1Y, 3Y or 5Y. Both charts and the summary use the same end month, counting from this month (61 forecast points at 5Y). The line can also show up to 24 earlier month ends, with the historical card omission disclosed in both scopes when there is current card debt.
 
 ### Plan Check Card ("Plan vs reality")
-`PlanCheckCard` (`src/components/overview/forecast-vs-actual-card.tsx`) — purely presentational; the page passes the primary active account's `{ monthly, retrospective }` from the aggregate's `wealth.cashProjections` (`getOverviewData` requests the retrospective for that account only — no second fetch). Two views behind a segmented month toggle, default chosen by `pickDefaultView` (this-month when actualized and the month is under way, else last closed month):
+`PlanCheckCard` (`src/components/overview/forecast-vs-actual-card.tsx`) — purely presentational; the page passes the selected currency's first active account's `{ monthly, retrospective }` from the aggregate's `wealth.cashProjections` (the server keeps one retrospective per currency after calculating history). Two views behind a segmented month toggle, default chosen by `pickDefaultView` (this-month when actualized and the month is under way, else last closed month):
 
 - **Last month (deviation)**: `comparePlanToActual` (`src/lib/forecast-vs-actual.ts`, pure/tested) joins the **recurring** part of the current plan (`source === 'recurring' | 'planned-repeating'` only — one-offs would flood the list with fake "under plan" rows; injected card/mortgage/budget lines excluded) against the last retrospective month's actuals, using `spendingCategory` then `guessItemCategory` on the merchant name. Card-settlement actual lines (`source === 'credit-card'`) are dropped symmetrically — card-tagged plan items never appear in the cash breakdown either. Top-4 off-plan rows with worded verdicts ("€X more/less than planned", red/green), a bullet bar (actual fill + plan tick), and a `.collapse-grid` expander listing the actual merchant lines. Show all positive uncategorized spending separately. Count only funded categories as on plan. Without a categorized plan show neutral actuals, and when all spending is uncategorized suppress comparisons. `status: 'on'` inside `onPlanTolerance` = max(€5, 3% of planned).
 - **This month (progress)**: `summarizeMonthProgress` over the actualized `monthly[0]` lines — top-5 categories by planned, neutral "€X of €Y" (progress, never judged), expanders mirror `month-details-panel` (paid tag / "€X left" tag / line-through).
@@ -98,7 +105,7 @@ When a bank connection's consent is approaching expiry (`getBankConnectionsNeedi
 ## Data Flow
 
 1. `fetchData` calls **one** server action, `getOverviewData()` (`src/lib/actions/dashboard-data.ts`): the required wealth inputs and optional history (`gatherWealthWithHistory` in `src/lib/wealth-inputs.ts` — accounts, investments/receivables/debts + child rows, latest snapshot per entity, per-account projections, mortgages, card liabilities, split net) plus non-critical reminder inputs (last completed check-in, budgets, check-in-reminder preference, bank attention) that fall back instead of failing.
-2. The browser runs `assembleWealthProjection` (`src/lib/wealth-assembly.ts`, pure; 60 months from the current month) and keeps `{ data, assembly }` as the **last successful snapshot**; every tile, chart and card derives from it. The current mortgage slice uses the first forecast month, so a mortgage starting later contributes zero today.
+2. The browser runs `assembleWealthProjection` (`src/lib/wealth-assembly.ts`, pure; 60 months from the current month) and keeps the original data, selected currency, filtered inputs and forecast as the **last successful snapshot**; every tile, chart and card derives from it. The current mortgage slice uses the first forecast month, so a mortgage starting later contributes zero today.
 3. On failure an error `AlertBanner` with **Retry** appears. After an earlier success the last good numbers stay on screen ("Showing the balances from the last successful load"); on a first-load failure the page renders only the heading and the banner — never totals computed from missing data. A failed wealth part names itself (`WealthInputError.part`, e.g. "Couldn't load your shared mortgages").
 4. User interactions (create/edit) happen via modals/drawers that call server actions. The entity drawer refreshes through `appContext.refreshData` → `notifyDataChanged()`, which refetches AppLayout's shared account list and the page's `fetchData` (subscribed with `useDataRefresh`).
 5. `NetWorthChart`, `WealthChart` and `EntityListDrawer` are `next/dynamic` (client-only); the drawer mounts on first open.

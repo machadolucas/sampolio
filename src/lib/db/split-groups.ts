@@ -19,8 +19,10 @@
  * Money is INTEGER CENTS everywhere; netByUserId sums to 0 per row (see split-utils).
  */
 
+import { differenceInCalendarMonths, format, isValid, parseISO, subMonths } from 'date-fns';
 import { v4 as uuidv4 } from 'uuid';
 import type {
+  Currency,
   SplitGroup,
   SplitGroupMember,
   SplitGroupMemberRole,
@@ -704,6 +706,87 @@ export function getSplitReportWindow(groupId: string, userId: string, first: str
       .filter((ym) => ym >= first && ym <= last)
       .flatMap((ym) => readMonth(groupId, ym));
     return { rows, hasLaterMonths, netThroughMonth: (summary.netByUserId[userId] ?? 0) - later };
+  });
+}
+
+export interface SplitBalanceTimeline {
+  currentCents: Partial<Record<Currency, number>>;
+  closingCents: Partial<Record<Currency, Record<string, number>>>;
+}
+
+/** As-of-day and closed-month positions for an authenticated viewer. */
+export function getSplitBalanceTimeline(
+  userId: string,
+  through: string,
+  firstClosedMonth?: string,
+): SplitBalanceTimeline {
+  const viewerId = assertSafeId(userId, 'userId');
+  const asOf = parseISO(through);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(through) || !isValid(asOf)) {
+    throw new Error('Invalid Split reporting date');
+  }
+  const currentMonth = ymOf(through);
+  const lastClosedMonth = format(subMonths(asOf, 1), 'yyyy-MM');
+  let closedMonths: string[] = [];
+  if (firstClosedMonth !== undefined) {
+    const first = parseISO(`${assertChunkMonth(firstClosedMonth)}-01`);
+    const count = differenceInCalendarMonths(asOf, first);
+    if (!isValid(first) || count < 1 || count > 24) {
+      throw new Error('Invalid Split history range');
+    }
+    closedMonths = Array.from({ length: count }, (_, index) => format(subMonths(asOf, index + 1), 'yyyy-MM'));
+  }
+  const afterMonth = firstClosedMonth ?? lastClosedMonth;
+  const path = `$.netByUserId."${viewerId}"`;
+
+  return inTx(() => {
+    const positions = new Map<Currency, { current: number; closings: Record<string, number> }>();
+    // The summary already contains the first requested closing. Only later
+    // movements must be reversed. Fold all open and future rows into one
+    // bucket, with a second sum for the part that falls after the cutoff day.
+    const movements = getSqlite().prepare<
+      { path: string; groupId: string; currentMonth: string; through: string; afterMonth: string },
+      { month: string; cents: number; laterCents: number }
+    >(`
+      SELECT CASE WHEN yearMonth > @currentMonth THEN @currentMonth ELSE yearMonth END AS month,
+        COALESCE(SUM(json_extract(data, @path)), 0) AS cents,
+        COALESCE(SUM(json_extract(data, @path)) FILTER (
+          WHERE yearMonth > @currentMonth OR (yearMonth = @currentMonth AND json_extract(data, '$.date') > @through)
+        ), 0) AS laterCents
+      FROM split_expense
+      WHERE groupId = @groupId AND yearMonth > @afterMonth
+      GROUP BY month
+    `);
+    for (const groupId of readGroupIds(viewerId)) {
+      const group = readGroup(groupId);
+      if (!group?.members.some((member) => member.userId === viewerId)) continue;
+      const summary = readSummary(groupId);
+      if (!summary) throw new Error('Missing Split balance summary');
+      const rows = summary.monthsWithData.some((month) => month > afterMonth)
+        ? movements.all({ path, groupId, currentMonth, through, afterMonth })
+        : [];
+      const monthly = new Map(rows.map((row) => [row.month, row]));
+      const open = monthly.get(currentMonth);
+      let net = summary.netByUserId[viewerId] ?? 0;
+      const position = positions.get(group.currency) ?? { current: 0, closings: {} };
+      positions.set(group.currency, position);
+      position.current += net - (open?.laterCents ?? 0);
+      net -= open?.cents ?? 0;
+      for (const month of closedMonths) {
+        position.closings[month] = (position.closings[month] ?? 0) + net;
+        net -= monthly.get(month)?.cents ?? 0;
+      }
+    }
+
+    const timeline: SplitBalanceTimeline = { currentCents: {}, closingCents: {} };
+    for (const [currency, { current, closings }] of positions) {
+      const hasHistory = Object.values(closings).some((cents) => cents !== 0);
+      if (current !== 0 || hasHistory) {
+        timeline.currentCents[currency] = current;
+        if (closedMonths.length) timeline.closingCents[currency] = closings;
+      }
+    }
+    return timeline;
   });
 }
 

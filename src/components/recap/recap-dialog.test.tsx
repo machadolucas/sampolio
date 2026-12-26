@@ -14,7 +14,7 @@ const entry = (id: string, month: string, amount: number) => ({
   amount, currency: 'EUR', category: 'Food & Groceries', source: 'guess', isPending: false,
 });
 const data = {
-  currency: 'EUR', through: '2026-11', split: null, goals: [],
+  currency: 'EUR', worthCurrency: 'EUR', otherCurrencyCount: 0, through: '2026-11', split: null, goals: [],
   history: [{ yearMonth: '2026-10', netWorth: 1000, estimated: false }, { yearMonth: '2026-11', netWorth: 1200, estimated: false }],
   entries: [entry('a', '2026-10', 100), entry('b', '2026-11', 60)],
 };

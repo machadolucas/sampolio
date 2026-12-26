@@ -231,6 +231,7 @@ export function computeGoalPlan(
   cashProjections: Map<string, MonthlyProjection[]>,
   wealthProjections: WealthProjectionMonth[]
 ): { entries: GoalPlanEntry[] } {
+  if (goals.some((g) => g.currency !== goals[0].currency)) throw new Error('Goal pools require one currency');
   const sorted = [...goals].sort(compareGoalsForPlan);
 
   const netWorthSeries = buildNetWorthPoolSeries(wealthProjections);

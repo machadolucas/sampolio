@@ -21,6 +21,12 @@ import { bookedCardPaymentCredits, matchCardPaymentsWithFingerprints, type CardP
 import { groupKeyFor } from '@/lib/retrospective';
 import type { BankAccountLink, BankTransaction, Currency, MerchantRule, TransactionCategory, YearMonth } from '@/types';
 
+export function mostUsedCurrency(entries: readonly SpendingEntry[]): Currency {
+  const counts = new Map<Currency, number>();
+  for (const e of entries) counts.set(e.currency, (counts.get(e.currency) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'EUR';
+}
+
 export const UNCATEGORIZED = 'Uncategorized';
 
 export type CategorySource = 'choice' | 'rule' | 'merchant-code' | 'guess' | 'none';

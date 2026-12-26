@@ -18,9 +18,9 @@ import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { useDeviceBoolean } from '@/lib/hooks/use-device-boolean';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import {
-  onlyMyShare, totalsByCategory, totalsByMerchant, typicalByCategory, UNCATEGORIZED, type SpendingEntry,
+  mostUsedCurrency, onlyMyShare, totalsByCategory, totalsByMerchant, typicalByCategory, UNCATEGORIZED, type SpendingEntry,
 } from '@/lib/spending';
-import type { Currency, YearMonth } from '@/types';
+import type { YearMonth } from '@/types';
 
 const MONTHS_SHOWN = 13;
 const MONTHS_FOR_USUAL = 6;
@@ -30,12 +30,6 @@ const SpendingTrendChart = dynamic(
   () => import('@/components/charts/spending-trend-chart').then((m) => m.SpendingTrendChart),
   { ssr: false, loading: () => <div className="h-64 animate-pulse rounded-lg bg-muted" /> },
 );
-
-function mostUsedCurrency(entries: SpendingEntry[]): Currency {
-  const counts = new Map<Currency, number>();
-  for (const e of entries) counts.set(e.currency, (counts.get(e.currency) ?? 0) + 1);
-  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'EUR';
-}
 
 /** Where the money went, month by month: categories, then shops, then purchases. */
 export function SpendingView({ month, onMonthChange }: { month: YearMonth; onMonthChange: (month: YearMonth) => void }) {

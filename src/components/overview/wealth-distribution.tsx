@@ -50,7 +50,6 @@ interface WealthDistributionProps {
     netWorth: number;
   };
   currency: Currency;
-  isMixedCurrency: boolean;
   isSimple: boolean;
 }
 
@@ -63,7 +62,6 @@ function joinWords(words: string[]): string {
 export function WealthDistribution({
   values,
   currency,
-  isMixedCurrency,
   isSimple,
 }: WealthDistributionProps) {
   const categories: Array<Omit<Segment, "share"> & { deductionLabel: string }> = [
@@ -128,9 +126,6 @@ export function WealthDistribution({
           <span className="tabular-nums font-medium text-foreground">
             {formatCurrency(assetTotal, currency)}
           </span>
-          {isMixedCurrency && (
-            <span className="ml-2 text-xs">(mixed currencies)</span>
-          )}
         </span>
       </div>
 

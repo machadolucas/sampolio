@@ -2,12 +2,12 @@
 
 import { useEffect, useState, useId } from 'react';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
-import { useForm, Controller } from 'react-hook-form';
+import { useForm, useWatch, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { InputText } from '@/components/ui/input-text';
-import { InputNumber } from '@/components/ui/input-number';
+import { editDecimals, InputNumber } from '@/components/ui/input-number';
 import { Dropdown } from '@/components/ui/dropdown';
 import { SelectButton } from '@/components/ui/select-button';
 import { Calendar } from '@/components/ui/calendar';
@@ -66,9 +66,10 @@ export function GoalDialog({
     control,
     handleSubmit,
     reset,
-    watch,
     getValues,
     setValue,
+    setError,
+    setFocus,
     formState: { errors, isDirty },
   } = useForm<GoalFormData>({
     resolver: zodResolver(goalSchema),
@@ -88,9 +89,17 @@ export function GoalDialog({
     },
   });
 
-  const trackingMethod = watch('trackingMethod');
-  const goalType = watch('goalType');
-  const targetDate = watch('targetDate');
+  const [trackingMethod, goalType, targetDate, currency, linkedAccountId] = useWatch({
+    control,
+    name: ['trackingMethod', 'goalType', 'targetDate', 'currency', 'linkedAccountId'],
+  });
+  const usesAccount = trackingMethod === 'account-balance';
+  const availableAccounts = accounts.filter((a) => !a.isArchived || a.id === goal?.linkedAccountId);
+  const linkedAccount = usesAccount ? availableAccounts.find((a) => a.id === linkedAccountId) : undefined;
+  const currencyMismatch = linkedAccount && linkedAccount.currency !== currency ? linkedAccount.currency : null;
+  const missingAccount = usesAccount && !!linkedAccountId && !linkedAccount;
+  const currencyReviewId = `${uid}-currency-review`;
+  const unavailableAccountMessage = 'The linked account is unavailable. Choose an account to track.';
 
   useOnOpen(
     visible,
@@ -139,14 +148,26 @@ export function GoalDialog({
       setValue('injectIntoCashflow', false, { shouldValidate: false });
   }, [canInject, getValues, setValue]);
 
-  const accountOptions = accounts
-    .filter((a) => !a.isArchived || a.id === goal?.linkedAccountId)
-    .map((a) => ({
-      label: a.isArchived ? `${a.name} (archived)` : a.name,
-      value: a.id,
-    }));
+  const accountOptions = availableAccounts.map((a) => ({
+    label: `${a.name} · ${a.currency}${a.isArchived ? ' (archived)' : ''}`,
+    value: a.id,
+  }));
+
+  function matchBlankTargetCurrency(accountId: string | undefined) {
+    if (goal || getValues('targetAmount') !== 0) return;
+    const account = availableAccounts.find((a) => a.id === accountId);
+    if (account) setValue('currency', account.currency, { shouldDirty: true });
+  }
 
   const handleSave = async (data: GoalFormData) => {
+    if (data.trackingMethod === 'account-balance') {
+      const account = availableAccounts.find((a) => a.id === data.linkedAccountId);
+      if (!account) {
+        setError('linkedAccountId', { message: unavailableAccountMessage });
+        return;
+      }
+      if (account.currency !== data.currency) return;
+    }
     setIsSaving(true);
     try {
       const payload = {
@@ -192,6 +213,8 @@ export function GoalDialog({
       } else {
         toast.error('Error', result.error || 'Failed to save goal');
       }
+    } catch {
+      toast.error('Could not save your goal', 'Check your connection and try again.');
     } finally {
       setIsSaving(false);
     }
@@ -220,6 +243,8 @@ export function GoalDialog({
         label={goal ? 'Save' : 'Create goal'}
         icon={<MdSave />}
         loading={isSaving}
+        disabled={!!currencyMismatch || missingAccount}
+        aria-describedby={currencyMismatch ? currencyReviewId : missingAccount ? `${uid}-linkedAccountId-error` : undefined}
       />
     </div>
   );
@@ -233,7 +258,8 @@ export function GoalDialog({
       footer={footer}
       style={{ width: '30rem' }}
       modal
-      closable
+      closable={!isSaving}
+      closeOnEscape={!isSaving}
       draggable={false}
     >
       <form
@@ -259,7 +285,7 @@ export function GoalDialog({
                   value={field.value || ''}
                   onChange={(e) => field.onChange(e.value ?? '')}
                   options={GOAL_EMOJIS}
-                  className="w-20 shrink-0"
+                  className="w-24 shrink-0"
                 />
               )}
             />
@@ -311,7 +337,77 @@ export function GoalDialog({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label
+            id={`${uid}-track-against`}
+            className="block text-sm font-medium mb-1"
+          >
+            Track against
+          </label>
+          <Controller
+            name="trackingMethod"
+            control={control}
+            render={({ field }) => (
+              <SelectButton
+                aria-labelledby={`${uid}-track-against`}
+                value={field.value}
+                onChange={(e) => {
+                  if (e.value) {
+                    field.onChange(e.value);
+                    if (e.value === 'account-balance') matchBlankTargetCurrency(linkedAccountId);
+                  }
+                }}
+                options={TRACKING_OPTIONS}
+                className="w-full"
+              />
+            )}
+          />
+        </div>
+
+        {usesAccount && (
+          <div>
+            <label
+              htmlFor={`${uid}-goal-account`}
+              className="block text-sm font-medium mb-1"
+            >
+              Account
+            </label>
+            <Controller
+              name="linkedAccountId"
+              control={control}
+              render={({ field }) => (
+                <Dropdown
+                  aria-invalid={!!errors.linkedAccountId || missingAccount}
+                  aria-describedby={
+                    errors.linkedAccountId || missingAccount
+                      ? `${uid}-linkedAccountId-error`
+                      : undefined
+                  }
+                  inputId={`${uid}-goal-account`}
+                  value={field.value || null}
+                  onChange={(e) => {
+                    field.onChange(e.value ?? '');
+                    matchBlankTargetCurrency(e.value ?? undefined);
+                  }}
+                  options={accountOptions}
+                  placeholder="Select an account"
+                  className="w-full [&_.ui-input]:min-h-11"
+                />
+              )}
+            />
+            {(errors.linkedAccountId || missingAccount) && (
+              <small
+                id={`${uid}-linkedAccountId-error`}
+                role="alert"
+                className="text-red-500"
+              >
+                {missingAccount ? unavailableAccountMessage : errors.linkedAccountId?.message}
+              </small>
+            )}
+          </div>
+        )}
+
+        <div className={`grid gap-3 ${usesAccount ? 'grid-cols-[minmax(0,1fr)_auto]' : 'grid-cols-1 sm:grid-cols-2'}`}>
           <div>
             <label
               htmlFor={`${uid}-goal-target`}
@@ -326,17 +422,20 @@ export function GoalDialog({
                 <InputNumber
                   aria-invalid={!!errors.targetAmount}
                   aria-describedby={
-                    errors.targetAmount
-                      ? `${uid}-targetAmount-error`
-                      : undefined
+                    [
+                      usesAccount && `${uid}-goal-currency`,
+                      currencyMismatch && currencyReviewId,
+                      errors.targetAmount && `${uid}-targetAmount-error`,
+                    ].filter(Boolean).join(' ') || undefined
                   }
                   inputId={`${uid}-goal-target`}
-                  value={field.value}
+                  inputRef={field.ref}
+                  value={field.value || null}
                   onValueChange={(e) => field.onChange(e.value ?? 0)}
                   mode="decimal"
                   locale="fi-FI"
                   minFractionDigits={0}
-                  maxFractionDigits={2}
+                  maxFractionDigits={editDecimals(goal?.targetAmount)}
                   className="w-full"
                 />
               )}
@@ -351,31 +450,62 @@ export function GoalDialog({
               </small>
             )}
           </div>
-          <div>
-            <label
-              htmlFor={`${uid}-goal-currency`}
-              className="block text-sm font-medium mb-1"
-            >
-              Currency
-            </label>
-            <Controller
-              name="currency"
-              control={control}
-              render={({ field }) => (
-                <Dropdown
-                  inputId={`${uid}-goal-currency`}
-                  value={field.value}
-                  onChange={(e) => field.onChange(e.value)}
-                  options={CURRENCIES.map((c) => ({
-                    label: `${c.value} — ${c.label}`,
-                    value: c.value,
-                  }))}
-                  className="w-full"
-                />
-              )}
+          {usesAccount ? (
+            <div className="text-sm">
+              <span className="block font-medium mb-1">Target currency</span>
+              <p id={`${uid}-goal-currency`} className="flex min-h-11 items-center text-muted-foreground">
+                Amount in {currency}
+              </p>
+            </div>
+          ) : (
+            <div>
+              <label
+                htmlFor={`${uid}-goal-currency`}
+                className="block text-sm font-medium mb-1"
+              >
+                Currency
+              </label>
+              <Controller
+                name="currency"
+                control={control}
+                render={({ field }) => (
+                  <Dropdown
+                    inputId={`${uid}-goal-currency`}
+                    value={field.value}
+                    onChange={(e) => e.value && field.onChange(e.value)}
+                    options={CURRENCIES.map((c) => ({
+                      label: `${c.value} — ${c.label}`,
+                      value: c.value,
+                    }))}
+                    className="w-full [&_.ui-input]:min-h-11"
+                  />
+                )}
+              />
+            </div>
+          )}
+        </div>
+
+        {currencyMismatch && (
+          <div className="rounded-lg border border-border p-3">
+            <p id={currencyReviewId} role="alert" className="text-sm text-foreground">
+              Your target is in {currency}. This account uses {currencyMismatch}. Changing currency keeps the same number. Review the amount before saving.
+            </p>
+            <Button
+              label={`Use ${currencyMismatch} for target`}
+              outlined
+              severity="secondary"
+              className="mt-2 min-h-11"
+              onClick={() => {
+                setValue('currency', currencyMismatch, { shouldDirty: true });
+                setFocus('targetAmount');
+              }}
+              disabled={isSaving}
             />
           </div>
-        </div>
+        )}
+        {trackingMethod === 'net-worth' && (
+          <p className="text-sm text-muted-foreground">Progress uses only net worth in {currency}.</p>
+        )}
 
         <div>
           <label
@@ -398,30 +528,6 @@ export function GoalDialog({
                 dateFormat="mm/yy"
                 className="w-full"
                 showButtonBar
-              />
-            )}
-          />
-        </div>
-
-        <div>
-          <label
-            id={`${uid}-track-against`}
-            className="block text-sm font-medium mb-1"
-          >
-            Track against
-          </label>
-          <Controller
-            name="trackingMethod"
-            control={control}
-            render={({ field }) => (
-              <SelectButton
-                aria-labelledby={`${uid}-track-against`}
-                value={field.value}
-                onChange={(e) => {
-                  if (e.value) field.onChange(e.value);
-                }}
-                options={TRACKING_OPTIONS}
-                className="w-full"
               />
             )}
           />
@@ -454,46 +560,6 @@ export function GoalDialog({
             you plan to actually spend at the target date.
           </p>
         </div>
-
-        {trackingMethod === 'account-balance' && (
-          <div>
-            <label
-              htmlFor={`${uid}-goal-account`}
-              className="block text-sm font-medium mb-1"
-            >
-              Account
-            </label>
-            <Controller
-              name="linkedAccountId"
-              control={control}
-              render={({ field }) => (
-                <Dropdown
-                  aria-invalid={!!errors.linkedAccountId}
-                  aria-describedby={
-                    errors.linkedAccountId
-                      ? `${uid}-linkedAccountId-error`
-                      : undefined
-                  }
-                  inputId={`${uid}-goal-account`}
-                  value={field.value || null}
-                  onChange={(e) => field.onChange(e.value ?? '')}
-                  options={accountOptions}
-                  placeholder="Select an account"
-                  className="w-full"
-                />
-              )}
-            />
-            {errors.linkedAccountId && (
-              <small
-                id={`${uid}-linkedAccountId-error`}
-                role="alert"
-                className="text-red-500"
-              >
-                {errors.linkedAccountId.message}
-              </small>
-            )}
-          </div>
-        )}
 
         {canInject && (
           <div className="flex items-start gap-2">
@@ -599,10 +665,6 @@ export function GoalDialog({
           </div>
         )}
 
-        <p className="text-xs text-muted-foreground">
-          Progress is shown in the goal&apos;s currency; amounts from accounts
-          in other currencies are not converted.
-        </p>
       </form>
     </Dialog>
   );
