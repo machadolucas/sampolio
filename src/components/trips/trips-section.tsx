@@ -4,7 +4,7 @@ import { MaterialToolbar } from '@/components/ui/page-header';
 
 import { Trash2 } from 'lucide-react';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -14,6 +14,7 @@ import { updateTrip, deleteTrip } from '@/lib/actions/trips';
 import { TripCard } from '@/components/trips/trip-card';
 import { TripDialog } from '@/components/trips/trip-dialog';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
+import { useHighlightParam } from '@/lib/hooks/use-highlight-param';
 import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 import type { Budget, FinancialAccount, Trip, TripStatus } from '@/types';
 
@@ -22,6 +23,8 @@ interface TripsSectionProps {
   accounts: FinancialAccount[];
   /** All of the user's budgets — used to label trips that fund a budget. */
   budgets: Budget[];
+  ready: boolean;
+  loadFailed: boolean;
   /** Re-fetch the parent page's data after a create/update/delete. */
   onChanged: () => void;
 }
@@ -32,12 +35,25 @@ interface TripsSectionProps {
  * fetched by the parent; status/delete announce via `notifyDataChanged` (the
  * parent refetches through `useDataRefresh`), the dialog's save also calls `onChanged`.
  */
-export function TripsSection({ trips, accounts, budgets, onChanged }: TripsSectionProps) {
+export function TripsSection({ trips, accounts, budgets, ready, loadFailed, onChanged }: TripsSectionProps) {
   const toast = useToast();
   const announceDeleted = useUndoToast();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingTrip, setEditingTrip] = useState<Trip | null>(null);
   const [showReimbursed, setShowReimbursed] = useState(false);
+  const section = useRef<HTMLElement>(null);
+  const active = trips.filter((t) => t.status !== 'reimbursed');
+  const reimbursed = trips.filter((t) => t.status === 'reimbursed');
+  const requestedTrip = useHighlightParam('trip', {
+    ready,
+    canReportMissing: !loadFailed,
+    container: section,
+    onMissing: () => toast.info('Trip could not be found'),
+    onHighlighted: (id) => {
+      if (reimbursed.some((trip) => trip.id === id)) setShowReimbursed(true);
+    },
+  });
+  const reimbursedExpanded = showReimbursed || reimbursed.some((trip) => trip.id === requestedTrip);
 
   const accountName = (id: string): string | undefined => accounts.find((a) => a.id === id)?.name;
 
@@ -88,9 +104,6 @@ export function TripsSection({ trips, accounts, budgets, onChanged }: TripsSecti
     });
   };
 
-  const active = trips.filter((t) => t.status !== 'reimbursed');
-  const reimbursed = trips.filter((t) => t.status === 'reimbursed');
-
   const renderGrid = (list: Trip[]) => (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
       {list.map((t) => (
@@ -108,7 +121,7 @@ export function TripsSection({ trips, accounts, budgets, onChanged }: TripsSecti
   );
 
   return (
-    <section id="trips" className="space-y-4">
+    <section ref={section} id="trips" className="space-y-4">
       <MaterialToolbar aria-label="Trips controls" className="justify-between">
         <div>
           <h2 className="text-xl font-semibold">Trips</h2>
@@ -134,13 +147,14 @@ export function TripsSection({ trips, accounts, budgets, onChanged }: TripsSecti
           {reimbursed.length > 0 && (
             <div className="pt-2">
               <Button
-                label={showReimbursed ? 'Hide reimbursed' : `Show reimbursed (${reimbursed.length})`}
+                label={reimbursedExpanded ? 'Hide reimbursed' : `Show reimbursed (${reimbursed.length})`}
+                aria-expanded={reimbursedExpanded}
                 text
                 size="small"
                 severity="secondary"
                 onClick={() => setShowReimbursed((s) => !s)}
               />
-              {showReimbursed && <div className="animate-fade-in mt-2">{renderGrid(reimbursed)}</div>}
+              {reimbursedExpanded && <div className="animate-fade-in mt-2">{renderGrid(reimbursed)}</div>}
             </div>
           )}
         </>

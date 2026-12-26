@@ -256,15 +256,24 @@ export async function getSplitExpenses(groupId: string, months?: string[]): Prom
   return { success: true, data: rows };
 }
 
-/** Check an expense by id without relying on cached month windows. */
-export async function getSplitExpenseExists(groupId: string, expenseId: string): Promise<ApiResponse<boolean>> {
+/** Load the live expense or payment by id, regardless of its current month. */
+export async function getSplitEntry(groupId: string, expenseId: string): Promise<ApiResponse<SplitExpense | null>> {
   try {
     const loaded = await loadGroupForMember(groupId);
-    if (!loaded.ok || !isSafeId(expenseId)) return { success: false, error: 'Could not check expense' };
-    return { success: true, data: (await dbGetExpenseById(groupId, expenseId)) !== null };
+    if (!loaded.ok) return { success: false, error: loaded.error };
+    const parsedId = idSchema.safeParse(expenseId);
+    if (!parsedId.success) return { success: false, error: 'Invalid entry id' };
+    return { success: true, data: await dbGetExpenseById(groupId, parsedId.data) };
   } catch {
-    return { success: false, error: 'Could not check expense' };
+    return { success: false, error: 'Could not load the entry' };
   }
+}
+
+/** Confirm presence without treating a failed check as proof of deletion. */
+export async function getSplitExpenseExists(groupId: string, expenseId: string): Promise<ApiResponse<boolean>> {
+  const result = await getSplitEntry(groupId, expenseId);
+  if (!result.success) return { success: false, error: 'Could not check expense' };
+  return { success: true, data: Boolean(result.data) };
 }
 
 /** Recent activity for the Home feed (cross-group) or, with `groupId`, for one

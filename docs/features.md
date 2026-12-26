@@ -421,12 +421,16 @@ Both pages load through one request (`src/lib/actions/split-page.ts`: `getSplitL
   the original bank transaction remains. On success the page removes the row and
   activity, then refreshes the authoritative summary and balances. Rule
   pause/resume uses optimistic updates. A row with a
-  `bankLink` shows an inline bank glyph in its subtitle + a "View bank transaction" row-menu
-item (see "Bank-transaction linking" above); `?expense=&month=`
-  deep-links to a row (extends `visibleCount` to reach the month, then scroll +
-  flash-highlights it). The **Activity tab** makes its rows clickable through
-  `SplitActivityFeed`'s `onEventClick`/`isEventClickable`/`myId` props — an expense event
-  opens the edit dialog (fetching that month's chunk if it isn't loaded).
+  `bankLink` shows an inline bank glyph in its subtitle and a "View bank transaction" menu item.
+- **Linked entries.** `?expense={id}&month={YYYY-MM}` resolves the current entry by
+  id through `getSplitGroupPage` and the member-checked `getSplitEntry`. The month
+  in an old link may predate an edit. The page highlights the ledger row or shows
+  a separate dismissible card above the toolbar if Activity, pagination or filters
+  hide it. This keeps the current search and avoids reading intervening months.
+  The page removes only the two link parameters after locating the row or
+  reporting a missing entry. A failed read leaves the link for Retry. Selecting
+  an expense in Activity also uses `getSplitEntry` before opening the editor.
+  Loading older months advances the cursor only on success.
 - **Search group history.** Expenses and Activity share the query and applied filters
   while the group is open. Typing a search or opening Filters loads the full ledger
   through the member-authorized `getSplitExpenses(groupId)`. The page reuses these
@@ -727,7 +731,8 @@ navigation) and a `nav-goals` command in the command palette.
 **Along the way**: a manual goal has "+ Add money" (`addToGoal`; a negative amount takes money
 out). Goals can carry an `emoji`. Each quarter is celebrated once
 (`useGoalMilestones`, stored as `celebratedMilestone` by `recordGoalMilestone`): a check mark at
-25, 50 and 75 %, confetti at 100 %, only text under reduced motion. `/goals?goal={id}` scrolls to a card.
+25, 50 and 75 %, confetti at 100 %, only text under reduced motion.
+`/goals?goal={id}` reveals the card even when its archived section is collapsed.
 
 **Goal type**: every goal is either a **reserve** (default; money set aside and
 kept — never removed from a projection) or a **spend** goal (an amount you plan to
@@ -843,8 +848,12 @@ account, reimbursement month, quick status-advance button) with a collapsed
 presentational `PerDiemBreakdown` component. There is no separate `trips` nav entry
 (the `budgets` entry covers both; hidden in Simple mode — reachable from Home's
 feature grid); the command palette keeps a `nav-trips` command ("Go to Trips (per
-diem)") routing to `/budgets`, and cashflow `trip` lines deep-link to
-`/budgets#trips`.
+diem)") routing to `/budgets`. Cashflow, Budget Funding and search link to
+`/budgets?trip={id}#trips`. Like Goals, `TripsSection` uses `useHighlightParam`
+to expand the matching section, focus and highlight the card, and keep the
+section open after removing the target parameter. The month on a trip card is
+the expected reimbursement month. Marking it reimbursed records a status,
+without recording the actual payment date.
 
 **The rules** (Finnish Tax Administration decisions VH/6575/00.01.00/2025 for 2026 and
 929/2026 for 2027, implemented in `src/lib/per-diem-utils.ts` against the euro amounts in

@@ -1,34 +1,77 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useEffectEvent, type RefObject } from 'react';
+import { usePathname, useSearchParams } from 'next/navigation';
+import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
+import { replaceUrlParam } from '@/lib/hooks/use-url-param';
+
+// A second navigation replaces the first marker immediately, even when
+// the two cards remain on the same screen.
+let activeHighlight: { element: HTMLElement; timer: ReturnType<typeof setTimeout> } | undefined;
+
+export function scrollAndHighlight(element: HTMLElement, reducedMotion: boolean): void {
+  if (activeHighlight) {
+    clearTimeout(activeHighlight.timer);
+    activeHighlight.element.classList.remove('flash-highlight');
+    if (activeHighlight.element === element) void element.offsetWidth;
+  }
+  element.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+  element.classList.add('flash-highlight');
+  const timer = setTimeout(() => {
+    element.classList.remove('flash-highlight');
+    activeHighlight = undefined;
+  }, 2000);
+  activeHighlight = { element, timer };
+}
+
+interface HighlightOptions {
+  ready: boolean;
+  canReportMissing?: boolean;
+  container: RefObject<HTMLElement | null>;
+  onMissing: () => void;
+  onHighlighted?: (id: string) => void;
+}
 
 /**
- * Deep link to one card: `?goal=<id>` scrolls to `[data-highlight-id="<id>"]`,
- * flashes it and drops the parameter. `ready` turns true once the cards are on
- * screen. The calling page needs a Suspense boundary (`useSearchParams`).
+ * Returns the requested card ID so the caller can reveal its section. `ready`
+ * means the cards can render. A stale list may locate a card but cannot rule
+ * out an absent one when `canReportMissing` is false.
  */
-export function useHighlightParam(name: string, ready: boolean): void {
-  const id = useSearchParams().get(name);
-  const router = useRouter();
+export function useHighlightParam(name: string, {
+  ready,
+  canReportMissing = true,
+  container,
+  onMissing,
+  onHighlighted,
+}: HighlightOptions): string | null {
+  const searchParams = useSearchParams();
+  const id = searchParams.get(name);
   const pathname = usePathname();
-  const handled = useRef<string | null>(null);
-  useEffect(() => {
-    if (!id) {
-      handled.current = null;
-      return;
+  const reducedMotion = useReducedMotion();
+  const handleTarget = useEffectEvent((targetId: string, scope: HTMLElement) => {
+    const cards = scope.querySelectorAll<HTMLElement>('[data-highlight-id]');
+    const card = Array.from(cards).find((element) => element.dataset.highlightId === targetId);
+    if (card) {
+      scrollAndHighlight(card, reducedMotion);
+      if (!document.querySelector('[role="dialog"]')) card.focus({ preventScroll: true });
+      onHighlighted?.(targetId);
+    } else {
+      if (!canReportMissing) return;
+      onMissing();
     }
-    if (!ready || handled.current === id) return;
+    replaceUrlParam(name, '', '');
+  });
+
+  useEffect(() => {
+    if (!ready || id === null) return;
     const frame = requestAnimationFrame(() => {
-      handled.current = id;
-      const card = document.querySelector<HTMLElement>(`[data-highlight-id="${CSS.escape(id)}"]`);
-      if (card) {
-        card.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        card.classList.add('flash-highlight');
-        setTimeout(() => card.classList.remove('flash-highlight'), 2000);
-      }
-      router.replace(pathname, { scroll: false });
+      const location = new URL(window.location.href);
+      if (location.pathname !== pathname || location.searchParams.get(name) !== id) return;
+      const scope = container.current;
+      if (scope) handleTarget(id, scope);
     });
     return () => cancelAnimationFrame(frame);
-  }, [id, ready, router, pathname]);
+  }, [canReportMissing, container, id, name, pathname, ready, searchParams]);
+
+  return id;
 }

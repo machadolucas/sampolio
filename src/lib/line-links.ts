@@ -36,3 +36,13 @@ export function lineEntityType(source: ProjectionLineItem['source'], type: 'inco
 export function splitExpenseHref(event: { groupId: string; id: string; date: string }): string {
   return `/split/${event.groupId}?expense=${event.id}&month=${event.date.slice(0, 7)}`;
 }
+
+/** Selecting an entry within the open group keeps its Activity/Expenses view. */
+export function searchResultHref(href: string, current: URL): string {
+  if (!href.startsWith('/split/')) return href;
+  const link = new URL(href, current);
+  if (link.pathname !== current.pathname || !link.searchParams.has('expense')) return href;
+  const destination = new URL(current);
+  for (const [key, value] of link.searchParams) destination.searchParams.set(key, value);
+  return destination.pathname + destination.search + destination.hash;
+}

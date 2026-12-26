@@ -27,6 +27,7 @@ import type {
 } from "@/types";
 import type { FundingAllocation } from "@/lib/budget-utils";
 import { notifyDataChanged } from "@/lib/hooks/use-data-refresh";
+import { lineHref } from "@/lib/line-links";
 
 const FUNDING_TYPE_LABELS: Record<BudgetFundingType, string> = {
   grant: "Grant",
@@ -369,7 +370,8 @@ export function BudgetFundingPanel({
                           <MdLink size={12} className="shrink-0" />
                           <span className="shrink-0">from trip:</span>
                           <Link
-                            href="/budgets#trips"
+                            href={lineHref("trip", trip.id)!}
+                            scroll={false}
                             className="hover:underline truncate"
                             onClick={(e) => e.stopPropagation()}
                           >

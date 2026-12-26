@@ -47,6 +47,7 @@ function GoalsPageInner() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const goalList = useRef<HTMLDivElement>(null);
   const [addingTo, setAddingTo] = useState<Goal | null>(null);
   const hasLoadedOnce = useRef(false);
   // True once any load succeeded — a failed FIRST load must not render the
@@ -118,6 +119,7 @@ function GoalsPageInner() {
   // jointly so cards reflect what's actually left for each goal once earlier
   // (higher-priority / earlier-dated) goals have claimed their share.
   const activeGoals = goals.filter((g) => !g.isArchived);
+  const archived = goals.filter((g) => g.isArchived);
   const goalPlan = useMemo(
     () => computeGoalPlan(activeGoals, cashProjections, wealthMonths),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -125,7 +127,16 @@ function GoalsPageInner() {
   );
 
   useGoalMilestones(goalPlan.entries);
-  useHighlightParam('goal', !isLoading && hasLoadedData);
+  const requestedGoal = useHighlightParam('goal', {
+    ready: !isLoading && hasLoadedData,
+    canReportMissing: !loadError,
+    container: goalList,
+    onMissing: () => toast.info('Goal could not be found'),
+    onHighlighted: (id) => {
+      if (archived.some((goal) => goal.id === id)) setShowArchived(true);
+    },
+  });
+  const archivedExpanded = showArchived || archived.some((goal) => goal.id === requestedGoal);
 
   const openCreate = () => { setEditingGoal(null); setDialogOpen(true); };
   const openEdit = (goal: Goal) => { setEditingGoal(goal); setDialogOpen(true); };
@@ -160,7 +171,6 @@ function GoalsPageInner() {
   };
 
   const active = activeGoals;
-  const archived = goals.filter((g) => g.isArchived);
 
   if (isLoading) {
     return <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-4">
@@ -210,7 +220,7 @@ function GoalsPageInner() {
   );
 
   return (
-    <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-4">
+    <div ref={goalList} className="p-4 md:p-6 max-w-5xl mx-auto space-y-4">
       <PageHeader title="Goals"
         description="Set savings targets and see when your plan reaches them."
         actions={<Button label="New goal" icon={<MdAdd />} className="shrink-0" onClick={openCreate} />}
@@ -238,13 +248,14 @@ function GoalsPageInner() {
           {archived.length > 0 && (
             <div className="pt-2">
               <Button
-                label={showArchived ? 'Hide archived' : `Show archived (${archived.length})`}
+                label={archivedExpanded ? 'Hide archived' : `Show archived (${archived.length})`}
+                aria-expanded={archivedExpanded}
                 text
                 size="small"
                 severity="secondary"
                 onClick={() => setShowArchived((s) => !s)}
               />
-              {showArchived && <div className="animate-fade-in mt-2">{renderArchivedGrid(archived)}</div>}
+              {archivedExpanded && <div className="animate-fade-in mt-2">{renderArchivedGrid(archived)}</div>}
             </div>
           )}
         </>

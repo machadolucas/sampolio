@@ -1006,6 +1006,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Keep a static destination cue without animating or adding a second focus ring. */
+  .flash-highlight {
+    animation: none;
+    background-color: color-mix(in srgb, var(--primary) 12%, var(--card));
+  }
+
   *,
   *::before,
   *::after {

@@ -1,5 +1,14 @@
 import { expect, it } from 'vitest';
-import { lineEntityType, lineHref, splitExpenseHref } from './line-links';
+import { lineEntityType, lineHref, searchResultHref, splitExpenseHref } from './line-links';
+
+it('preserves same-group state and replaces only the selected entry', () => {
+  const current = new URL('https://example.com/split/g?view=activity&expense=old&month=2026-02#history');
+  const href = '/split/g?expense=new&month=2026-03';
+  expect(searchResultHref(href, current)).toBe('/split/g?view=activity&expense=new&month=2026-03#history');
+  for (const target of ['/split/other?expense=new&month=2026-03', '/split/g', '/bank?account=id&tx=new']) {
+    expect(searchResultHref(target, current)).toBe(target);
+  }
+});
 
 it('links computed lines to the exact entity and leaves own items to the editor', () => {
   expect(lineHref('goal', 'g1')).toBe('/goals?goal=g1');

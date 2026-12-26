@@ -11,7 +11,8 @@ import { closeDb } from '@/lib/db/sqlite/client';
 import { addExpense, createSplitGroup, getAllExpenses, getSplitGroupById, getSplitGroupSummary, updateSplitGroup as dbUpdate } from '@/lib/db/split-groups';
 import { getSplitGroupPage, getSplitListData } from './split-page';
 import {
-  catchUpGroupRecurrences, createSplitExpense, deleteSplitGroup, getMySplitNetBalance, recordSettleUp, updateSplitGroup, updateSplitPayment,
+  catchUpGroupRecurrences, createSplitExpense, deleteSplitExpense, deleteSplitGroup, getMySplitNetBalance,
+  recordSettleUp, updateSplitExpense, updateSplitGroup, updateSplitPayment,
 } from './split-groups';
 import type { SplitExpenseItem, SplitPayment } from '@/types';
 
@@ -105,7 +106,45 @@ it('loads a group page with older months on request', async () => {
   await pay(group.id);
   const page = await getSplitGroupPage({ groupId: group.id, monthCount: 1 });
   expect(page.data).toMatchObject({ months: ['2026-12'], lastSeenAt: null, caughtUp: false });
+  expect(page.data).not.toHaveProperty('linkedEntry');
   expect((await getSplitGroupPage({ groupId: group.id, monthCount: 1, alsoMonths: ['2026-11'] })).data!.expenses).toHaveLength(2);
   h.userId = 'robin';
   expect((await getSplitGroupPage({ groupId: group.id, monthCount: 1 })).success).toBe(false);
+});
+
+it('resolves a moved expense and a payment without widening the ledger window', async () => {
+  const group = await groupWithDebt();
+  const entryId = `e-${group.id}`;
+  const moved = await updateSplitExpense(group.id, entryId, {
+    title: 'Pizza', category: 'Dining out', date: '2026-09-10', amountCents: 2000,
+    split: { paidByUserId: 'alex', splitMode: 'equal' },
+  });
+  expect(moved.success).toBe(true);
+  const payment = (await pay(group.id)).data!;
+
+  const expensePage = await getSplitGroupPage({ groupId: group.id, monthCount: 1, entryId });
+  expect(expensePage.data).toMatchObject({
+    months: ['2026-12'], expenses: [{ id: payment.id }], linkedEntry: { id: entryId, kind: 'expense', date: '2026-09-10' },
+  });
+  expect(expensePage.data?.expenses).toHaveLength(1);
+
+  const paymentPage = await getSplitGroupPage({ groupId: group.id, monthCount: 1, entryId: payment.id });
+  expect(paymentPage.data?.linkedEntry).toMatchObject({ id: payment.id, kind: 'payment', amountCents: 1000 });
+});
+
+it('distinguishes removed and other-group entries from invalid or inaccessible requests', async () => {
+  const group = await groupWithDebt();
+  const otherGroup = await groupWithDebt();
+  const entryId = `e-${group.id}`;
+  const input = { groupId: group.id, monthCount: 1, entryId };
+
+  const otherPage = await getSplitGroupPage({ ...input, groupId: otherGroup.id });
+  expect(otherPage.data?.linkedEntry).toBeNull();
+  expect(await getSplitGroupPage({ ...input, entryId: '../unsafe' })).toEqual({ success: false, error: 'Invalid entry id' });
+
+  expect((await deleteSplitExpense(group.id, entryId)).success).toBe(true);
+  expect((await getSplitGroupPage(input)).data?.linkedEntry).toBeNull();
+
+  h.userId = 'robin';
+  expect(await getSplitGroupPage(input)).toEqual({ success: false, error: 'You do not have access to this group' });
 });

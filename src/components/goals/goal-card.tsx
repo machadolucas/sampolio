@@ -67,9 +67,10 @@ export function GoalCard({
   return (
     <div
       data-highlight-id={goal.id}
-      className={`rounded-xl border p-4 transition-colors ${
-        "border-border bg-card"
-      } ${goal.isArchived ? "opacity-60" : ""}`}
+      role="group"
+      aria-label={goal.name}
+      tabIndex={-1}
+      className="min-w-0 rounded-xl border border-border bg-card p-4 transition-colors [overflow-wrap:anywhere]"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -78,7 +79,7 @@ export function GoalCard({
           ) : (
             <MdFlag size={20} className="opacity-50 shrink-0" />
           )}
-          <h3 className="text-base font-semibold truncate">{goal.name}</h3>
+          <h3 className="text-base font-semibold">{goal.name}</h3>
         </div>
         <Tag value={tag.value} severity={tag.severity} className="shrink-0" />
       </div>
@@ -109,7 +110,7 @@ export function GoalCard({
       )}
 
       <div className="mt-3">
-        <div className="flex items-baseline justify-between text-sm mb-1">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm mb-1">
           <span className="font-medium">
             {formatCurrency(progress.currentAmount, goal.currency)}
           </span>

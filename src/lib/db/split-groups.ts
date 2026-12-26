@@ -356,8 +356,7 @@ export async function locateExpense(groupId: string, id: string): Promise<Locate
 }
 
 export async function getExpenseById(groupId: string, id: string): Promise<SplitExpense | null> {
-  const loc = locate(groupId, id);
-  return loc ? loc.rows[loc.index] : null;
+  return getDoc<SplitExpense>(splitExpense, { ...expenseScope(groupId), id: assertSafeId(id) });
 }
 
 /** Append a brand-new row (hot path); delta-updates the summary without reading other months. */

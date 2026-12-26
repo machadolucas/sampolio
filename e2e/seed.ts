@@ -21,7 +21,7 @@ import {
   setBudgetStatus,
 } from "@/lib/db/budgets";
 import { createTrip } from "@/lib/db/trips";
-import { createGoal } from "@/lib/db/goals";
+import { createGoal, updateGoal } from "@/lib/db/goals";
 import { createReceivable, createRepayment } from "@/lib/db/receivables";
 import { createBalanceSnapshot } from "@/lib/db/reconciliation";
 import { createMortgage } from "@/lib/db/shared-mortgages";
@@ -213,7 +213,11 @@ async function seed() {
     expectedReimbursementMonth: month,
     status: "planned",
   });
-  await createGoal(alex.id, {
+  const pastTrip = await createTrip(alex.id, {
+    ...trip, name: "Reimbursed conference", status: "reimbursed",
+    endDateTime: `${format(addDays(now, 2), "yyyy-MM-dd")}T17:35`,
+  });
+  const reserve = await createGoal(alex.id, {
     name: "Synthetic reserve",
     currency: "EUR",
     targetAmount: 5000,
@@ -221,6 +225,8 @@ async function seed() {
     currentManualAmount: 1000,
     targetDate: end,
   });
+  const pastGoal = await createGoal(alex.id, { ...reserve, name: "Previous savings target" });
+  await updateGoal(alex.id, pastGoal.id, { isArchived: true });
   const creator = { userId: alex.id, email: alex.email, name: alex.name };
   const mortgage = await createMortgage(
     creator,
@@ -484,6 +490,11 @@ async function seed() {
       accountId: account.id,
       budgetId: budget.id,
       tripId: trip.id,
+      pastTripId: pastTrip.id,
+      pastGoalId: pastGoal.id,
+      trainId: historyRows[0].id,
+      hotelId: historyRows[1].id,
+      paymentId: historyRows[historyRows.length - 1].id,
       mortgageId: mortgage.id,
       groupId: group.id,
       historySearchGroupId: historyGroup.id,

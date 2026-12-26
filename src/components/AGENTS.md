@@ -67,7 +67,7 @@ Financial goal UI (rendered by `/goals`):
 ### `trips/`
 Trip per-diem UI (rendered as the Trips section of the merged `/budgets` page; `/trips` redirects there):
 - `trips-section.tsx` — The Trips half of the merged "Trips & Budgets" page (`<section id="trips">`, rendered first).
-- `trip-card.tsx` — Summary card for a trip (status, total per diem, reimbursement month).
+- `trip-card.tsx` — Summary card for a trip (status, elapsed duration from `computeTripHours`, total per diem, expected reimbursement month). Trip and goal cards are focusable destinations for `useHighlightParam` (see `docs/features.md` §4).
 - `trip-dialog.tsx` — Create/edit dialog (day list, per-country segments, free-meal counts, rate snapshot).
 - `per-diem-breakdown.tsx` — Day-by-day per-diem calculation breakdown.
 

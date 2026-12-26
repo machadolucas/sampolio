@@ -11,6 +11,7 @@ import { MdHome, MdSpaceDashboard, MdSettings, MdSync, MdAddCircle, MdRemoveCirc
 import { useTheme } from '@/components/providers/theme-provider';
 import { useAppContext } from '@/components/layout/app-layout';
 import { searchEverything, type SearchResult } from '@/lib/actions/search';
+import { searchResultHref } from '@/lib/line-links';
 import { formatCurrency, formatDate, formatYearMonth } from '@/lib/constants';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import type { RecapRequest } from '@/lib/monthly-recap';
@@ -340,7 +341,7 @@ function PaletteContent({
             type: 'search' as CommandType,
             icon: <MdSearch />,
             action: () => {
-                if (r.href) router.push(r.href);
+                if (r.href) router.push(searchResultHref(r.href, new URL(window.location.href)));
                 else if (r.drawer) appContext?.openDrawer({ mode: 'edit', ...r.drawer });
             },
         }));

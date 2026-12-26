@@ -191,6 +191,7 @@ status and current membership indexes uncached for live-notification authorizati
 
 `split-groups.ts` `getRecentExpenses(groupId, limit)` selects at most 100 rows by
 `createdAt` across storage months; recent activity includes backdated entries.
+`getExpenseById(groupId, id)` reads only that row through the composite primary key.
 
 ## Known Limitations
 

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import {
   catchUpGroupRecurrences,
+  getSplitEntry,
   getSplitExpenses,
   getSplitGroupView,
   getSplitInsights,
@@ -55,6 +56,8 @@ export interface SplitGroupPageData extends SplitGroupView {
   /** The months `expenses` covers, newest first. */
   months: string[];
   expenses: SplitExpense[];
+  /** The requested live entry, or null if absent. Omitted without an entry id. */
+  linkedEntry?: SplitExpense | null;
   /** Up to when the user has seen this group; null on the very first visit. */
   lastSeenAt: string | null;
   /** Recurring expenses that were due have just been added. */
@@ -63,6 +66,7 @@ export interface SplitGroupPageData extends SplitGroupView {
 
 const pageSchema = z.object({
   groupId: idSchema,
+  entryId: idSchema.optional(),
   /** How many of the newest months with entries to include. */
   monthCount: z.number().int().min(1).max(1200),
   /** Months that must be included even when they are older. */
@@ -76,8 +80,11 @@ export async function getSplitGroupPage(input: z.input<typeof pageSchema>): Prom
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     const parsed = pageSchema.safeParse(input);
-    if (!parsed.success) return { success: false, error: 'Group not found' };
-    const { groupId, monthCount, alsoMonths, catchUp } = parsed.data;
+    if (!parsed.success) {
+      const invalidEntry = parsed.error.issues.some((issue) => issue.path[0] === 'entryId');
+      return { success: false, error: invalidEntry ? 'Invalid entry id' : 'Group not found' };
+    }
+    const { groupId, entryId, monthCount, alsoMonths, catchUp } = parsed.data;
 
     // Both check membership; a failed catch-up must not keep the page away.
     const caught = catchUp ? await catchUpGroupRecurrences(groupId) : null;
@@ -86,14 +93,19 @@ export async function getSplitGroupPage(input: z.input<typeof pageSchema>): Prom
     const newestFirst = [...view.data.summary.monthsWithData].reverse();
     const count = alsoMonths.reduce((n, m) => Math.max(n, newestFirst.indexOf(m) + 1), monthCount);
     const months = newestFirst.slice(0, count);
-    const expenses = months.length > 0 ? await getSplitExpenses(groupId, months) : { success: true, data: [] };
+    const [expenses, linkedEntry] = await Promise.all([
+      months.length > 0 ? getSplitExpenses(groupId, months) : { success: true, data: [] },
+      entryId ? getSplitEntry(groupId, entryId) : undefined,
+    ]);
     if (!expenses.success || !expenses.data) return { success: false, error: 'Failed to load the expenses' };
+    if (linkedEntry && !linkedEntry.success) return { success: false, error: linkedEntry.error };
     return {
       success: true,
       data: {
         ...view.data,
         months,
         expenses: expenses.data,
+        ...(linkedEntry && { linkedEntry: linkedEntry.data ?? null }),
         lastSeenAt: prefs?.splitLastSeenAt?.[groupId] ?? null,
         caughtUp: !!caught?.success && !!caught.data?.changed,
       },

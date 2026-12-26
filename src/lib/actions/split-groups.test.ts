@@ -49,7 +49,8 @@ vi.mock('@/lib/db/users', () => ({
 vi.mock('@/lib/db/split-groups', () => ({
   getSplitGroupById: vi.fn(async () => clone(state.group)),
   getSplitGroupSummary: vi.fn(async () => clone(state.summary)),
-  getExpenseById: vi.fn(async (_g: string, id: string) => state.rows.find((row) => row.id === id) ?? null),
+  getExpenseById: vi.fn(async (groupId: string, id: string) =>
+    state.rows.find((row) => row.groupId === groupId && row.id === id) ?? null),
   getRecentExpenses: vi.fn(async (groupId: string, limit: number) =>
     state.rows.filter((row) => row.groupId === groupId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit).map(clone)),
@@ -98,7 +99,7 @@ vi.mock('@/lib/db/split-groups', () => ({
 import { auth } from '@/lib/auth';
 import { updateTag } from 'next/cache';
 import { notifySplitActivity } from '@/lib/split-notify';
-import { locateExpense } from '@/lib/db/split-groups';
+import { getExpenseById, locateExpense } from '@/lib/db/split-groups';
 import {
   addSplitGroupMember,
   catchUpGroupRecurrences,
@@ -108,6 +109,7 @@ import {
   removeSplitGroupMember,
   updateSplitExpense,
   getSplitActivity,
+  getSplitEntry,
   getSplitExpenseExists,
 } from './split-groups';
 
@@ -273,7 +275,23 @@ describe('recurrence catch-up (BUG-14)', () => {
   });
 });
 
-describe('expense existence lookup', () => {
+describe('Split entry lookup', () => {
+  it('distinguishes a missing entry from a failed lookup', async () => {
+    expect(await getSplitEntry('g1', 'missing')).toEqual({ success: true, data: null });
+    vi.mocked(getExpenseById).mockRejectedValueOnce(new Error('Read failed'));
+    expect(await getSplitEntry('g1', 'missing')).toEqual({ success: false, error: 'Could not load the entry' });
+    vi.mocked(getExpenseById).mockRejectedValueOnce(new Error('Read failed'));
+    expect(await getSplitExpenseExists('g1', 'missing')).toEqual({ success: false, error: 'Could not check expense' });
+  });
+
+  it('rejects malformed ids and non-members before reading an entry', async () => {
+    expect(await getSplitEntry('g1', '../unsafe')).toEqual({ success: false, error: 'Invalid entry id' });
+    expect(await getSplitEntry('../unsafe', 'e1')).toEqual({ success: false, error: 'Group not found' });
+    signIn('outsider');
+    expect(await getSplitEntry('g1', 'e1')).toEqual({ success: false, error: 'You do not have access to this group' });
+    expect(getExpenseById).not.toHaveBeenCalled();
+  });
+
   it('checks existing and missing expenses for members, and rejects unsafe ids and non-members', async () => {
     state.rows = [expenseRow()];
     signIn(SAM);

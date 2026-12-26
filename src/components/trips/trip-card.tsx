@@ -11,7 +11,7 @@ import {
 } from "react-icons/md";
 import { formatCurrency, formatYearMonth } from "@/lib/constants";
 import { perDiemCountryName, rateNotice } from "@/lib/per-diem-rates";
-import { calculatePerDiem } from "@/lib/per-diem-utils";
+import { calculatePerDiem, computeTripHours } from "@/lib/per-diem-utils";
 import type { Trip, TripStatus } from "@/types";
 
 const STATUS_TAG: Record<
@@ -30,18 +30,15 @@ function formatDateTime(value: string): string {
 }
 
 function formatDuration(startDateTime: string, endDateTime: string): string {
-  const start = new Date(startDateTime);
-  const end = new Date(endDateTime);
-  const totalMinutes = Math.round(
-    (end.getTime() - start.getTime()) / (60 * 1000),
-  );
-  if (totalMinutes <= 0) return "–";
-  const days = Math.floor(totalMinutes / (24 * 60));
-  const hours = Math.round((totalMinutes - days * 24 * 60) / 60);
+  const { fullDays, remainderHours } = computeTripHours(startDateTime, endDateTime);
+  const remaining = Math.round(remainderHours * 60);
+  const hours = Math.floor(remaining / 60);
+  const minutes = remaining % 60;
   const parts: string[] = [];
-  if (days > 0) parts.push(`${days} day${days > 1 ? "s" : ""}`);
-  if (hours > 0) parts.push(`${hours} h`);
-  return parts.length > 0 ? parts.join(" ") : "< 1 h";
+  if (fullDays) parts.push(`${fullDays} day${fullDays > 1 ? "s" : ""}`);
+  if (hours) parts.push(`${hours} h`);
+  if (minutes) parts.push(`${minutes} min`);
+  return parts.join(" ") || "–";
 }
 
 export function TripCard({
@@ -71,7 +68,10 @@ export function TripCard({
   return (
     <div
       data-highlight-id={trip.id}
-      className={`rounded-xl border p-4 transition-colors ${
+      role="group"
+      aria-label={trip.name}
+      tabIndex={-1}
+      className={`min-w-0 rounded-xl border p-4 transition-colors [overflow-wrap:anywhere] ${
         "border-border bg-card"
       } ${trip.status === "reimbursed" ? "text-muted-foreground" : ""}`}
     >
@@ -81,7 +81,7 @@ export function TripCard({
             size={20}
             className="text-muted-foreground shrink-0"
           />
-          <h3 className="text-base font-semibold truncate">{trip.name}</h3>
+          <h3 className="text-base font-semibold">{trip.name}</h3>
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
           <Tag value={tag.value} severity={tag.severity} />
@@ -106,7 +106,7 @@ export function TripCard({
         {formatDuration(trip.startDateTime, trip.endDateTime)}
       </p>
 
-      <div className="mt-3 flex items-baseline justify-between">
+      <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-2">
         <span className="text-sm text-muted-foreground">Per diem total</span>
         <span className="text-xl font-bold">
           {formatCurrency(total, "EUR")}
@@ -121,9 +121,10 @@ export function TripCard({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 mt-2 text-xs text-muted-foreground">
-        {linkedAccountName && <span>To: {linkedAccountName}</span>}
+        {linkedAccountName && <span>To {linkedAccountName}</span>}
         <span>
-          Reimbursed: {formatYearMonth(trip.expectedReimbursementMonth)}
+          {trip.status === "reimbursed" ? "Originally expected" : "Expected reimbursement"}{" "}
+          {formatYearMonth(trip.expectedReimbursementMonth)}
         </span>
       </div>
 

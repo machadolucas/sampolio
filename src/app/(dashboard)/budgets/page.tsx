@@ -3,7 +3,6 @@
 import { PageHeader } from '@/components/ui/page-header';
 
 import { Suspense, useState, useEffect, useCallback, useRef } from 'react';
-import { useHighlightParam } from '@/lib/hooks/use-highlight-param';
 import { LoadError } from '@/components/ui/load-error';
 import { ListPageSkeleton } from '@/components/ui/skeletons';
 import { useAppContext } from '@/components/layout/app-layout';
@@ -63,7 +62,6 @@ function TripsAndBudgets() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
   useDataRefresh(fetchData);
-  useHighlightParam('trip', hasData);
 
   if (isLoading) {
     return <div className="space-y-4 max-w-5xl mx-auto p-4 md:p-6"><PageHeader title="Trips & Budgets" /><ListPageSkeleton showTitle={false} /></div>;
@@ -75,7 +73,14 @@ function TripsAndBudgets() {
       {loadFailed && <LoadError what="your trips and budgets" stale={hasData} onRetry={fetchData} />}
       {(hasData || !loadFailed) && (
         <>
-          <TripsSection trips={trips} accounts={accounts} budgets={budgets} onChanged={fetchData} />
+          <TripsSection
+            trips={trips}
+            accounts={accounts}
+            budgets={budgets}
+            ready={hasData}
+            loadFailed={loadFailed}
+            onChanged={fetchData}
+          />
           <BudgetsSection budgets={budgets} onChanged={fetchData} />
         </>
       )}

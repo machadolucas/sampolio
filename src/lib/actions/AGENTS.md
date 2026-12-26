@@ -68,6 +68,8 @@ frozen net). Covered by `partial-updates.test.ts`.
 | `app-info.ts` | Settings | `getSettingsData` reads authenticated settings fields, the app version and a Home Assistant configuration flag |
 | `data-changes.ts` | Live cache synchronization | `synchronizeDataChanges()` authenticates, rejects arguments, reads uncached viewer scopes, expires pending tags using Next directly, and acknowledges them after the response; returns an opaque `DataChangeState` revision without publishing another edit |
 
+`getSplitEntry` (`split-groups.ts`) checks group membership and returns the live expense or payment by id. Absence is a successful `null` response. `getSplitGroupPage` (`split-page.ts`) can include this lookup via `entryId` and returns `linkedEntry` separately from the paginated ledger.
+
 ## Cache Tags
 
 After mutations, invalidate the appropriate cache tag:
