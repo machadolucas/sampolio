@@ -1,93 +1,43 @@
 'use server';
 
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { updateTag } from '@/lib/cache-tags';
-import {
-  getBalanceSnapshots,
-  getAllAdjustments,
-  getReconciliationSessions,
-  deleteSnapshotsByIds,
-  deleteAdjustmentsByIds,
-  deleteSessionsByIds,
-} from '@/lib/db/reconciliation';
-import { getAccounts } from '@/lib/db/accounts';
-import { getPlannedItems, purgePlannedItem } from '@/lib/db/planned-items';
-import { computeCompactionPlan } from '@/lib/maintenance-utils';
-import type { ApiResponse } from '@/types';
+import { previewExpiredOverrides, removeExpiredOverrides } from '@/lib/db/maintenance';
+import type { ApiResponse, HistoryCompactionStats } from '@/types';
 
-export interface HistoryCompactionStats {
-  snapshots: number; // prunable balance snapshots (older than each entity's latest)
-  adjustments: number; // adjustments orphaned by the pruned snapshots
-  sessions: number; // reconciliation sessions older than the latest reconciliation month
-  keptAnchors: number; // latest-per-entity snapshots that are always retained
-  overrides: number; // expired per-occurrence overrides the projection already ignores
-}
+export type { HistoryCompactionStats } from '@/types';
 
-// Uncached reads: the plan must describe what is on disk right now.
-async function buildPlan(userId: string) {
-  const [snapshots, adjustments, sessions, accounts] = await Promise.all([
-    getBalanceSnapshots(userId),
-    getAllAdjustments(userId),
-    getReconciliationSessions(userId),
-    getAccounts(userId),
-  ]);
-  const accountInputs = await Promise.all(
-    accounts.map(async (account) => ({ account, plannedItems: await getPlannedItems(userId, account.id) }))
-  );
-  return computeCompactionPlan(snapshots, adjustments, sessions, accountInputs);
-}
-
-/** Report what a compaction would remove, without deleting anything. */
 export async function previewHistoryCompaction(): Promise<ApiResponse<HistoryCompactionStats>> {
-  const session = await auth();
-  if (!session?.user?.id) return { success: false, error: 'Not authenticated' };
   try {
-    const plan = await buildPlan(session.user.id);
-    return {
-      success: true,
-      data: {
-        snapshots: plan.snapshotIds.length,
-        adjustments: plan.adjustmentIds.length,
-        sessions: plan.sessionIds.length,
-        keptAnchors: plan.keptAnchorIds.length,
-        overrides: plan.overrides.length,
-      },
-    };
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Not authenticated' };
+    return { success: true, data: previewExpiredOverrides(session.user.id) };
   } catch (error) {
     console.error('Preview history compaction error:', error);
-    return { success: false, error: 'Failed to analyze history' };
+    return { success: false, error: 'Could not load the cleanup preview. Please try again.' };
   }
 }
 
-/** Prune pre-anchor reconciliation history and expired occurrence overrides.
- * Idempotent; never changes a forecast. */
-export async function compactHistory(): Promise<ApiResponse<HistoryCompactionStats>> {
-  const session = await auth();
-  if (!session?.user?.id) return { success: false, error: 'Not authenticated' };
+const previewSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+export async function compactHistory(
+  previewId: string,
+): Promise<ApiResponse<HistoryCompactionStats & { undoId: string }>> {
   try {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Not authenticated' };
     const userId = session.user.id;
-    const plan = await buildPlan(userId);
-    // Delete adjustments first so none are left dangling mid-operation.
-    const adjustments = await deleteAdjustmentsByIds(userId, plan.adjustmentIds);
-    const snapshots = await deleteSnapshotsByIds(userId, plan.snapshotIds);
-    const sessions = await deleteSessionsByIds(userId, plan.sessionIds);
-    if (snapshots + sessions + adjustments > 0) {
-      updateTag(`user:${userId}:reconciliation`);
-    }
-    const touchedAccounts = new Set<string>();
-    for (const { accountId, itemId } of plan.overrides) {
-      await purgePlannedItem(userId, accountId, itemId);
-      touchedAccounts.add(accountId);
-    }
-    for (const accountId of touchedAccounts) {
+    const parsed = previewSchema.safeParse(previewId);
+    if (!parsed.success) return { success: false, error: 'Preview the cleanup before confirming.' };
+    const result = removeExpiredOverrides(userId, parsed.data);
+    if (!result) return { success: false, error: 'The items changed. Nothing was removed. Preview again to review the current list.' };
+    for (const { accountId } of result.accounts) {
       updateTag(`user:${userId}:account:${accountId}:planned`);
     }
-    return {
-      success: true,
-      data: { snapshots, adjustments, sessions, keptAnchors: plan.keptAnchorIds.length, overrides: plan.overrides.length },
-    };
+    return { success: true, data: result };
   } catch (error) {
     console.error('Compact history error:', error);
-    return { success: false, error: 'Failed to compact history' };
+    return { success: false, error: 'Could not complete the cleanup. Please check the preview and try again.' };
   }
 }

@@ -131,7 +131,7 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `goals.ts` | `getGoals`, `getGoalById`, `createGoal`, `updateGoal`, `deleteGoal`, `addToGoal`, `recordGoalMilestone` |
 | `investments.ts` | `getInvestmentAccounts`, `getInvestmentAccountById`, `createInvestmentAccount`, `updateInvestmentAccount`, `deleteInvestmentAccount`, `getContributions`, `createContribution`, `updateContribution`, `deleteContribution` |
 | `maintenance.ts` | `previewHistoryCompaction`, `compactHistory` |
-| `planned.ts` | `getPlannedItems`, `getPlannedItemById`, `createPlannedItem`, `updatePlannedItem`, `deletePlannedItem`, `upsertRecurringItemOccurrenceOverride`, `deleteRecurringItemOccurrenceOverride`, `cleanupExpiredOverrides` |
+| `planned.ts` | `getPlannedItems`, `getPlannedItemById`, `createPlannedItem`, `updatePlannedItem`, `deletePlannedItem`, `upsertRecurringItemOccurrenceOverride`, `deleteRecurringItemOccurrenceOverride` |
 | `projection.ts` | `getProjection` (Zod-validated id + filters; logic in `computeAccountProjection`, `src/lib/account-projection.ts`) |
 | `receivables.ts` | `getReceivables`, `getReceivableById`, `createReceivable`, `updateReceivable`, `deleteReceivable`, `getRepayments`, `createRepayment`, `deleteRepayment` |
 | `reconciliation.ts` | `getBalanceSnapshots`, `getSnapshotsForEntity`, `getSnapshotsForMonth`, `getLatestSnapshot`, `deleteBalanceSnapshot`, `getAdjustmentsForSnapshot`, `createAdjustment`, `deleteAdjustment`, `getReconciliationSessions`, `getSessionForMonth`, `getLatestCompletedSession`, `updateSessionSnapshots`, `getReconciliationSummary` |
@@ -197,7 +197,7 @@ returns `{ undoId }`; `useUndoToast` offers **Undo** and Settings â†’ Finance â†
 lists the rest. `undoDelete` puts the rows back with their ids and expires the tags derived
 from them (`src/lib/trash-tags.ts`). Entries last 24 hours, belong to whoever deleted, and are
 pruned hourly. Without Undo: Split groups, mortgages, entries inside a budget, bank
-connections, history cleanup and account deletion.
+connections and account deletion. Settings cleanup moves all selected overrides to one Undo entry.
 
 ## 7. Encryption
 

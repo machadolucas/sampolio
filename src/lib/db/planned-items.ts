@@ -150,7 +150,7 @@ export async function deletePlannedItem(
   return moveToTrash(userId, null, [{ table: plannedItem, where: key(userId, accountId, itemId) }]);
 }
 
-/** Delete without an Undo (history cleanup). */
+/** Reset one changed occurrence to its recurring series. Settings cleanup uses moveToTrash. */
 export async function purgePlannedItem(userId: string, accountId: string, itemId: string): Promise<void> {
   deleteRows(plannedItem, key(userId, accountId, itemId));
 }

@@ -312,6 +312,36 @@ test('synthetic backup exports and merges back with confirmation cancellation pr
   ).toBeVisible();
 });
 
+test('Settings previews expired changes, cancels, removes and restores the same batch', async ({ page }) => {
+  await ensureAdvanced(page);
+  await page.getByRole('tab', { name: 'Data & Storage', exact: true }).click();
+  const card = page.getByRole('region', { name: 'Clean up expired changes' });
+  const preview = card.getByRole('button', { name: 'Preview cleanup' });
+  const remove = card.getByRole('button', { name: 'Remove expired changes' });
+  await expect(remove).toBeDisabled();
+  await preview.click();
+  await expect(card).toContainText('Everyday account');
+  await expect(card).toContainText('1 change can be removed');
+  await remove.click();
+  const confirm = page.getByRole('alertdialog', { name: 'Remove expired changes?' });
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectAccessibleModal(page);
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(remove).toBeEnabled();
+  await remove.click();
+  await confirm.getByRole('button', { name: 'Remove changes' }).click();
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  await expect(undo).toBeVisible();
+  await preview.click();
+  await expect(card).toContainText('No expired one-time changes to remove');
+  await expect(remove).toBeDisabled();
+  await undo.click();
+  await expect(page.getByText('Cleanup batch is back', { exact: true })).toBeVisible();
+  await preview.click();
+  await expect(card).toContainText('1 change can be removed');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test('a synthetic profile image can be cropped, saved and removed', async ({
   page,
 }) => {

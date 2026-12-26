@@ -84,6 +84,8 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 >
 > `getBankLinkedSplitRows(userId)` returns every entry made from a bank transaction in the user's groups, any month, archived groups included. `saveBankRepayment` checks across all Split groups that no entry uses the transaction, by its id in every copy of a shared account (`idsInEveryCopy`, `src/lib/bank/ledger-copies.ts`), inside the same SQLite transaction that attaches the link or inserts the payment. A reconnected payment also claims its original pending transaction ID. Attaching metadata updates only the payment document.
 >
+> **Expired overrides** (`maintenance.ts`): `removeExpiredOverrides` recomputes the user-scoped preview and moves an unchanged batch to trash in the same `inTx`. Reconciliation records stay intact.
+>
 > **Monthly check-in** (`reconciliation.ts`): `saveMonthlyCheckIn` scans existing snapshots once and writes openings, current fields and completion in one `inTx`. The current entity must still be active, owned and in the reviewed currency. Earlier history preserves newer fields. See `docs/projections-and-reconciliation.md` §9.
 >
 > **Balance snapshots** (`reconciliation.ts`): `createBalanceSnapshot(userId, entityType, entityId, yearMonth, expected, actual, source = 'manual', bankProvenance?)` upserts per entity/month (last write wins). `bankProvenance` sets the optional `balanceType` / `balanceAsOf` / `monthStartBalance` fields on a bank-sync snapshot; a write without it drops them. Semantics: `docs/projections-and-reconciliation.md` §3/§9.

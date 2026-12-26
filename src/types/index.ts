@@ -2020,6 +2020,18 @@ export type SplitNotifyEvent =
   | 'payment.recorded'
   | 'expense.generated';
 
+export interface HistoryCompactionStats {
+  previewId: string;
+  overrides: number;
+  accounts: Array<{
+    accountId: string;
+    name: string;
+    count: number;
+    firstMonth: YearMonth;
+    lastMonth: YearMonth;
+  }>;
+}
+
 /** Answer of a delete: pass `undoId` to `undoDelete` within a day to get everything back. */
 export interface Deleted {
   undoId: string | null;

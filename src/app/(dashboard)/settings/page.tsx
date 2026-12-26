@@ -13,7 +13,6 @@ import { InputText } from '@/components/ui/input-text';
 import { InputNumber } from '@/components/ui/input-number';
 import { Chip } from '@/components/ui/chip';
 import { Divider } from '@/components/ui/divider';
-import { Message } from '@/components/ui/message';
 import { TabView, TabPanel } from '@/components/ui/tab-view';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -26,7 +25,7 @@ import { getUserPreferences, updateCategories, updateTaxDefaults, updateCheckInR
 import { AlertBanner } from '@/components/ui/alert-banner';
 import { MobileNavCard } from '@/components/settings/mobile-nav-card';
 import { getAppVersion } from '@/lib/actions/app-info';
-import { previewHistoryCompaction, compactHistory, type HistoryCompactionStats } from '@/lib/actions/maintenance';
+import { HistoryCleanupCard } from '@/components/settings/history-cleanup-card';
 import { exportUserData, importUserData } from '@/lib/actions/data-transfer';
 import { downloadTextFile } from '@/lib/csv-utils';
 import { ITEM_CATEGORIES } from '@/lib/constants';
@@ -45,7 +44,7 @@ const AccountPanel = dynamic(
     { ssr: false, loading: () => <DelayedSpinner /> }
 );
 import type { MoneyAlertKind, TaxDefaults, SplitNotifyEvent } from '@/types';
-import { MdDownload, MdUpload, MdAccountBalanceWallet, MdAdd, MdCheck, MdGroup, MdCached, MdStorage, MdDeleteSweep } from 'react-icons/md';
+import { MdDownload, MdUpload, MdAccountBalanceWallet, MdAdd, MdCheck, MdGroup, MdCached } from 'react-icons/md';
 import { FaGithub } from 'react-icons/fa';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { RecentlyDeleted } from '@/components/settings/recently-deleted';
@@ -65,11 +64,6 @@ const MONEY_ALERT_TOGGLES: { key: MoneyAlertKind; label: string; hint: string }[
     { key: 'connection', label: 'Bank connection needs you', hint: 'When it is about to expire, or updates keep failing.' },
     { key: 'unusual-charge', label: 'Unusual payment', hint: 'When a payment is much larger than you usually make there.' },
 ];
-
-/** Records a history compaction would remove (kept anchors excluded). */
-function compactableCount(s: HistoryCompactionStats): number {
-    return s.snapshots + s.sessions + s.adjustments + s.overrides;
-}
 
 function SettingsPageInner() {
     const uid = useId();
@@ -128,12 +122,6 @@ function SettingsPageInner() {
     const [importCandidate, setImportCandidate] = useState<{ fileName: string; payload: unknown; accountCount: number; hasTrips: boolean } | null>(null);
     const [importReplaceMode, setImportReplaceMode] = useState(false);
     const importInputRef = useRef<HTMLInputElement>(null);
-
-    // Data & storage (history compaction)
-    const [compactPreview, setCompactPreview] = useState<HistoryCompactionStats | null>(null);
-    const [isPreviewing, setIsPreviewing] = useState(false);
-    const [isCompacting, setIsCompacting] = useState(false);
-    const [compactMessage, setCompactMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     // Active tab (deep-linkable via ?tab=general|finance|banking|data|admin|about)
     const [activeIndex, setActiveIndex] = useState(0);
@@ -316,48 +304,6 @@ function SettingsPageInner() {
         } else {
             runImport(importCandidate.payload, 'merge');
         }
-    };
-
-    const handlePreviewCompaction = async () => {
-        setIsPreviewing(true);
-        setCompactMessage(null);
-        try {
-            const res = await previewHistoryCompaction();
-            if (res.success && res.data) setCompactPreview(res.data);
-            else setCompactMessage({ type: 'error', text: res.error || 'Failed to analyze history' });
-        } finally {
-            setIsPreviewing(false);
-        }
-    };
-
-    const handleCompact = () => {
-        if (!compactPreview) return;
-        const total = compactableCount(compactPreview);
-        if (total === 0) return;
-        confirmDialog({
-            header: 'Remove old check-ins?',
-            message: `${total} old ${total === 1 ? 'entry' : 'entries'} will be removed. Your balances and forecasts stay the same. This cannot be undone.`,
-            icon: <UiWarningIcon size={16}/>,
-            acceptLabel: 'Remove',
-            rejectLabel: 'Cancel',
-            severity: 'danger',
-            accept: async () => {
-                setIsCompacting(true);
-                setCompactMessage(null);
-                try {
-                    const res = await compactHistory();
-                    if (res.success && res.data) {
-                        setCompactMessage({ type: 'success', text: 'Old check-ins are removed.' });
-                        setCompactPreview(null);
-                        notifyDataChanged();
-                    } else {
-                        setCompactMessage({ type: 'error', text: res.error || 'Could not remove old check-ins' });
-                    }
-                } finally {
-                    setIsCompacting(false);
-                }
-            },
-        });
     };
 
     const heading = `text-lg font-semibold mb-4 text-foreground`;
@@ -849,51 +795,6 @@ function SettingsPageInner() {
         </Card>
     );
 
-    const dataStorageCard = (
-        <Card>
-            <h2 className="text-lg font-semibold mb-2 text-foreground">
-                Data &amp; storage
-            </h2>
-            <p className="text-sm mb-4 text-muted-foreground">
-                Check-ins from before your latest one are no longer used. You can remove them; your
-                balances and forecasts stay exactly the same.
-            </p>
-            {compactPreview && (
-                <Message
-                    severity={compactableCount(compactPreview) > 0 ? 'info' : 'success'}
-                    className="mb-3 block"
-                    text={
-                        compactableCount(compactPreview) > 0
-                            ? `${compactableCount(compactPreview)} old entries can go. The ${compactPreview.keptAnchors} balances your forecasts start from stay.`
-                            : 'Nothing to clean up.'
-                    }
-                />
-            )}
-            {compactMessage && (
-                <Message severity={compactMessage.type} className="mb-3 block" text={compactMessage.text} />
-            )}
-            <div className="flex gap-2">
-                <Button
-                    label="See what can go"
-                    icon={<MdStorage />}
-                    outlined
-                    size="small"
-                    onClick={handlePreviewCompaction}
-                    loading={isPreviewing}
-                />
-                <Button
-                    label="Remove old check-ins"
-                    icon={<MdDeleteSweep />}
-                    severity="warning"
-                    size="small"
-                    onClick={handleCompact}
-                    loading={isCompacting}
-                    disabled={!compactPreview || compactableCount(compactPreview) === 0}
-                />
-            </div>
-        </Card>
-    );
-
     const adminCard = (
         <Card>
             <h2 className={heading}>Admin Settings</h2>
@@ -1067,7 +968,7 @@ function SettingsPageInner() {
                     <TabPanel header="Data & Storage">
                         <div className="space-y-6">
                             {dataExportCard}
-                            {dataStorageCard}
+                            <HistoryCleanupCard />
                         </div>
                     </TabPanel>
                 )}

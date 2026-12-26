@@ -38,8 +38,7 @@ be toggled before the saved value arrives.
 ### Data & Storage
 - **Export Data**: `exportUserData()` (`src/lib/actions/data-transfer.ts`) assembles every user-scoped entity — accounts with their items, investments, debts, receivables, goals, budgets, **trips**, reconciliation history, preferences — into one JSON envelope at `EXPORT_VERSION` **2** (`src/lib/schemas/data-transfer.schema.ts`), downloaded client-side as `sampolio-export-<date>.json`. It reads straight from the DB (`readUserDataForExport` in `src/lib/db/data-transfer.ts`, never the `'use cache'` wrappers), so the file matches what is stored. Excludes shared mortgages/split groups and all bank data (listed in the payload's `notIncluded`).
 - **Import Data**: hidden file input → client-side JSON parse → a dialog showing the file's account count with a "replace all" checkbox (default **merge** = upsert by id; replace requires an extra destructive `confirmDialog`). Runs `importUserData(payload, { mode })`. The whole payload is validated first (domain rows incl. accounts/recurring/planned/budget months and trips; at most `MAX_IMPORT_ROWS_PER_ARRAY` 20 000 rows per array and `MAX_IMPORT_ROWS_TOTAL` 50 000 overall); any failure rejects the import and names the failing path. Trip rows need safe ids, `YYYY-MM-DDTHH:mm` start/end with the end after the start and at most `MAX_IMPORT_TRIP_DAYS` (1830) apart, a real `expectedReimbursementMonth`, and `rates.countryRates`. A **v1** backup (no `trips` key) still imports: no trips are restored and replace mode keeps the current `trips/` directory — the dialog says so up front, the replace confirm lists what is wiped accordingly, and the response carries a warning; `ImportCounts.trips` is `null` then. Orphaned `paidByCardLinkId` refs are stripped. Each response warning becomes a "warn" toast. Bank data is never touched.
-- Preview then run history compaction via `previewHistoryCompaction` / `compactHistory` (`src/lib/actions/maintenance.ts`; the run is confirmed through the global `confirmDialog`)
-- Prunes accumulated reconciliation snapshots/sessions/adjustments and expired per-occurrence overrides ("expired one-time changes to repeating items"); keeps the latest snapshot per entity, is anchor-gated and idempotent (projections stay byte-identical), and never touches mortgage data — mechanics in `docs/projections-and-reconciliation.md` §10
+- **Clean up expired changes**: `HistoryCleanupCard` previews dated edits and skips by account. The shared confirmation explains what happens if a forecast moves back. Cleanup preserves all reconciliation history and gives the batch one Undo entry. Mechanics in `docs/projections-and-reconciliation.md` §10.
 
 ### Admin (visible only to admin users)
 - **Allow self-signup**: toggle public registration
@@ -63,7 +62,7 @@ Renders `AccountPanel` (`src/components/settings/account-panel.tsx`, dynamic-imp
 - `src/lib/actions/user-preferences.ts` — Read/update preferences
 - `src/lib/actions/bank.ts` — Bank connections (Enable Banking) — connect/reconnect/refresh, link config
 - `src/lib/actions/data-transfer.ts` — JSON backup export/import
-- `src/lib/actions/maintenance.ts` — History compaction preview/run
+- `src/lib/actions/maintenance.ts` — Preview and remove expired occurrence changes
 - `src/lib/actions/admin.ts` — User management, app settings (admin only)
 - `src/lib/actions/app-info.ts` — App version
 
@@ -71,4 +70,4 @@ Renders `AccountPanel` (`src/components/settings/account-panel.tsx`, dynamic-imp
 
 Transient save results (admin settings, categories, tax defaults, export/import)
 use the global `useToast()`. Persistent inline `Message`s remain only for the
-compaction preview/result, which the user reads while deciding.
+cleanup preview and errors. A successful removal uses the shared Undo toast.

@@ -151,11 +151,6 @@ export async function deleteBalanceSnapshot(userId: string, snapshotId: string):
   return deleteByIds(balanceSnapshot, userId, [snapshotId]) > 0;
 }
 
-/** Bulk-delete snapshots by id in one transaction. Returns the count removed. */
-export async function deleteSnapshotsByIds(userId: string, ids: string[]): Promise<number> {
-  return deleteByIds(balanceSnapshot, userId, ids);
-}
-
 // ============================================================
 // Reconciliation Adjustments
 // ============================================================
@@ -177,11 +172,6 @@ export async function getAdjustmentsForSnapshot(
 
 export async function getAllAdjustments(userId: string): Promise<ReconciliationAdjustment[]> {
   return readAdjustments(userId);
-}
-
-/** Bulk-delete adjustments by id in one transaction. Returns the count removed. */
-export async function deleteAdjustmentsByIds(userId: string, ids: string[]): Promise<number> {
-  return deleteByIds(reconciliationAdjustment, userId, ids);
 }
 
 export async function createAdjustment(
@@ -238,11 +228,6 @@ export async function getLatestCompletedSession(
     .filter(s => s.status === 'completed')
     .sort((a, b) => b.yearMonth.localeCompare(a.yearMonth));
   return completed.length > 0 ? completed[0] : null;
-}
-
-/** Bulk-delete reconciliation sessions by id in one transaction. Returns the count removed. */
-export async function deleteSessionsByIds(userId: string, ids: string[]): Promise<number> {
-  return deleteByIds(reconciliationSession, userId, ids);
 }
 
 export async function createReconciliationSession(

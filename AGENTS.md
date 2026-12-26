@@ -131,9 +131,9 @@ The dashboard group already wraps/authenticates pages; `/` is Home and
 Taxed income projects at frozen `netAmount`; snapshots are last-write-wins per
 entity/month (a manual one is the month's opening balance, a bank-sync one a live
 balance carrying its stored `monthStartBalance`). Monthly check-in saves all
-confirmed rows and completion in one transaction. Occurrence overrides replace
-that occurrence. Card-paid expenses
-enter the card bill once; injected mortgage/budget/card/goal/trip lines are
+confirmed rows and completion in one transaction. Settings cleanup preserves all
+check-in history. An override replaces one occurrence. Card-paid expenses
+enter the card bill once. Injected mortgage/budget/card/goal/trip lines are
 read-only. Scenarios reuse the same gathered inputs and are never persisted.
 
 Shared mortgage, Budgets, Goals, Trips, Split, avatars, and self-service have

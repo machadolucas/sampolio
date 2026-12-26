@@ -92,6 +92,7 @@ Context providers wrapped around the app:
 - `celebration-provider.tsx` — `useCelebration().celebrate('checkmark' | 'confetti')`: the celebration overlays (split-expense create / settle-up; see `docs/architecture.md` §17 Motion guidance). The checkmark is a ~900ms badge-pop with an expanding ring + 6-dot burst + check draw (every keyframe uses `forwards` since the overlay unmounts). Mounted inside `ToastProvider` in `AppLayout`; returns `false` under reduced motion so callers fall back to flash-highlight + toast.
 
 ### `settings/`
+- `history-cleanup-card.tsx` — shows expired edits by account and month range. Rechecks an open preview on data changes and offers Undo for the confirmed batch.
 - `account-panel.tsx` — Settings → Account: profile picture, change-password form, `PasskeysPanel`, danger zone (start fresh / delete account); dynamic-imported by the settings page.
 - `passkeys-panel.tsx` — add/rename/delete passkeys (Better Auth passkey client) + the `PASSKEY_REAUTH_REQUIRED` "sign in again" prompt.
 - `mobile-nav-card.tsx` — Settings → General "Mobile navigation" card: pick 1–4 bottom-nav tabs (chip grid over all `navItems`) and drag-reorder them in a preview row driven by `useJiggleReorder`; the greyed trailing "More" cell is never registered with the hook. Persists via `updateBottomNavIds` with optimistic `AppContext.setBottomNavIds` + rollback/toast; "Reset to default" sends `null`.

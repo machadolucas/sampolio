@@ -2,7 +2,7 @@
 
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
-import { cachedGetAccountById, cachedGetPlannedItems, cachedGetPlannedItemById, cachedGetLatestSnapshot } from '@/lib/db/cached';
+import { cachedGetAccountById, cachedGetPlannedItems, cachedGetPlannedItemById } from '@/lib/db/cached';
 import {
   getPlannedItems as dbGetPlannedItems,
   createPlannedItem as dbCreatePlannedItem,
@@ -10,8 +10,6 @@ import {
   deletePlannedItem as dbDeletePlannedItem,
   purgePlannedItem,
 } from '@/lib/db/planned-items';
-import { resolveAnchor, compareYearMonths } from '@/lib/projection';
-import { expiredOverrideCutoff } from '@/lib/maintenance-utils';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import type { ApiResponse, PlannedItem, YearMonth, Deleted } from '@/types';
@@ -295,8 +293,6 @@ export async function upsertRecurringItemOccurrenceOverride(
     }
 
     updateTag(`user:${session.user.id}:account:${accountId}:planned`);
-    // Opportunistically prune overrides the projection no longer uses.
-    await cleanupExpiredOverrides(accountId).catch(() => {});
     return { success: true, data: result };
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -335,57 +331,9 @@ export async function deleteRecurringItemOccurrenceOverride(
 
     await purgePlannedItem(session.user.id, accountId, override.id);
     updateTag(`user:${session.user.id}:account:${accountId}:planned`);
-    await cleanupExpiredOverrides(accountId).catch(() => {});
     return { success: true };
   } catch (error) {
     console.error('Delete occurrence override error:', error);
     return { success: false, error: 'Failed to delete occurrence override' };
-  }
-}
-
-/**
- * Clean up expired recurring-item occurrence overrides for an account.
- * Deletes override PlannedItems where scheduledDate is more than 2 months ago.
- */
-export async function cleanupExpiredOverrides(
-  accountId: string
-): Promise<ApiResponse<{ deleted: number }>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: 'Unauthorized' };
-    }
-
-    const account = await cachedGetAccountById(session.user.id, accountId);
-    if (!account) {
-      return { success: false, error: 'Account not found' };
-    }
-
-    const allPlanned = await cachedGetPlannedItems(session.user.id, accountId);
-
-    // Cut off relative to the projection anchor (latest reconciliation snapshot,
-    // else genesis) minus 2 months — the SAME window the projection itself uses
-    // to exclude overrides (see calculateProjection). This guarantees we only
-    // delete overrides the projection already ignores, so forecasts never change.
-    const latestSnapshot = await cachedGetLatestSnapshot(session.user.id, 'cash-account', accountId);
-    const anchor = resolveAnchor(account.startingDate, account.startingBalance, latestSnapshot);
-    const cutoffYM = expiredOverrideCutoff(anchor.startMonth);
-
-    const expired = allPlanned.filter(
-      p => p.isRecurringOverride && p.scheduledDate && compareYearMonths(p.scheduledDate, cutoffYM) < 0
-    );
-
-    for (const item of expired) {
-      await purgePlannedItem(session.user.id, accountId, item.id);
-    }
-
-    if (expired.length > 0) {
-      updateTag(`user:${session.user.id}:account:${accountId}:planned`);
-    }
-
-    return { success: true, data: { deleted: expired.length } };
-  } catch (error) {
-    console.error('Cleanup expired overrides error:', error);
-    return { success: false, error: 'Failed to clean up overrides' };
   }
 }

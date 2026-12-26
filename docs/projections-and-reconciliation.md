@@ -233,14 +233,12 @@ item fires in an overridden month:
 The override is therefore applied **in place of** that month's occurrence, never in
 addition to it.
 
-**Expiry**: the engine ignores overrides with `scheduledDate` earlier than
+**Expiry.** The engine ignores overrides with `scheduledDate` earlier than
 `projectionStart − 2 months`. `expiredOverrideCutoff(anchorMonth, currentMonth)`
-(`src/lib/maintenance-utils.ts`) computes the deletion window from the **anchor** — the
-anchor month clamped to the current month, minus 2 — which guarantees only overrides the
-projection already ignores are deleted (card-bill forecasts, `taggedSpendForMonth`, only
-read spend months from the open cycle on), so forecasts never change. Two callers share
-it: `cleanupExpiredOverrides` (`src/lib/actions/planned.ts`), which auto-runs
-(fire-and-forget) after every override upsert/delete, and history compaction (§10).
+in `src/lib/maintenance-utils.ts` takes the earlier of the anchor and current month,
+then subtracts two months. This also protects card-bill forecasts, which read spend
+from the open cycle on (`taggedSpendForMonth`). Editing or resetting an occurrence
+leaves unrelated overrides alone. Settings offers an explicit cleanup (§10).
 
 ## 5. Injected read-only lines (the transfer pattern)
 
@@ -663,34 +661,29 @@ available-type balance) is never written at all — the previous anchor stays (s
 
 ## 10. History compaction
 
-Snapshots, sessions and adjustments accumulate but projections only ever read the
-**latest snapshot per entity**, so older history is dead weight, never load-bearing.
+Settings → Data & Storage → **Clean up expired changes** removes only expired
+one-time edits and skips for recurring items (§4). `computeCompactionPlan`
+(`src/lib/maintenance-utils.ts`) requires a valid override id, account, linked
+series id and month on a one-off row. It leaves card-tagged and reimbursement
+rows alone. A malformed cash snapshot month excludes that account from cleanup.
 
-`computeCompactionPlan` (`src/lib/maintenance-utils.ts`, pure) returns a
-`CompactionPlan`:
+All reconciliation snapshots, adjustments and sessions stay. Older openings
+feed `computeWealthHistory`, backdated check-ins and legacy debt progress.
+Completed sessions supply Cashflow markers and reminders even when the most
+recent balance comes from a bank. Shared mortgages are outside the plan.
 
-- **keep** the latest snapshot per `(entityType, entityId)` (`keptAnchorIds`);
-- **prune** all older snapshots, adjustments whose `snapshotId` points at a pruned
-  snapshot, sessions with `yearMonth` strictly before the latest reconciliation
-  month across all entities, and each cash account's **expired occurrence overrides**
-  (`overrides`: planned rows with `isRecurringOverride` dated before
-  `expiredOverrideCutoff` of that account's anchor — the kept latest snapshot, else
-  genesis).
+`previewHistoryCompaction` and `compactHistory` in `src/lib/actions/maintenance.ts`
+use uncached, user-scoped reads in `src/lib/db/maintenance.ts`. The preview shows
+counts and month ranges by account. Confirmation supplies a digest of the reviewed
+batch. `removeExpiredOverrides` recomputes the plan, rejects changes and calls
+`moveToTrash` for the whole matching batch in one transaction. Each affected
+account's planned tag expires after commit. Undo remains available for 24 hours
+in Settings → Finance → Recently deleted. Moving a forecast back to a removed
+month can restore the series' usual amount or make a skipped payment reappear.
 
-Because the plan is anchor-gated it is idempotent (running twice removes nothing new)
-and every projection is identical before and after — asserted in
-`src/lib/maintenance-utils.test.ts` ("the projection anchor is identical before and
-after compaction"). Mortgage data (actuals, drift snapshots — the mortgage engine needs
-them from genesis) lives in the shared mortgage storage and is entirely outside this
-plan.
-
-Actions (`src/lib/actions/maintenance.ts`) build the plan from **uncached** reads (the
-plan must describe what is on disk now): `previewHistoryCompaction` reports counts
-(`HistoryCompactionStats`, incl. `overrides`) without deleting; `compactHistory` deletes
-(adjustments first, so none dangle mid-operation), invalidates `user:{id}:reconciliation`
-when reconciliation rows went, and `user:{id}:account:{accountId}:planned` for each
-account whose overrides were pruned. UI: **Settings → Data &
-storage** (`src/app/(dashboard)/settings/page.tsx`).
+`src/lib/actions/maintenance.test.ts` verifies that history, completion dates and
+adjustments survive, and exercises stale previews, rollback and Undo.
+`src/lib/maintenance-utils.test.ts` covers the cutoff and cashflow parity.
 
 ## 11. Scenarios / "What If?" (`runScenarioProjection`)
 
@@ -774,10 +767,8 @@ transactions against its own (possibly modified) lines automatically, since
 - **Scenario runs must share one `currentMonthActuals`.** Passing it to only one of
   `current`/`modified` (or a stale copy across the two calls) would make the Playground's
   absolute balances diverge from what the cashflow page shows for the same month.
-- **Compaction must stay anchor-gated.** Pruning anything other than
-  non-latest-per-entity snapshots, their orphaned adjustments, older sessions, and
-  overrides before `expiredOverrideCutoff` (or touching mortgage data) breaks the
-  byte-identical-projection guarantee.
+- **Keep all check-in history.** A balance can be needed for past month ends
+  even after a later snapshot becomes the forecast anchor.
 - **Override cleanup must use `expiredOverrideCutoff`** (anchor clamped to the current
   month, `− 2` months), the same window `calculateProjection` uses — a calendar-based
   cutoff could delete an override a stale-anchored projection still reads.

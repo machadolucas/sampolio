@@ -136,7 +136,7 @@ async function seed() {
     startDate: start,
     category: "Salary",
   });
-  await createRecurringItem(alex.id, {
+  const rent = await createRecurringItem(alex.id, {
     accountId: account.id,
     name: "Synthetic rent",
     type: "expense",
@@ -144,6 +144,17 @@ async function seed() {
     frequency: "monthly",
     startDate: start,
     category: "Housing",
+  });
+  // An old exception predating the account's current forecast window.
+  await createPlannedItem(alex.id, {
+    accountId: account.id,
+    name: "Expired synthetic change",
+    type: "expense",
+    kind: "one-off",
+    amount: 900,
+    scheduledDate: format(addMonths(now, -6), "yyyy-MM"),
+    isRecurringOverride: true,
+    linkedRecurringItemId: rent.id,
   });
   await createPlannedItem(alex.id, {
     accountId: account.id,
