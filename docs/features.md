@@ -1294,9 +1294,8 @@ Account "Profile picture" block).
   It is **excluded from the JSON backup** (`data-transfer.ts` never touches it). `User.avatarVersion?: number`
   is the only encrypted-record field; `setUserAvatar(userId, Buffer | null)` (`src/lib/db/users.ts`)
   writes/removes the file and bumps the version.
-- **Served by `src/app/api/avatars/[userId]/route.ts`** (the SECOND non-auth API route,
-  alongside the bank callback): session-gated, a `^[A-Za-z0-9-]+$` userId guard (blocks path
-  traversal), `Cache-Control: private, max-age=31536000, immutable`, and a `?v={avatarVersion}`
+- **Serving avatars**. `src/app/api/avatars/[userId]/route.ts` requires a session, a safe
+  user id and a current avatar version on a user who has not been deleted. Responses use `Cache-Control: private, max-age=31536000, immutable`, and a `?v={avatarVersion}`
   cache-buster from `avatarUrlFor`. Node runtime (needs `fs`). In `proxy.ts`, cookie-bearing requests are exempt
   from rate limiting and this path is not auth-redirected.
 - **Read path**: `PublicUser.avatarUrl` is computed by `toPublicUser` / `avatarUrlFor`
@@ -1304,10 +1303,11 @@ Account "Profile picture" block).
   (`src/lib/actions/user-profiles.ts`) to **any** authenticated user (no email/role leaked, so it
   is safe for cross-user member displays). Client: `<UserAvatar>` (`src/components/ui/user-avatar.tsx`,
   renders the image or initials on a deterministic `getAvatarColor` hsl hash from `avatar-utils.ts`),
-  the `useUserProfiles` hook (`src/lib/hooks/use-user-profiles.ts`, module cache + inflight dedup +
-  `invalidateUserProfiles`), and `AvatarEditorDialog` (drop/paste/browse → EXIF-normalized ≤2048px
+  the `useUserProfiles` hook (`src/lib/hooks/use-user-profiles.ts`), and `AvatarEditorDialog` (drop/paste/browse → EXIF-normalized ≤2048px
   source → `react-easy-crop` round crop + zoom [lazy-loaded dependency] → 256×256 WebP q0.85,
-  JPEG fallback).
+  JPEG fallback). The hook batches overlapping requests in groups of up to 50 ids.
+  Successful refreshes remove omitted profiles. Failed reads preserve the last result.
+  A superseded response cannot bring back an invalidated name or photo.
 - **Write path**: `updateMyAvatar` (`actions/account.ts`, self); admin `updateUser` accepts an
   `avatarDataUri` field (`avatarDataUriSchema` in `src/lib/schemas/user.schema.ts`).
 - **Cache invalidation is the `users` tag only** — the avatar is **never denormalized** into shared

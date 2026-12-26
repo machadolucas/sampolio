@@ -17,7 +17,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { readFile } from 'fs/promises';
 import { auth } from '@/lib/auth';
-import { getAvatarPath } from '@/lib/db/users';
+import { findUserById, getAvatarPath } from '@/lib/db/users';
 
 // User ids are UUIDs; this also blocks any path-traversal payload before the id
 // is ever passed to a filesystem path join.
@@ -35,6 +35,12 @@ export async function GET(
   const { userId } = await params;
   if (!SAFE_USER_ID.test(userId)) {
     return NextResponse.json({ error: 'Invalid user id' }, { status: 400 });
+  }
+
+  // A file can outlive a committed deletion if the filesystem is unavailable.
+  const owner = await findUserById(userId);
+  if (!owner?.avatarVersion || owner.deletedAt) {
+    return NextResponse.json({ error: 'No avatar' }, { status: 404 });
   }
 
   let buf: Buffer;

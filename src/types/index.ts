@@ -63,7 +63,15 @@ export interface AccountDeletionSummary {
   mortgagesToDelete: number;
 }
 
+export interface AccountDeletionOutcome {
+  revokeUnconfirmed: boolean;
+  avatarCleanupFailed: boolean;
+}
+
 export interface AccountDeletionPreflight {
+  reviewedUserId: string;
+  /** Identifies the set of records and shared memberships the user reviewed. */
+  reviewId: string;
   blockers: AccountDeletionBlocker[];
   summary: AccountDeletionSummary;
 }

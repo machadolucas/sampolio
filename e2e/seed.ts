@@ -120,6 +120,15 @@ async function seed() {
       `Sam ${String(index).padStart(2, "0")}`,
     );
     if (index === 1) bankUserId = extra.id;
+    if (process.env.SAMPOLIO_FIXTURE_DELETE === "1" && index >= 4 && index <= 6) {
+      await createBankConnection(extra.id, { aspspName: "Synthetic deletion bank", aspspCountry: "FI" });
+      await updateUserPreferences(extra.id, { hasCompletedOnboarding: true });
+      const creator = { userId: extra.id, name: extra.name, email: extra.email };
+      await createSplitGroup(creator, { name: "Synthetic solo group", currency: "EUR" }, []);
+      await createSplitGroup(creator, { name: "Synthetic shared group", currency: "EUR" }, [
+        { userId: sam.id, name: sam.name, email: sam.email, role: "owner" },
+      ]);
+    }
     // One throwaway owner per viewport for the real Start fresh workflow.
     if (index >= 7 && index <= 9) {
       await createBankConnection(extra.id, { aspspName: "Synthetic reset bank", aspspCountry: "FI" });

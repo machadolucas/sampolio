@@ -6,6 +6,7 @@ import { CURRENCY_VALUES } from '@/lib/constants';
 import { auth } from '@/lib/auth';
 import { updateTag } from '@/lib/cache-tags';
 import { findUserByEmail } from '@/lib/db/users';
+import { SharedMembershipError } from '@/lib/db/shared-membership';
 import {
   createMortgage as dbCreateMortgage,
   updateMortgage as dbUpdateMortgage,
@@ -277,13 +278,17 @@ export async function createMortgage(
     const mortgage = await dbCreateMortgage(
       { userId: session.user.id, email: session.user.email ?? '', name: session.user.name ?? 'You' },
       validated,
-      resolved
+      resolved,
+      { requireActiveAccounts: true },
     );
     invalidateForMembers(mortgage);
     return { success: true, data: mortgage };
   } catch (error) {
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
+    }
+    if (error instanceof SharedMembershipError) {
+      return { success: false, error: error.reason === 'inactive-invitee' ? 'An invited account is no longer active at that email' : 'Unauthorized' };
     }
     console.error('Create mortgage error:', error);
     return { success: false, error: 'Failed to create mortgage' };
@@ -361,9 +366,6 @@ export async function addMortgageMemberByEmail(
     if (!user || !user.isActive) {
       return { success: false, error: 'No active Sampolio account uses that email yet' };
     }
-    if (loaded.mortgage.members.some((m) => m.userId === user.id)) {
-      return { success: false, error: 'That person is already a member' };
-    }
     const member: MortgageMember = {
       userId: user.id,
       email: user.email,
@@ -373,7 +375,7 @@ export async function addMortgageMemberByEmail(
       loanSharePercent: validated.loanSharePercent,
       ownershipTargetPercent: validated.ownershipTargetPercent,
     };
-    const updated = await dbAddMortgageMember(mortgageId, member);
+    const updated = await dbAddMortgageMember(mortgageId, member, loaded.userId);
     if (!updated) return { success: false, error: 'Mortgage not found' };
     invalidateForMembers(updated);
     updateTag(`user:${user.id}:mortgages`);
@@ -381,6 +383,11 @@ export async function addMortgageMemberByEmail(
   } catch (error) {
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
+    }
+    if (error instanceof SharedMembershipError) {
+      if (error.reason === 'inactive-invitee') return { success: false, error: 'No active Sampolio account uses that email yet' };
+      if (error.reason === 'already-member') return { success: false, error: 'That person is already a member' };
+      return { success: false, error: error.reason === 'not-owner' ? 'Only an owner can do that' : 'Unauthorized' };
     }
     console.error('Add mortgage member error:', error);
     return { success: false, error: 'Failed to add member' };

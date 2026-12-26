@@ -28,8 +28,9 @@ SQLite DB (`src/lib/db/sqlite/`). Enable Banking is optional, read-only, and doc
 - DB module read-modify-writes run in one synchronous transaction (`inTx`),
   but an action that reads, awaits and then writes is not serialized. Shared
   mortgages and split groups are action-layer access-controlled because their
-  tables are not user-scoped; split writes use the single-node group mutex.
-  Keep those limits visible in [`docs/known-gaps.md`](docs/known-gaps.md).
+  tables are not user-scoped. Split writes use the single-node group mutex.
+  Self-deletion takes ordered Split locks and removes shared memberships and the
+  account together in `commitAccountDeletion`. Keep remaining limits visible in [`docs/known-gaps.md`](docs/known-gaps.md).
 
 ## Where to look
 

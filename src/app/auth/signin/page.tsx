@@ -15,6 +15,8 @@ import { BrandLogo } from '@/components/layout/brand-logo';
 import { MdLogin, MdSync, MdFingerprint } from 'react-icons/md';
 import { signInSchema, type SignInFormData } from '@/lib/schemas/auth.schema';
 import { safeCallbackPath } from '@/lib/safe-redirect';
+import { AccountDeletionNotice } from '@/components/settings/account-deletion-notice';
+import { takeAccountDeletionReceipt, type AccountDeletionReceipt } from '@/lib/account-deletion-receipt';
 
 // Constants for rate limiting feedback.
 // Keep MAX_FAILED_ATTEMPTS in sync with the server-side value in src/lib/db/users.ts.
@@ -54,6 +56,17 @@ function SignInForm() {
   const [attemptCount, setAttemptCount] = useState(0);
   const [isLocked, setIsLocked] = useState(false);
   const [lockoutTimeRemaining, setLockoutTimeRemaining] = useState(0);
+  const [deletionReceipt, setDeletionReceipt] = useState<AccountDeletionReceipt | null>(null);
+
+  useEffect(() => {
+    // Read after hydration. The authenticated page can hand off only an
+    // outcome, without putting account details into the sign-in URL.
+    const frame = requestAnimationFrame(() => {
+      const receipt = takeAccountDeletionReceipt();
+      if (receipt) setDeletionReceipt(receipt);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   const lockoutTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -239,6 +252,11 @@ function SignInForm() {
     <div className="auth-shell min-h-dvh flex items-center justify-center px-4 py-8">
       <Card header={header} className="auth-card w-full max-w-md">
         <div data-slot="auth-body" className="auth-form-body">
+        {deletionReceipt && (
+          <div className="mb-4">
+            <AccountDeletionNotice receipt={deletionReceipt} />
+          </div>
+        )}
         <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
           {error && (
             <Message severity="error" text={error} className="w-full" />

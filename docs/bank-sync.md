@@ -76,7 +76,7 @@ Renewal requires new SCA on the same connection. `beginReconnect` calls `savePen
 
 `detachBankConnection` in `src/lib/db/bank-connections.ts` reads the current connection and secret, then removes both, the sync history and the current and former accounts’ ledgers and transaction categories in one transaction. Other connections, shop rules, cash accounts, balance snapshots and Split entries stay.
 
-After commit, `teardownBankConnection` stops queued money alerts. `disconnectBankConnection` publishes the affected tags before waiting for the bank. Start fresh collects the distinct session ids in the wipe transaction and calls `revokeRemovedSessions` afterwards. Each provider DELETE has an eight-second fetch deadline (`ebFetch` in `src/lib/bank/client.ts`). Missing sessions, pending authorizations or provider failures can leave revocation unconfirmed. Settings tells the user to check access at the bank. Deleted local sessions cannot be used to retry. New secret writes require the connection to still exist.
+After commit, `teardownBankConnection` stops queued money alerts. `disconnectBankConnection` publishes the affected tags before waiting for the bank. Start fresh and account deletion collect distinct session ids in their respective transactions and call `revokeRemovedSessions` after commit. Each provider DELETE has an eight-second fetch deadline (`ebFetch` in `src/lib/bank/client.ts`). Missing sessions, pending authorizations or provider failures can leave revocation unconfirmed. Settings or the signed-out deletion receipt tells the user to check access at the bank. Deleted local sessions cannot be used to retry. New secret writes require the connection to still exist.
 
 ## 6. Sync engine
 

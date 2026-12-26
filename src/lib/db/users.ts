@@ -79,11 +79,28 @@ export function getAvatarPath(userId: string): string {
   return path.join(getUserDir(userId), AVATAR_FILE);
 }
 
-/** Write (or, with null, delete) a user's avatar image and bump
- * avatarVersion. Returns the updated user, or null if the user doesn't exist. */
-export async function setUserAvatar(userId: string, image: Buffer | null): Promise<User | null> {
+// Account deletion must finish after any avatar write already in progress.
+// A queued update re-reads the owner before it can create a directory.
+const avatarJobs = (globalThis as {
+  __sampolioAvatarJobs?: Map<string, Promise<unknown>>;
+}).__sampolioAvatarJobs ??= new Map<string, Promise<unknown>>();
+
+function withAvatarLock<T>(userId: string, operation: () => Promise<T>): Promise<T> {
+  const prior = avatarJobs.get(userId) ?? Promise.resolve();
+  const task = prior.then(operation, operation);
+  avatarJobs.set(userId, task);
+  return task.finally(() => {
+    if (avatarJobs.get(userId) === task) avatarJobs.delete(userId);
+  });
+}
+
+export function setUserAvatar(userId: string, image: Buffer | null): Promise<User | null> {
+  return withAvatarLock(userId, () => writeUserAvatar(userId, image));
+}
+
+async function writeUserAvatar(userId: string, image: Buffer | null): Promise<User | null> {
   const user = await findUserById(userId);
-  if (!user) {
+  if (!user || user.deletedAt) {
     return null;
   }
 
@@ -225,23 +242,25 @@ export async function deleteUser(userId: string): Promise<boolean> {
   return true;
 }
 
-/** Permanent, irreversible deletion: in one transaction removes every
- * user-scoped finance row and the user row (FK cascade drops sessions, accounts
- * and passkeys), then recursively deletes their data directory (avatar).
- * Unlike `deleteUser` (a soft delete that preserves data for
- * admin purposes), this is for account self-deletion — the caller must have
- * already torn down any shared entities (split groups / mortgages) the user
- * belongs to. */
+/** Call inside the transaction that removes shared memberships. The auth
+ * foreign keys cascade through sessions, credentials and passkeys. */
+export function deleteUserRows(userId: string): void {
+  deleteAllUserData(userId);
+  const deleted = getDb().delete(userTable).where(eq(userTable.id, userId)).run();
+  if (deleted.changes !== 1) throw new Error('Account no longer exists');
+}
+
+/** After a committed hard deletion, clean up the only user file outside SQL. */
+export function removeDeletedUserDirectory(userId: string): Promise<void> {
+  return withAvatarLock(userId, () => fs.rm(getUserDir(userId), { recursive: true, force: true }));
+}
+
+/** Low-level deletion for a user without shared records. Self-service uses
+ * commitAccountDeletion so the shared changes and account go together. */
 export async function hardDeleteUser(userId: string): Promise<boolean> {
-  inTx(() => {
-    deleteAllUserData(userId);
-    getDb().delete(userTable).where(eq(userTable.id, userId)).run();
-  });
+  inTx(() => deleteUserRows(userId));
   cancelMoneyAlerts(userId);
-
-  const userDir = getUserDir(userId);
-  await fs.rm(userDir, { recursive: true, force: true });
-
+  await removeDeletedUserDirectory(userId);
   return true;
 }
 

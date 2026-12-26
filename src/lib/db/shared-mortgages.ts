@@ -38,6 +38,7 @@ import type {
 } from '@/types';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { assertSafeId } from './encryption';
+import { requireActiveSharedAccounts, SharedMembershipError } from './shared-membership';
 import { deleteRows, getDoc, inTx, listDocs, listRows, nextSeq, putDoc } from './sqlite/docs';
 import {
   mortgage as mortgageTable,
@@ -138,7 +139,8 @@ function buildLoan(input: CreateMortgageRequest['loans'][number]): MortgageLoan 
 export async function createMortgage(
   creator: { userId: string; email: string; name: string },
   data: CreateMortgageRequest,
-  resolvedMembers: MortgageMember[]
+  resolvedMembers: MortgageMember[],
+  opts?: { requireActiveAccounts: true },
 ): Promise<SharedMortgage> {
   const id = uuidv4();
   const now = new Date().toISOString();
@@ -172,6 +174,7 @@ export async function createMortgage(
   };
 
   inTx(() => {
+    if (opts?.requireActiveAccounts) requireActiveSharedAccounts(creator.userId, resolvedMembers);
     writeMortgage(mortgage);
 
     // Genesis schedules
@@ -231,6 +234,10 @@ export async function updateMortgageLoan(
 }
 
 export async function deleteMortgage(mortgageId: string): Promise<boolean> {
+  return deleteMortgageSync(mortgageId);
+}
+
+export function deleteMortgageSync(mortgageId: string): boolean {
   inTx(() => {
     const mortgage = readMortgage(mortgageId);
     // Cascade sub-collections
@@ -250,12 +257,22 @@ export async function deleteMortgage(mortgageId: string): Promise<boolean> {
 
 export async function addMortgageMember(
   mortgageId: string,
-  member: MortgageMember
+  member: MortgageMember,
+  ownerUserId?: string,
 ): Promise<SharedMortgage | null> {
   return inTx(() => {
     const mortgage = readMortgage(mortgageId);
     if (!mortgage) return null;
-    if (mortgage.members.some((m) => m.userId === member.userId)) return mortgage; // already a member
+    if (ownerUserId !== undefined) {
+      if (!mortgage.members.some((m) => m.userId === ownerUserId && m.role === 'owner')) {
+        throw new SharedMembershipError('not-owner');
+      }
+      requireActiveSharedAccounts(ownerUserId, [member]);
+    }
+    if (mortgage.members.some((m) => m.userId === member.userId)) {
+      if (ownerUserId !== undefined) throw new SharedMembershipError('already-member');
+      return mortgage;
+    }
     const updated: SharedMortgage = {
       ...mortgage,
       members: [...mortgage.members, member],
@@ -271,6 +288,10 @@ export async function removeMortgageMember(
   mortgageId: string,
   userId: string
 ): Promise<SharedMortgage | null> {
+  return removeMortgageMemberSync(mortgageId, userId);
+}
+
+export function removeMortgageMemberSync(mortgageId: string, userId: string): SharedMortgage | null {
   return inTx(() => {
     const updated = mutateMortgage(mortgageId, (mortgage) => ({
       ...mortgage,

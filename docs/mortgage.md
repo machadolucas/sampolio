@@ -41,7 +41,7 @@ year's new rate accrues. `MortgageMember` (denormalized `email`/`name`,
 `role` `'owner' | 'member'`, `initialPayment`, `loanSharePercent`,
 `ownershipTargetPercent`, optional `linkedAccountId`).
 
-**Access control** is enforced in the action layer, not storage:
+**Access control** starts in the action layer.
 `loadMortgageForMember(mortgageId, opts?)` in `src/lib/actions/shared-mortgages.ts`
 checks `mortgage.members[].userId` against `session.user.id`; `opts.requireOwner`
 additionally requires `role === 'owner'`. Owner-gated actions: `deleteMortgage`,
@@ -51,7 +51,8 @@ extra payments, snapshots, actuals/reconcile, loan edits) is open to any member.
 are resolved by account email via `findUserByEmail`; `removeMortgageMember` refuses to
 remove the only owner, and `updateMortgageMember` refuses to demote the only owner to
 member (the guard that makes ownership transfer safe: promote another member, then
-demote yourself).
+demote yourself). The creation and invitation transactions recheck active accounts and the
+resolved email addresses. Invitations also verify the acting owner in the transaction.
 
 **Cache tags** are keyed by mortgage id (member-agnostic) so one `updateTag` reaches
 every member: `mortgage:{id}` plus `:rates`, `:costs`, `:payments`, `:snapshots`,

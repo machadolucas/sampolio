@@ -99,7 +99,7 @@ Context providers wrapped around the app:
 - `recently-deleted.tsx` — drops expired rows at the next deadline, ignores stale reads and refreshes the list after restore attempts.
 - `personal-backup-card.tsx` — `PersonalBackupCard` validates the selected file and previews the restore. `PersonalBackupResult` stays above the tabs if imported preferences change the display mode.
 - `history-cleanup-card.tsx` — shows expired edits by account and month range. Rechecks an open preview on data changes and offers Undo for the confirmed batch.
-- `account-panel.tsx` — Settings → Account: profile picture, change-password form, `PasskeysPanel`, and the danger zone. Start fresh captures the reviewed account and uses the global confirmation with Cancel focused. See the [Settings guide](../app/(dashboard)/settings/AGENTS.md).
+- `account-panel.tsx` renders the profile picture, password form, `PasskeysPanel` and danger zone. Start fresh and `DeleteAccount` capture the reviewed account and use global confirmation focused on Cancel. `AccountDeletionNotice` displays the result on sign-in or in the dialog. See the [Settings guide](../app/(dashboard)/settings/AGENTS.md).
 - `passkeys-panel.tsx` — add/rename/delete passkeys (Better Auth passkey client) + the `PASSKEY_REAUTH_REQUIRED` "sign in again" prompt.
 - `mobile-nav-card.tsx` — Settings → General "Mobile navigation" card: pick 1–4 bottom-nav tabs (chip grid over all `navItems`) and drag-reorder them in a preview row driven by `useJiggleReorder`; the greyed trailing "More" cell is never registered with the hook. Calls `AppContext.setBottomNavIds`, disables repeat saves and reports the result via toast. "Reset to default" sends `null`.
 

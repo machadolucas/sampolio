@@ -1,34 +1,25 @@
 'use client';
-import { TriangleAlert as UiWarningIcon } from 'lucide-react';
 
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { dismissCheckInNotifications } from '@/lib/checkin-notifications';
-import { cancelConfirmations, requestConfirmation } from '@/components/ui/confirmation';
-import { authClient, useSession } from '@/lib/auth-client';
+import { requestConfirmation } from '@/components/ui/confirmation';
+import { useSession } from '@/lib/auth-client';
 import { useRouter } from 'next/navigation';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Password } from '@/components/ui/password';
-import { InputText } from '@/components/ui/input-text';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog } from '@/components/ui/dialog';
-import { confirmDialog } from '@/components/ui/confirm-dialog';
-import { ProgressSpinner } from '@/components/ui/progress-spinner';
 import {
   MdLock,
-  MdWarning,
   MdDeleteSweep,
-  MdDeleteForever,
   MdPhotoCamera,
 } from 'react-icons/md';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import {
   changeMyPassword,
-  getAccountDeletionPreflight,
-  deleteMyAccount,
   resetMyData,
   updateMyAvatar,
 } from '@/lib/actions/account';
@@ -38,13 +29,13 @@ import {
 } from '@/lib/schemas/auth.schema';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { AvatarEditorDialog } from '@/components/ui/avatar-editor-dialog';
+import { DeleteAccount } from '@/components/settings/delete-account';
 import { PasskeysPanel } from '@/components/settings/passkeys-panel';
 import {
   useUserProfiles,
   invalidateUserProfiles,
 } from '@/lib/hooks/use-user-profiles';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
-import type { AccountDeletionPreflight } from '@/types';
 
 interface AccountPanelProps {
   isDark: boolean;
@@ -200,67 +191,6 @@ export function AccountPanel({ isDark }: AccountPanelProps) {
       resetInProgress.current = false;
       setResetPhase(null);
     }
-  };
-
-  // ---- Delete account ----
-  const [deleteDialogVisible, setDeleteDialogVisible] = useState(false);
-  const [isLoadingPreflight, setIsLoadingPreflight] = useState(false);
-  const [preflight, setPreflight] = useState<AccountDeletionPreflight | null>(
-    null,
-  );
-  const [confirmationText, setConfirmationText] = useState('');
-  const [isDeleting, setIsDeleting] = useState(false);
-
-  const openDeleteDialog = async () => {
-    setDeleteDialogVisible(true);
-    setConfirmationText('');
-    setPreflight(null);
-    setIsLoadingPreflight(true);
-    try {
-      const result = await getAccountDeletionPreflight();
-      if (result.success && result.data) {
-        setPreflight(result.data);
-      } else {
-        toast.error('Could not check your account', result.error);
-        setDeleteDialogVisible(false);
-      }
-    } finally {
-      setIsLoadingPreflight(false);
-    }
-  };
-
-  const emailMatches =
-    !!session?.user?.email &&
-    confirmationText.trim().toLowerCase() ===
-      session.user.email.trim().toLowerCase();
-
-  const handleDeleteAccount = () => {
-    confirmDialog({
-      header: 'Permanently delete your account?',
-      icon: <UiWarningIcon size={16} />,
-      severity: 'danger',
-      acceptLabel: 'Delete everything',
-      message: 'This cannot be undone.',
-      accept: async () => {
-        setIsDeleting(true);
-        try {
-          const result = await deleteMyAccount({ confirmationText });
-          if (result.success) {
-            toast.success('Account deleted', 'Signing you out…');
-            cancelConfirmations();
-            dismissCheckInNotifications('signout');
-            await authClient.signOut();
-            router.push('/auth/signin');
-            router.refresh();
-          } else {
-            toast.error('Could not delete your account', result.error);
-            setIsDeleting(false);
-          }
-        } catch {
-          setIsDeleting(false);
-        }
-      },
-    });
   };
 
   return (
@@ -462,24 +392,7 @@ export function AccountPanel({ isDark }: AccountPanelProps) {
             />
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <p className="text-foreground">
-                Delete account
-              </p>
-              <p className={subtext}>
-                Permanently delete your account and every bit of data tied to
-                it. This cannot be undone.
-              </p>
-            </div>
-            <Button
-              label="Delete account…"
-              icon={<MdDeleteForever />}
-              severity="danger"
-              className="w-full sm:w-auto shrink-0"
-              onClick={openDeleteDialog}
-            />
-          </div>
+          <DeleteAccount user={session?.user} />
         </div>
       </Card>
 
@@ -560,129 +473,6 @@ export function AccountPanel({ isDark }: AccountPanelProps) {
             </label>
           </div>
         </div>
-      </Dialog>
-
-      {/* Delete account dialog */}
-      <Dialog
-        header="Delete account"
-        visible={deleteDialogVisible}
-        onHide={() => setDeleteDialogVisible(false)}
-        style={{ width: '32rem' }}
-        modal
-        draggable={false}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button
-              label="Cancel"
-              severity="secondary"
-              text
-              onClick={() => setDeleteDialogVisible(false)}
-              disabled={isDeleting}
-            />
-            <Button
-              label="Delete everything"
-              icon={<MdDeleteForever />}
-              severity="danger"
-              disabled={
-                !preflight || preflight.blockers.length > 0 || !emailMatches
-              }
-              loading={isDeleting}
-              onClick={handleDeleteAccount}
-            />
-          </div>
-        }
-      >
-        {isLoadingPreflight ? (
-          <div className="flex justify-center py-8">
-            <ProgressSpinner style={{ width: '2.5rem', height: '2.5rem' }} />
-          </div>
-        ) : preflight && preflight.blockers.length > 0 ? (
-          <div className="space-y-3">
-            <p
-              className="text-sm text-muted-foreground"
-            >
-              Resolve the following before you can delete your account:
-            </p>
-            <ul className="space-y-2">
-              {preflight.blockers.map((b, i) => (
-                <li
-                  key={i}
-                  className="flex items-start gap-2 text-sm text-amber-600 dark:text-amber-400"
-                >
-                  <MdWarning className="mt-0.5 shrink-0" />
-                  <span>{b.message}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : preflight ? (
-          <div className="space-y-4">
-            <div>
-              <p
-                className="text-sm font-medium mb-1 text-foreground"
-              >
-                This will permanently delete:
-              </p>
-              <ul
-                className="list-disc pl-5 text-sm space-y-0.5 text-muted-foreground"
-              >
-                <li>
-                  {preflight.summary.accounts} account(s), all items,
-                  investments, debts, receivables
-                </li>
-                <li>
-                  {preflight.summary.goals} goal(s), {preflight.summary.budgets}{' '}
-                  budget(s), {preflight.summary.trips} trip(s)
-                </li>
-                <li>
-                  {preflight.summary.bankConnections} bank connection(s) —
-                  consents revoked
-                </li>
-                {preflight.summary.splitGroupsToDelete > 0 && (
-                  <li>
-                    {preflight.summary.splitGroupsToDelete} split group(s) you
-                    are the only member of
-                  </li>
-                )}
-                {preflight.summary.mortgagesToDelete > 0 && (
-                  <li>
-                    {preflight.summary.mortgagesToDelete} shared mortgage(s) you
-                    are the only member of
-                  </li>
-                )}
-                <li>Your login and preferences</li>
-              </ul>
-            </div>
-            {(preflight.summary.splitGroupsToLeave > 0 ||
-              preflight.summary.mortgagesToLeave > 0) && (
-              <p
-                className="text-sm text-muted-foreground"
-              >
-                You will leave {preflight.summary.splitGroupsToLeave} shared
-                split group(s) and {preflight.summary.mortgagesToLeave} shared
-                mortgage(s) — those stay intact for the other members.
-              </p>
-            )}
-            <p className="text-sm font-medium text-red-600 dark:text-red-400">
-              This cannot be undone.
-            </p>
-            <div className="flex flex-col gap-2">
-              <label
-                htmlFor="delete-confirm-email"
-                className="text-sm text-muted-foreground"
-              >
-                Type your email ({session?.user?.email}) to confirm
-              </label>
-              <InputText
-                id="delete-confirm-email"
-                value={confirmationText}
-                onChange={(e) => setConfirmationText(e.target.value)}
-                className="w-full"
-                autoComplete="off"
-              />
-            </div>
-          </div>
-        ) : null}
       </Dialog>
 
       {/* Profile picture editor */}

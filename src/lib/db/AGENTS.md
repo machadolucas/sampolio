@@ -64,7 +64,7 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 transaction. The shared Split paths `deleteLocatedExpenseToTrash` and
 `restoreTrashedSplitExpense` update the summary and Undo entry in the row transaction.
 
-`user-data.ts` groups owned rows for backup Replace and Start fresh. `resetOwnedData` collects bank revocations and deletes all `USER_DATA_GROUPS` in one synchronous transaction. Preferences and shared records stay. Hard deletion also removes preferences.
+`user-data.ts` groups owned rows for backup Replace and Start fresh. `resetOwnedData` collects bank revocations and deletes all `USER_DATA_GROUPS` in one synchronous transaction. Preferences and shared records stay. `account-deletion.ts` checks live memberships, Split balances and reviewed identities under ordered Split locks. `commitAccountDeletion` collects bank revocations, deletes solo records, leaves shared records and calls `deleteUserRows` for personal data, preferences and auth in one transaction.
 
 `accounts.ts` validates changed cash horizons against the merged account inside
 `updateAccount`. In `investments.ts`, contribution creation and updates check the
@@ -109,7 +109,7 @@ one-off and recurring clears fields from the old schedule before applying the pa
 > `assertMerchantRuleMerge` rejects a rule id pointing to another shop or a new id colliding with a retained shop key.
 > `assertDebtMerge` checks for local rates covering an incoming month under another id and protects retained payments from changes to currency or a start month that would exclude them.
 >
-> **Avatars are the one unencrypted file** (`users/{id}/avatar.webp`, 256×256 WebP). `users.ts` owns them: `setUserAvatar(userId, Buffer | null)` writes/removes the file and bumps `user.avatarVersion` (DB column); `getAvatarPath(userId)` resolves the path (used by the `/api/avatars/[userId]` route); `avatarUrlFor(user)` / `toPublicUser(user)` produce the versioned URL (`?v={avatarVersion}` cache-buster). Deliberately plaintext — it's low-sensitivity and this enables zero-decrypt streaming + immutable HTTP caching — and deliberately outside the JSON backup (`data-transfer.ts` never touches it).
+> **Avatars are the one unencrypted file** (`users/{id}/avatar.webp`, 256×256 WebP). `users.ts` serializes writes and post-deletion cleanup per user with `withAvatarLock`. `setUserAvatar(userId, Buffer | null)` writes/removes the file and bumps `user.avatarVersion` (DB column); `getAvatarPath(userId)` resolves the path (used by the `/api/avatars/[userId]` route); `avatarUrlFor(user)` / `toPublicUser(user)` produce the versioned URL (`?v={avatarVersion}` cache-buster). Deliberately plaintext — it's low-sensitivity and this enables zero-decrypt streaming + immutable HTTP caching — and deliberately outside the JSON backup (`data-transfer.ts` never touches it).
 
 ## DB Module Pattern
 

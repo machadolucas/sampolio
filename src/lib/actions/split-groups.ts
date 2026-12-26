@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { auth } from '@/lib/auth';
 import { updateTag } from '@/lib/cache-tags';
 import { findUserByEmail } from '@/lib/db/users';
+import { SharedMembershipError } from '@/lib/db/shared-membership';
 import { chunkMonthSchema, idSchema } from '@/lib/schemas/id.schema';
 import { advanceSplitGroupSeen, updateUserPreferences as dbUpdateUserPreferences } from '@/lib/db/user-preferences';
 import {
@@ -511,11 +512,15 @@ export async function createSplitGroup(
       { userId: session.user.id, email: session.user.email ?? '', name: session.user.name ?? 'You' },
       validated,
       resolved,
+      { requireActiveAccounts: true },
     );
     invalidateGroup(group);
     return { success: true, data: group };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
+    if (error instanceof SharedMembershipError) {
+      return { success: false, error: error.reason === 'inactive-invitee' ? MEMBER_LOOKUP_ERROR : 'Unauthorized' };
+    }
     console.error('Create split group error:', error);
     return { success: false, error: 'Failed to create group' };
   }
@@ -590,13 +595,17 @@ export async function addSplitGroupMember(
         email: user.email,
         name: user.name,
         role: role ?? 'member',
-      }),
+      }, loaded.userId),
     );
     if (!updated) return { success: false, error: 'Group not found' };
     invalidateGroup(updated);
     return { success: true, data: updated };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
+    if (error instanceof SharedMembershipError) {
+      if (error.reason === 'inactive-invitee') return { success: false, error: MEMBER_LOOKUP_ERROR };
+      return { success: false, error: error.reason === 'not-owner' ? 'Only an owner can do that' : 'Unauthorized' };
+    }
     console.error('Add split member error:', error);
     return { success: false, error: 'Failed to add member' };
   }

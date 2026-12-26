@@ -27,3 +27,13 @@ export function withGroupLock<T>(groupId: string, fn: () => Promise<T>): Promise
   );
   return run;
 }
+
+/** Acquire each affected Split lock once, in the same order for every
+ * account. Never hold these locks across filesystem or network cleanup. */
+export function withGroupLocks<T>(ids: readonly string[], work: () => Promise<T>): Promise<T> {
+  const ordered = [...new Set(ids)].sort();
+  const acquire = (index: number): Promise<T> => index < ordered.length
+    ? withGroupLock(ordered[index], () => acquire(index + 1))
+    : work();
+  return acquire(0);
+}

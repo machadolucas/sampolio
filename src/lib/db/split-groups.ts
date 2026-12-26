@@ -48,6 +48,7 @@ import {
 import { splitExpense, splitGroup, splitGroupMemberIndex, splitGroupSummary } from './sqlite/schema';
 import { getSqlite } from './sqlite/client';
 import { discardTrashEntry, getTrashEntry, rememberSplitExpense } from './trash';
+import { requireActiveSharedAccounts, SharedMembershipError } from './shared-membership';
 import { pruneOccurrencesAfter } from '@/lib/split-utils';
 
 // ============================================================
@@ -119,6 +120,7 @@ export async function createSplitGroup(
   creator: { userId: string; email: string; name: string },
   data: CreateSplitGroupRequest,
   resolvedMembers: SplitGroupMember[],
+  opts?: { requireActiveAccounts: true },
 ): Promise<SplitGroup> {
   const id = uuidv4();
   const now = new Date().toISOString();
@@ -146,6 +148,7 @@ export async function createSplitGroup(
   };
 
   inTx(() => {
+    if (opts?.requireActiveAccounts) requireActiveSharedAccounts(creator.userId, resolvedMembers);
     writeGroup(group);
     writeSummary(id, emptySummary(id));
     for (const m of members) addUserToIndex(m.userId, id);
@@ -179,6 +182,10 @@ export async function updateSplitGroup(
 }
 
 export async function deleteSplitGroup(groupId: string): Promise<boolean> {
+  return deleteSplitGroupSync(groupId);
+}
+
+export function deleteSplitGroupSync(groupId: string): boolean {
   inTx(() => {
     const group = readGroup(groupId);
     // Cascade: expenses + summary
@@ -196,10 +203,20 @@ export async function deleteSplitGroup(groupId: string): Promise<boolean> {
 // MEMBERS
 // ============================================================
 
-export async function addSplitGroupMember(groupId: string, member: SplitGroupMember): Promise<SplitGroup | null> {
+export async function addSplitGroupMember(
+  groupId: string,
+  member: SplitGroupMember,
+  ownerUserId?: string,
+): Promise<SplitGroup | null> {
   return inTx(() => {
     const group = readGroup(groupId);
     if (!group) return null;
+    if (ownerUserId !== undefined) {
+      if (!group.members.some((m) => m.userId === ownerUserId && m.role === 'owner')) {
+        throw new SharedMembershipError('not-owner');
+      }
+      requireActiveSharedAccounts(ownerUserId, [member]);
+    }
     if (group.members.some((m) => m.userId === member.userId)) return group;
     const updated: SplitGroup = {
       ...group,
@@ -213,6 +230,10 @@ export async function addSplitGroupMember(groupId: string, member: SplitGroupMem
 }
 
 export async function removeSplitGroupMember(groupId: string, userId: string): Promise<SplitGroup | null> {
+  return removeSplitGroupMemberSync(groupId, userId);
+}
+
+export function removeSplitGroupMemberSync(groupId: string, userId: string): SplitGroup | null {
   return inTx(() => {
     const updated = mutateGroup(groupId, (group) => ({
       ...group,

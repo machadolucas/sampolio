@@ -323,8 +323,12 @@ on the SQLCipher DB via the drizzle adapter; tables in `src/lib/db/sqlite/schema
   (`src/lib/actions/account.ts`, `requireRecentSignIn`) refuse with
   `RECENT_SIGN_IN_REQUIRED_MESSAGE` unless the session is younger than
   `PASSKEY_REGISTRATION_MAX_SESSION_AGE_MS` (10 min), so a stolen long-lived cookie cannot wipe
-  everything in one call. Start fresh also compares the reviewed account id against the
-  request session before removing any rows. See the [Settings guide](../src/app/(dashboard)/settings/AGENTS.md).
+  everything in one call. Both actions check the reviewed id against the request session. Deletion
+  also checks the typed email and validates a fingerprint of owned record ids and shared
+  rosters against current rows. The transaction in `src/lib/db/account-deletion.ts` checks
+  blockers using stored memberships and Split entries, including archived groups with
+  missing index rows. It removes shared memberships, solo records, personal rows and
+  credentials together. Bank and file cleanup happen after commit. See the [Settings guide](../src/app/(dashboard)/settings/AGENTS.md).
 - **Action-level limits** (Better Auth's rate limiter only runs on its HTTP router, not for
   `auth.api.*`): `changeMyPassword` uses the lockout map keyed `pw:<userId>` (10 wrong
   current passwords / 15 min → refused with a retry time); `signUp` allows 5 per client IP per
