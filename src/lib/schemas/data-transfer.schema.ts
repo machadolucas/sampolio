@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { findReconciliationConflict } from '@/lib/data-transfer-utils';
 import { idSchema, yearMonthSchema } from './id.schema';
 import type {
   FinancialAccount,
@@ -25,17 +26,17 @@ import type {
 
 // Envelope for the Settings → Data & Export JSON backup. Per-entity validation
 // is deliberately minimal: loose objects let unknown/new fields survive an
-// export → import round-trip across app versions. Two things ARE enforced,
-// because the payload is otherwise attacker-controlled:
-// - every id is a safe path segment (`idSchema`): ids become file/dir names;
+// export → import round-trip across app versions. Check:
+// - safe row identifiers before they become database keys;
+// - the month, value and identity of each reconciliation record;
 // - the fields the projection loops iterate over (months, frequencies,
 //   intervals, horizons) are well-formed, so a stored row can't stall
 //   `calculateProjection` (see `getPlannedRepeatingOccurrences`).
 // Any mismatch rejects the whole payload — nothing is written.
 const entityRow = z.looseObject({ id: idSchema });
 
-// Row caps: the 20 MB server-action body limit is global, and each row becomes
-// one encrypted file. Generous for a household (years of data), small enough
+// Row caps: the 20 MB server-action body limit is global. Generous for
+// a household (years of data), small enough
 // to bound the disk/CPU one request can consume.
 export const MAX_IMPORT_ROWS_PER_ARRAY = 20_000;
 export const MAX_IMPORT_ROWS_TOTAL = 50_000;
@@ -116,6 +117,67 @@ const receivableRow = entityRow.extend({ repayments: rows(entityRow) });
 
 const merchantRuleRow = entityRow.extend({ merchantKey: z.string().min(1).max(200), category: z.string().min(1).max(100) });
 
+// Older snapshots can predate source and bank provenance. Historical rows
+// may still refer to a removed account or snapshot. Neither needs a live target.
+const timestamp = z.iso.datetime({ offset: true });
+const snapshotRow = entityRow.extend({
+  entityType: z.enum(['cash-account', 'investment', 'debt', 'receivable']),
+  entityId: idSchema,
+  yearMonth: yearMonthSchema,
+  expectedBalance: z.number(),
+  actualBalance: z.number(),
+  variance: z.number(),
+  createdAt: timestamp,
+  source: z.enum(['manual', 'bank-sync']).optional(),
+  balanceType: z.string().optional(),
+  balanceAsOf: z.iso.date().optional(),
+  monthStartBalance: z.number().optional(),
+});
+const adjustmentRow = entityRow.extend({
+  snapshotId: z.string().min(1),
+  category: z.enum(['untracked-income', 'untracked-expense', 'valuation-change', 'interest-adjustment', 'data-correction', 'other']),
+  amount: z.number(),
+  description: z.string().optional(),
+  createdAt: timestamp,
+});
+const sessionRow = entityRow.extend({
+  yearMonth: yearMonthSchema,
+  status: z.enum(['in-progress', 'completed']),
+  startedAt: timestamp,
+  completedAt: timestamp.optional(),
+  snapshots: rows(snapshotRow).default([]),
+  adjustments: rows(adjustmentRow).default([]),
+});
+const reconciliationSchema = z.object({
+  snapshots: rows(snapshotRow),
+  adjustments: rows(adjustmentRow),
+  sessions: rows(sessionRow),
+}).superRefine((records, ctx) => {
+  const conflict = findReconciliationConflict({ snapshots: [], sessions: [], adjustments: [] }, records);
+  if (conflict) ctx.addIssue({ code: 'custom', path: [conflict.group, conflict.index], message: conflict.message });
+});
+
+// Keep optional fields optional for older profiles. A malformed category or
+// navigation list would otherwise leave Settings unusable after the import.
+const preferencesRow = z.looseObject({
+  hasCompletedOnboarding: z.boolean().optional(),
+  displayMode: z.enum(['simple', 'advanced']).optional(),
+  customCategories: rows(z.string()).optional(),
+  removedDefaultCategories: rows(z.string()).optional(),
+  bankAccountOrder: rows(z.string()).optional(),
+  splitGroupOrder: rows(z.string()).optional(),
+  bottomNavIds: rows(z.string()).optional(),
+  taxDefaults: z.looseObject({
+    taxRate: z.number(),
+    contributionsRate: z.number(),
+    otherDeductions: z.number(),
+  }).optional(),
+  checkInRemindersEnabled: z.boolean().optional(),
+  checkInNotificationsEnabled: z.boolean().optional(),
+  splitNotificationPrefs: z.record(z.string(), z.boolean()).optional(),
+  moneyAlertPrefs: z.record(z.string(), z.boolean()).optional(),
+});
+
 export const EXPORT_FORMAT = 'sampolio-export';
 // v2 added `entities.trips`. v1 backups (no trips key) still import; the
 // importer then leaves existing trips untouched, even in replace mode.
@@ -137,12 +199,8 @@ export const dataExportSchema = z.object({
     budgets: rows(budgetRow),
     trips: rows(tripRow).optional(),
     merchantRules: rows(merchantRuleRow).optional(),
-    reconciliation: z.object({
-      snapshots: rows(entityRow),
-      adjustments: rows(entityRow),
-      sessions: rows(entityRow),
-    }),
-    preferences: z.looseObject({}).nullable(),
+    reconciliation: reconciliationSchema,
+    preferences: preferencesRow.nullable(),
   }).refine((e) => countImportRows(e) <= MAX_IMPORT_ROWS_TOTAL, {
     message: `Backup has too many rows (max ${MAX_IMPORT_ROWS_TOTAL.toLocaleString('fi-FI')})`,
   }),
@@ -159,10 +217,11 @@ function countImportRows(e: {
   budgets: RowList;
   trips?: RowList;
   merchantRules?: RowList;
-  reconciliation: { snapshots: RowList; adjustments: RowList; sessions: RowList };
+  reconciliation: { snapshots: RowList; adjustments: RowList; sessions: { snapshots: RowList; adjustments: RowList }[] };
 }): number {
   let n = e.goals.length + e.budgets.length + (e.trips?.length ?? 0) + (e.merchantRules?.length ?? 0)
     + e.reconciliation.snapshots.length + e.reconciliation.adjustments.length + e.reconciliation.sessions.length;
+  for (const session of e.reconciliation.sessions) n += session.snapshots.length + session.adjustments.length;
   for (const a of e.accounts) {
     n += 1 + a.recurringItems.length + a.plannedItems.length + a.salaryConfigs.length + a.taxedIncomes.length;
   }
@@ -205,6 +264,21 @@ export interface DataExport {
     preferences: UserPreferences | null;
   };
   notIncluded: string[];
+}
+
+/** Used locally before review and independently on the server before writing. */
+export function parseBackup(payload: unknown): { success: true; data: DataExport } | { success: false; error: string } {
+  const envelope = z.object({ format: z.literal(EXPORT_FORMAT), version: z.number().int().positive() }).safeParse(payload);
+  if (envelope.success && envelope.data.version > EXPORT_VERSION) {
+    return { success: false, error: `This backup uses export v${envelope.data.version}. Update Sampolio first.` };
+  }
+  const parsed = dataExportSchema.safeParse(payload);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const where = issue?.path.length ? ` at ${issue.path.join('.')}` : '';
+    return { success: false, error: `Invalid Sampolio backup${where}. ${issue?.message ?? 'Check the file format.'}` };
+  }
+  return { success: true, data: parsed.data as unknown as DataExport };
 }
 
 export const importOptionsSchema = z.object({

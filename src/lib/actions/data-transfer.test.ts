@@ -1,0 +1,121 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAccount, getAccounts } from '@/lib/db/accounts';
+import { createBankConnection, getBankConnections, setConnectionLinkedAccounts } from '@/lib/db/bank-connections';
+import { createBalanceSnapshot, getBalanceSnapshots } from '@/lib/db/reconciliation';
+import { closeDb } from '@/lib/db/sqlite/client';
+import { parseBackup, EXPORT_VERSION } from '@/lib/schemas/data-transfer.schema';
+import { createMockRecurringItem, createMockSnapshot } from '@/test/mocks';
+import { useTempDataDir } from '@/test/temp-data-dir';
+import { exportUserData, importUserData } from './data-transfer';
+
+const h = vi.hoisted(() => ({ auth: vi.fn(), tag: vi.fn() }));
+vi.mock('@/lib/auth', () => ({ auth: h.auth }));
+vi.mock('@/lib/cache-tags', () => ({ updateTag: h.tag }));
+
+let temp: ReturnType<typeof useTempDataDir>;
+beforeAll(() => { temp = useTempDataDir('sampolio-restore-'); });
+afterAll(() => { closeDb(); temp.cleanup(); });
+beforeEach(() => vi.resetAllMocks());
+
+async function seed(owner: string) {
+  h.auth.mockResolvedValue({ user: { id: owner } });
+  const account = await createAccount(owner, {
+    name: 'Cash', currency: 'EUR', startingBalance: 80, startingDate: '2026-03', planningHorizonMonths: 36,
+  });
+  const opening = await createBalanceSnapshot(owner, 'cash-account', account.id, '2026-03', 80, 90);
+  const file = (await exportUserData()).data!;
+  return { file, account, opening };
+}
+
+describe('Personal JSON backups', () => {
+  it('authenticates before parsing and checks the requested mode', async () => {
+    expect(await exportUserData()).toEqual({ success: false, error: 'Unauthorized' });
+    expect(await importUserData({}, { mode: 'merge' })).toEqual({ success: false, error: 'Unauthorized' });
+    h.auth.mockResolvedValue({ user: { id: 'alex' } });
+    expect(await importUserData({}, { mode: 'other' as 'merge' })).toMatchObject({ error: 'Invalid import options' });
+    expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it('reports an incompatible version before looking for today’s fields', async () => {
+    const file = { format: 'sampolio-export', version: EXPORT_VERSION + 1 };
+    const preview = parseBackup(file);
+    expect(preview).toMatchObject({ success: false, error: expect.stringMatching(/Update Sampolio/) });
+    h.auth.mockResolvedValue({ user: { id: 'sam' } });
+    expect(await importUserData(file, { mode: 'replace' })).toEqual(preview);
+  });
+
+  it('rejects malformed or duplicate history in the preview and before replacing any records', async () => {
+    const { file, account, opening } = await seed('history');
+    const history = file.entities.reconciliation;
+    const session = { id: 'session', yearMonth: opening.yearMonth, startedAt: opening.createdAt, status: 'completed' };
+    const check = async (rows: object, path: string) => {
+      const payload = { ...file, entities: { ...file.entities, accounts: [], reconciliation: { ...history, ...rows } } };
+      const preview = parseBackup(payload);
+      expect(preview).toMatchObject({ success: false, error: expect.stringContaining('entities.reconciliation.' + path) });
+      expect(await importUserData(payload, { mode: 'replace' })).toEqual(preview);
+    };
+    for (const [field, value] of Object.entries({
+      yearMonth: '2026-13', entityType: 'cash', entityId: null, actualBalance: '90', expectedBalance: Infinity,
+      variance: null, createdAt: 'yesterday', balanceAsOf: '2026-02-31', monthStartBalance: [], source: 'other',
+    })) {
+      await check({ snapshots: [{ ...opening, [field]: value }] }, 'snapshots.0.' + field);
+    }
+    await check({ snapshots: [opening, { ...opening, id: 'another' }] }, 'snapshots.1');
+    await check({ adjustments: [{ id: 'bad' }] }, 'adjustments.0.snapshotId');
+    await check({ sessions: [{ ...session, status: 'pending' }] }, 'sessions.0.status');
+    await check({ sessions: [{ ...session, snapshots: [{ ...opening, yearMonth: null }] }] }, 'sessions.0.snapshots.0.yearMonth');
+    await check({ sessions: [{ ...session, adjustments: [{ id: 'bad' }] }] }, 'sessions.0.adjustments.0');
+    expect(await getAccounts('history')).toEqual([account]);
+    expect(await getBalanceSnapshots('history')).toEqual([opening]);
+    expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it('explains a conflict only visible against the current data and keeps the existing opening', async () => {
+    const { file, opening } = await seed('merge');
+    file.entities.reconciliation.snapshots = [createMockSnapshot({ ...opening, id: 'other' })];
+    expect(parseBackup(file).success).toBe(true);
+    expect(await importUserData(file, { mode: 'merge' })).toMatchObject({
+      success: false, error: expect.stringMatching(/same month.*Nothing was imported/),
+    });
+    expect(await getBalanceSnapshots('merge')).toEqual([opening]);
+    expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it('accepts absent legacy options but rejects a broken preferences list before replacing accounts', async () => {
+    const { file, account } = await seed('prefs');
+    const entities = { ...file.entities, accounts: [], preferences: { customCategories: {} } };
+    const response = await importUserData({ ...file, entities }, { mode: 'replace' });
+    expect(response).toMatchObject({ success: false, error: expect.stringContaining('entities.preferences.customCategories') });
+    expect(await getAccounts('prefs')).toEqual([account]);
+    expect(parseBackup({ ...file, entities: { ...entities, preferences: { hasCompletedOnboarding: true } } }).success).toBe(true);
+    expect(h.tag).not.toHaveBeenCalled();
+  });
+
+  it('warns about missing or incomplete card mappings and never changes bank links', async () => {
+    const owner = 'bank';
+    const { file, account } = await seed(owner);
+    const connection = await createBankConnection(owner, { aspspName: 'Test Bank', aspspCountry: 'FI' });
+    const link = {
+      id: 'card', connectionId: connection.id, accountUid: 'card-account', currency: 'EUR' as const,
+      accountRole: 'credit-card' as const, linkedFinancialAccountId: account.id, statementDay: 15, paymentDueDay: 25,
+    };
+    await setConnectionLinkedAccounts(owner, connection.id, [link, { ...link, id: 'unfinished', statementDay: undefined }]);
+    const before = await getBankConnections(owner);
+    const recurring = (paidByCardLinkId: string) => createMockRecurringItem({ accountId: account.id, paidByCardLinkId });
+    file.entities.accounts[0].recurringItems = [recurring('card')];
+    expect((await importUserData(file, { mode: 'merge' })).data).toMatchObject({ warnings: [], reviewBankLinks: false });
+    file.entities.accounts[0].recurringItems.push(recurring('unfinished'), recurring('missing'));
+    const summary = (await importUserData(file, { mode: 'replace' })).data!;
+    expect(summary.reviewBankLinks).toBe(true);
+    expect(summary.warnings).toEqual([expect.stringContaining('1 expense'), expect.stringContaining('billing dates')]);
+    const restored = (await exportUserData()).data!.entities.accounts[0].recurringItems;
+    expect(restored.map(i => i.paidByCardLinkId)).toEqual(expect.arrayContaining(['card', 'unfinished', undefined]));
+    file.entities.accounts = [];
+    expect((await importUserData(file, { mode: 'merge' })).data?.reviewBankLinks).toBe(false);
+    const replace = await importUserData(file, { mode: 'replace' });
+    expect(replace.data?.warnings).toEqual([expect.stringContaining('missing or archived account')]);
+    expect(replace.data?.reviewBankLinks).toBe(true);
+    expect(await getBankConnections(owner)).toEqual(before);
+    expect(h.tag.mock.calls).toEqual(Array(4).fill(['user:bank']));
+  });
+});

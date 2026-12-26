@@ -294,12 +294,19 @@ test('synthetic backup exports and merges back with confirmation cancellation pr
     exact: true,
   });
   await expect(dialog).toContainText('synthetic-roundtrip.json');
+  await expect(dialog).toContainText('Saved preferences will be replaced');
+  await expect(dialog).toContainText('Shop category rules');
+  await expect(dialog).toContainText('Balance snapshots');
+  await expectAccessibleModal(page);
   await dialog.getByRole('checkbox').check();
   await dialog
-    .getByRole('button', { name: 'Replace all…', exact: true })
+    .getByRole('button', { name: 'Review replacement', exact: true })
     .click();
   const confirm = page.getByRole('alertdialog');
   await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText('shop category rules');
+  await expect(confirm).toContainText('replaces your saved preferences');
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole('checkbox').uncheck();
@@ -310,6 +317,55 @@ test('synthetic backup exports and merges back with confirmation cancellation pr
   await expect(
     page.getByText('Import complete', { exact: true }),
   ).toBeVisible();
+  await expect(page.getByText('Personal backup imported')).toBeVisible();
+});
+
+test('personal backup rejects an invalid file and distinguishes missing sections from empty sections', async ({ page }) => {
+  await ensureAdvanced(page);
+  await page.getByRole('tab', { name: 'Data & Storage', exact: true }).click();
+  const card = page.getByRole('region', { name: 'Personal backup', exact: true });
+  const choose = (file: unknown) => card.locator('input[type="file"]').setInputFiles({
+    name: 'synthetic-' + 'long'.repeat(32) + '.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(file)),
+  });
+  const dialog = page.getByRole('dialog', { name: 'Import backup' });
+  await choose({ entities: {} });
+  await expect(card).toContainText('Invalid Sampolio backup');
+  await expect(dialog).toBeHidden();
+  const downloadEvent = page.waitForEvent('download');
+  await card.getByRole('button', { name: 'Export', exact: true }).click();
+  const file = JSON.parse(readFileSync((await (await downloadEvent).path())!, 'utf8'));
+  file.version = 2;
+  delete file.entities.merchantRules;
+  file.entities.preferences = null;
+  const emptyTrips = { ...file, entities: { ...file.entities, trips: [] } };
+  await choose(emptyTrips);
+  await expect(dialog).toContainText('Export format v2');
+  await expect(dialog).toContainText('Saved preferences will be kept');
+  await expect(dialog.getByText('Shop category rules').locator('..')).toContainText('Kept');
+  await expect(dialog.getByText('Trips').locator('..')).toContainText('0');
+  await dialog.getByRole('checkbox').check();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('.ui-dialog-content')].every(node => node.scrollWidth <= node.clientWidth))).toBe(true);
+  await dialog.getByRole('button', { name: 'Review replacement' }).click();
+  const confirm = page.getByRole('alertdialog');
+  await expect(confirm).toContainText('current trips will be removed');
+  await expect(confirm).toContainText('current shop category rules will be kept');
+  await expect(confirm).toContainText('current preferences will be kept');
+  await expectAccessibleModal(page);
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  // Restore the exact same synthetic records, leaving optional groups alone.
+  delete file.entities.trips;
+  await choose({ ...file, version: 1 });
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked();
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: 'Review replacement' }).click();
+  await expect(confirm).toContainText('current trips will be kept');
+  await confirm.getByRole('button', { name: 'Delete and replace' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('Personal backup imported')).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: 'existing shop rules were kept' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 test('Settings previews expired changes, cancels, removes and restores the same batch', async ({ page }) => {

@@ -145,7 +145,8 @@ the nested action/component/DB guides. Do not duplicate their mechanics here.
 Known limitations include action-level read-then-write races, no cross-currency conversion,
 Finnish locale, bounded bank retrospective depth, bank-specific transaction
 gaps, in-memory cookie-based rate limiting and login lockout, plaintext avatar
-files excluded from JSON backups, and local-only real-data parity. Keep the root
+files excluded from personal JSON backups, and local-only real-data parity.
+JSON exports contain unmasked financial records even in Demo mode. Keep the root
 limitations and [`docs/known-gaps.md`](docs/known-gaps.md) honest.
 
 Commands: `pnpm dev` (preview port 4999), `pnpm build`, `pnpm lint`,

@@ -2020,6 +2020,25 @@ export type SplitNotifyEvent =
   | 'payment.recorded'
   | 'expense.generated';
 
+/** Payload rows applied, including updates to existing rows. */
+export interface ImportCounts {
+  accounts: number;
+  accountSubItems: number;
+  investments: number;
+  debts: number;
+  receivables: number;
+  goals: number;
+  budgets: number;
+  /** Trips restored; null when the backup predates trips (v1) and existing trips were left untouched. */
+  trips: number | null;
+  /** Rules restored; null when the backup has no merchantRules group. */
+  merchantRules: number | null;
+  snapshots: number;
+  adjustments: number;
+  sessions: number;
+  preferences: boolean;
+}
+
 export interface HistoryCompactionStats {
   previewId: string;
   overrides: number;

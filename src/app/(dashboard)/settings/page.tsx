@@ -1,7 +1,6 @@
 'use client';
 
 import { PageHeader, ControlGroup } from '@/components/ui/page-header';
-import { TriangleAlert as UiWarningIcon } from 'lucide-react';
 
 import { useState, useEffect, useRef, Suspense, useId, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -14,9 +13,6 @@ import { InputNumber } from '@/components/ui/input-number';
 import { Chip } from '@/components/ui/chip';
 import { Divider } from '@/components/ui/divider';
 import { TabView, TabPanel } from '@/components/ui/tab-view';
-import { confirmDialog } from '@/components/ui/confirm-dialog';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog } from '@/components/ui/dialog';
 import { useTheme } from '@/components/providers/theme-provider';
 import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
@@ -26,8 +22,8 @@ import { AlertBanner } from '@/components/ui/alert-banner';
 import { MobileNavCard } from '@/components/settings/mobile-nav-card';
 import { getAppVersion } from '@/lib/actions/app-info';
 import { HistoryCleanupCard } from '@/components/settings/history-cleanup-card';
-import { exportUserData, importUserData } from '@/lib/actions/data-transfer';
-import { downloadTextFile } from '@/lib/csv-utils';
+import { PersonalBackupCard, PersonalBackupResult } from '@/components/settings/personal-backup-card';
+import type { ImportSummary } from '@/lib/actions/data-transfer';
 import { ITEM_CATEGORIES } from '@/lib/constants';
 import { resolveItemCategories } from '@/lib/category-utils';
 import dynamic from 'next/dynamic';
@@ -44,7 +40,7 @@ const AccountPanel = dynamic(
     { ssr: false, loading: () => <DelayedSpinner /> }
 );
 import type { MoneyAlertKind, TaxDefaults, SplitNotifyEvent } from '@/types';
-import { MdDownload, MdUpload, MdAccountBalanceWallet, MdAdd, MdCheck, MdGroup, MdCached } from 'react-icons/md';
+import { MdAccountBalanceWallet, MdAdd, MdCheck, MdGroup, MdCached } from 'react-icons/md';
 import { FaGithub } from 'react-icons/fa';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { RecentlyDeleted } from '@/components/settings/recently-deleted';
@@ -116,12 +112,7 @@ function SettingsPageInner() {
     // Cache revalidation state
     const [isRevalidating, setIsRevalidating] = useState(false);
 
-    // Data export / import
-    const [isExporting, setIsExporting] = useState(false);
-    const [isImporting, setIsImporting] = useState(false);
-    const [importCandidate, setImportCandidate] = useState<{ fileName: string; payload: unknown; accountCount: number; hasTrips: boolean } | null>(null);
-    const [importReplaceMode, setImportReplaceMode] = useState(false);
-    const importInputRef = useRef<HTMLInputElement>(null);
+    const [backupResult, setBackupResult] = useState<ImportSummary | null>(null);
 
     // Active tab (deep-linkable via ?tab=general|finance|banking|data|admin|about)
     const [activeIndex, setActiveIndex] = useState(0);
@@ -139,8 +130,8 @@ function SettingsPageInner() {
                 setCustomCategories(result.data.customCategories ?? []);
                 setRemovedDefaults(result.data.removedDefaultCategories ?? []);
             }
-            if (!taxDraftDirty.current && result.data.taxDefaults) {
-                setTaxDefaults(result.data.taxDefaults);
+            if (!taxDraftDirty.current) {
+                setTaxDefaults(result.data.taxDefaults ?? { taxRate: 0, contributionsRate: 0, otherDeductions: 0 });
             }
             setCheckInReminders(result.data.checkInRemindersEnabled !== false);
             setCheckInNotifications(result.data.checkInNotificationsEnabled === true);
@@ -226,83 +217,6 @@ function SettingsPageInner() {
             toast.error('Error', 'An error occurred while revalidating caches');
         } finally {
             setIsRevalidating(false);
-        }
-    };
-
-    const handleExport = async () => {
-        setIsExporting(true);
-        try {
-            const result = await exportUserData();
-            if (result.success && result.data) {
-                const date = new Date().toISOString().slice(0, 10);
-                downloadTextFile(`sampolio-export-${date}.json`, JSON.stringify(result.data, null, 2), 'application/json');
-                toast.success('Export ready', 'Your data was downloaded as JSON');
-            } else {
-                toast.error('Error', result.error || 'Failed to export data');
-            }
-        } catch {
-            toast.error('Error', 'An error occurred while exporting');
-        } finally {
-            setIsExporting(false);
-        }
-    };
-
-    const runImport = async (payload: unknown, mode: 'merge' | 'replace') => {
-        setIsImporting(true);
-        try {
-            const result = await importUserData(payload, { mode });
-            if (result.success && result.data) {
-                const c = result.data.counts;
-                toast.success(
-                    'Import complete',
-                    `${c.accounts} account(s), ${c.accountSubItems} item(s), ${c.investments} investment(s), ${c.debts} debt(s), ${c.receivables} receivable(s), ${c.goals} goal(s), ${c.budgets} budget(s)${c.trips !== null ? `, ${c.trips} trip(s)` : ''}.`
-                );
-                for (const warning of result.data.warnings) {
-                    toast.show({ severity: 'warn', summary: 'Import note', detail: warning, life: 8000 });
-                }
-                setImportCandidate(null);
-                notifyDataChanged();
-            } else {
-                toast.error('Import failed', result.error || 'Failed to import data');
-            }
-        } catch {
-            toast.error('Import failed', 'An error occurred while importing');
-        } finally {
-            setIsImporting(false);
-        }
-    };
-
-    const handleImportFile = async (file: File) => {
-        let payload: unknown;
-        try {
-            payload = JSON.parse(await file.text());
-        } catch {
-            toast.error('Import failed', 'The file is not valid JSON');
-            return;
-        }
-        const entities = (payload as { entities?: Record<string, unknown[]> })?.entities;
-        const accountCount = Array.isArray(entities?.accounts) ? entities.accounts.length : 0;
-        setImportReplaceMode(false);
-        // v1 backups predate trips: importing one leaves current trips untouched.
-        const hasTrips = Array.isArray(entities?.trips);
-        setImportCandidate({ fileName: file.name, payload, accountCount, hasTrips });
-    };
-
-    const handleConfirmImport = () => {
-        if (!importCandidate) return;
-        if (importReplaceMode) {
-            confirmDialog({
-                header: 'Replace all data?',
-                icon: <UiWarningIcon size={16}/>,
-                severity: 'danger',
-                acceptLabel: 'Delete and replace',
-                message: importCandidate.hasTrips
-                    ? 'This deletes ALL your current accounts, items, investments, debts, receivables, goals, budgets, trips and reconciliation history, then restores the backup. It cannot be undone.'
-                    : 'This deletes ALL your current accounts, items, investments, debts, receivables, goals, budgets and reconciliation history, then restores the backup. Your trips are kept (this backup has none). It cannot be undone.',
-                accept: () => runImport(importCandidate.payload, 'replace'),
-            });
-        } else {
-            runImport(importCandidate.payload, 'merge');
         }
     };
 
@@ -756,45 +670,6 @@ function SettingsPageInner() {
         </Card>
     );
 
-    const dataExportCard = (
-        <Card>
-            <h2 className={heading}>Data &amp; Export</h2>
-            <div className="space-y-4">
-                <div className="flex items-center justify-between gap-4">
-                    <div className="min-w-0 flex-1">
-                        <p className={'text-foreground'}>Export Data</p>
-                        <p className="text-sm text-muted-foreground">
-                            Download all your financial data as JSON (bank connections and shared
-                            mortgages/split groups are not included)
-                        </p>
-                    </div>
-                    <Button label="Export" icon={<MdDownload />} outlined size="small" className="shrink-0" onClick={handleExport} loading={isExporting} />
-                </div>
-                <Divider />
-                <div className="flex items-center justify-between gap-4">
-                    <div className="min-w-0 flex-1">
-                        <p className={'text-foreground'}>Import Data</p>
-                        <p className="text-sm text-muted-foreground">
-                            Import financial data from a Sampolio JSON backup
-                        </p>
-                    </div>
-                    <Button label="Import" icon={<MdUpload />} outlined size="small" className="shrink-0" onClick={() => importInputRef.current?.click()} loading={isImporting} />
-                    <input
-                        ref={importInputRef}
-                        type="file"
-                        accept=".json,application/json"
-                        className="hidden"
-                        onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = '';
-                            if (file) handleImportFile(file);
-                        }}
-                    />
-                </div>
-            </div>
-        </Card>
-    );
-
     const adminCard = (
         <Card>
             <h2 className={heading}>Admin Settings</h2>
@@ -883,59 +758,10 @@ function SettingsPageInner() {
         </Card>
     );
 
-    const importDialog = (
-        <Dialog
-            header="Import backup"
-            visible={importCandidate !== null}
-            onHide={() => setImportCandidate(null)}
-            style={{ width: '28rem' }}
-            modal
-            draggable={false}
-            footer={
-                <div className="flex justify-end gap-2">
-                    <Button label="Cancel" severity="secondary" text onClick={() => setImportCandidate(null)} disabled={isImporting} />
-                    <Button
-                        label={importReplaceMode ? 'Replace all…' : 'Import (merge)'}
-                        icon={<MdUpload />}
-                        severity={importReplaceMode ? 'danger' : undefined}
-                        onClick={handleConfirmImport}
-                        loading={isImporting}
-                    />
-                </div>
-            }
-        >
-            {importCandidate && (
-                <div className="space-y-4">
-                    <p className="text-sm text-muted-foreground">
-                        <strong>{importCandidate.fileName}</strong> contains {importCandidate.accountCount} account(s).
-                        By default it is <strong>merged</strong> into your current data: entries with the same ids are
-                        overwritten, everything else is kept. Bank connections are never touched.
-                    </p>
-                    {!importCandidate.hasTrips && (
-                        <p className={`text-sm ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
-                            This backup was made before trips were included. No trips will be restored, and your
-                            current trips are kept in either mode.
-                        </p>
-                    )}
-                    <div className="flex items-start gap-2">
-                        <Checkbox
-                            inputId="import-replace"
-                            checked={importReplaceMode}
-                            onChange={(e) => setImportReplaceMode(e.checked ?? false)}
-                        />
-                        <label htmlFor="import-replace" className="text-sm text-muted-foreground">
-                            Replace all my current data instead of merging <span className="text-red-500">(deletes everything first)</span>
-                        </label>
-                    </div>
-                </div>
-            )}
-        </Dialog>
-    );
-
     return (
         <div data-display-mode={isSimple ? 'simple' : 'advanced'} className="space-y-4 lg:space-y-6 max-w-3xl py-4 mx-auto">
-            {importDialog}
             <PageHeader title="Settings" description="Configure your preferences and application settings" />
+            {backupResult && <PersonalBackupResult result={backupResult} onDismiss={() => setBackupResult(null)} />}
 
             <TabView scrollable activeIndex={activeIndex} onTabChange={(e) => setActiveIndex(e.index)}>
                 <TabPanel header="General">
@@ -967,7 +793,7 @@ function SettingsPageInner() {
                 {!isSimple && (
                     <TabPanel header="Data & Storage">
                         <div className="space-y-6">
-                            {dataExportCard}
+                            <PersonalBackupCard onResult={setBackupResult} />
                             <HistoryCleanupCard />
                         </div>
                     </TabPanel>

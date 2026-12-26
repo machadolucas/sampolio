@@ -1,24 +1,25 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs/promises';
-import { writeUserDataFromExport, readUserDataForExport } from './data-transfer';
+import { ReconciliationImportConflict, writeUserDataFromExport, readUserDataForExport } from './data-transfer';
 import { getAccounts } from './accounts';
 import { getRecurringItems } from './recurring-items';
 import { getGoals } from './goals';
 import { getTrips } from './trips';
-import { getBalanceSnapshots } from './reconciliation';
+import { createBalanceSnapshot, getBalanceSnapshots, getLatestSnapshot } from './reconciliation';
 import { createBankConnection, getBankConnections } from './bank-connections';
+import { closeDb } from './sqlite/client';
 import { putDoc } from './sqlite/docs';
 import { goal as goalTable, trip as tripTable } from './sqlite/schema';
 import { dataExportSchema, MAX_IMPORT_ROWS_PER_ARRAY } from '@/lib/schemas/data-transfer.schema';
 import type { DataExport } from '@/lib/schemas/data-transfer.schema';
 import { createMockAccount, createMockRecurringItem, createMockPlannedItem } from '@/test/mocks';
-import type { BalanceSnapshot, Goal, Trip } from '@/types';
+import { useTempDataDir } from '@/test/temp-data-dir';
+import type { BalanceSnapshot, Goal, ReconciliationAdjustment, ReconciliationSession, Trip } from '@/types';
 
 /** Real DB round-trips of the JSON backup writer. */
 describe('data-transfer db layer', () => {
-  let dataDir: string;
+  let temp: ReturnType<typeof useTempDataDir>;
   const userId = 'import-user';
 
   const account = createMockAccount({ id: 'acc-1', userId: 'export-user' });
@@ -52,13 +53,13 @@ describe('data-transfer db layer', () => {
     notIncluded: [],
   };
 
-  beforeAll(async () => {
-    dataDir = path.join(os.tmpdir(), `sampolio-data-transfer-test-${process.pid}`);
-    process.env.DATA_DIR = dataDir;
+  beforeAll(() => {
+    temp = useTempDataDir('sampolio-data-transfer-');
   });
 
-  afterAll(async () => {
-    await fs.rm(dataDir, { recursive: true, force: true }).catch(() => {});
+  afterAll(() => {
+    closeDb();
+    temp.cleanup();
   });
 
   it('the schema accepts a real payload and rejects garbage', () => {
@@ -112,6 +113,152 @@ describe('data-transfer db layer', () => {
     const goals = await getGoals(userId);
     expect(goals.map((g) => g.id)).toEqual(['goal-1']); // goal-keep wiped by replace
     expect((await getBankConnections(userId)).map((c) => c.id)).toEqual([connection.id]);
+  });
+
+  it('reports the merchant rules and preferences applied from the file', async () => {
+    const updatedAt = '2026-06-01T00:00:00.000Z';
+    const file: DataExport = {
+      ...payload,
+      version: 3,
+      entities: {
+        ...payload.entities,
+        merchantRules: [{
+          id: 'my-rule', userId: 'export-user', merchantKey: 'example-shop', merchantName: 'Example Shop',
+          category: 'groceries', createdAt: updatedAt, updatedAt,
+        }],
+        preferences: { hasCompletedOnboarding: true, updatedAt },
+      },
+    };
+    const owner = 'import-counts-user';
+    await writeUserDataFromExport(owner, file, 'replace');
+    const counts = await writeUserDataFromExport(owner, file, 'merge');
+    expect(counts).toMatchObject({ merchantRules: 1, preferences: true, snapshots: 1, adjustments: 0, sessions: 0 });
+    const exported = await readUserDataForExport(owner);
+    expect(exported.preferences).toEqual(file.entities.preferences);
+    expect(exported.merchantRules).toEqual([{ ...file.entities.merchantRules?.[0], userId: owner }]);
+  });
+
+  describe('reconciliation history', () => {
+    const opening: BalanceSnapshot = {
+      id: 'legacy-opening', userId: 'export-user', entityType: 'cash-account', entityId: 'acc-1',
+      yearMonth: '2026-06', expectedBalance: 100, actualBalance: 120, variance: 20,
+      createdAt: '2026-06-01T00:00:00.000Z',
+    };
+    const adjustment: ReconciliationAdjustment = {
+      id: 'legacy-adjustment', snapshotId: opening.id, category: 'data-correction',
+      amount: 10, createdAt: '2026-06-01T00:00:00.000Z',
+    };
+    const session: ReconciliationSession = {
+      id: 'legacy-session', userId: opening.userId, yearMonth: opening.yearMonth, status: 'completed',
+      startedAt: opening.createdAt, completedAt: opening.createdAt,
+      snapshots: [{ ...opening, actualBalance: 110, variance: 10 }], adjustments: [adjustment],
+    };
+    const history = { snapshots: [opening], adjustments: [adjustment], sessions: [session] };
+    function backup(reconciliation: DataExport['entities']['reconciliation']): DataExport {
+      return { ...payload, entities: { ...payload.entities, reconciliation } };
+    }
+    function backupWithPreferences() {
+      const file = backup(history);
+      file.entities.preferences = { hasCompletedOnboarding: true, updatedAt: opening.createdAt };
+      return file;
+    }
+
+    it('persists legacy snapshots, copied session records and dangling history under the importing owner', async () => {
+      const owner = 'legacy-import-user';
+      const bank = {
+        ...opening, id: 'legacy-bank', entityId: 'deleted-account', yearMonth: '2026-07',
+        createdAt: '2026-07-12T08:30:00.000Z', source: 'bank-sync' as const,
+        futureField: { kept: true },
+      };
+      const dangling = { ...adjustment, id: 'dangling-adjustment', snapshotId: 'deleted-snapshot' };
+      const file = backup({ ...history, snapshots: [opening, bank], adjustments: [adjustment, dangling] });
+      expect(dataExportSchema.safeParse(file).success).toBe(true);
+      const counts = await writeUserDataFromExport(owner, file, 'replace');
+      expect(counts).toMatchObject({ snapshots: 2, adjustments: 2, sessions: 1, merchantRules: null, preferences: false });
+
+      closeDb();
+      const exported = await readUserDataForExport(owner);
+      expect(exported.reconciliation).toEqual({
+        snapshots: [{ ...opening, userId: owner }, { ...bank, userId: owner }],
+        adjustments: [adjustment, dangling],
+        sessions: [{ ...session, userId: owner, snapshots: [{ ...session.snapshots[0], userId: owner }] }],
+      });
+      expect(dataExportSchema.safeParse({ ...file, userId: owner, entities: exported }).success).toBe(true);
+    });
+
+    it('merges same-id updates in place and leaves later writes able to update the anchor', async () => {
+      const owner = 'update-reconciliation-user';
+      const older = { ...opening, id: 'older-opening', yearMonth: '2026-05' };
+      const updatedOpening = { ...opening, actualBalance: 130, variance: 30 };
+      const updatedAdjustment = { ...adjustment, amount: 20 };
+      const updatedSession = { ...session, completedAt: '2026-06-02T00:00:00.000Z' };
+      await writeUserDataFromExport(owner, backup({ ...history, snapshots: [opening, older] }), 'replace');
+      await writeUserDataFromExport(owner, backup({
+        snapshots: [updatedOpening], adjustments: [updatedAdjustment], sessions: [updatedSession],
+      }), 'merge');
+
+      const restored = (await readUserDataForExport(owner)).reconciliation;
+      expect(restored.snapshots).toEqual([{ ...updatedOpening, userId: owner }, { ...older, userId: owner }]);
+      expect(restored.adjustments).toEqual([updatedAdjustment]);
+      expect(restored.sessions[0].completedAt).toBe(updatedSession.completedAt);
+      const written = await createBalanceSnapshot(owner, opening.entityType, opening.entityId, opening.yearMonth, 100, 140);
+      expect(written.id).toBe(opening.id);
+      expect((await getLatestSnapshot(owner, opening.entityType, opening.entityId))?.actualBalance).toBe(140);
+    });
+
+    it('can replace an existing month with the ids from a valid backup', async () => {
+      const owner = 'replace-reconciliation-user';
+      await writeUserDataFromExport(owner, backup(history), 'replace');
+      const replacement = { ...opening, id: 'replacement-opening' };
+      const replacementAdjustment = { ...adjustment, snapshotId: replacement.id };
+      const replacementSession = { ...session, id: 'replacement-session', snapshots: [], adjustments: [] };
+      await writeUserDataFromExport(owner, backup({
+        snapshots: [replacement], adjustments: [replacementAdjustment], sessions: [replacementSession],
+      }), 'replace');
+      expect((await readUserDataForExport(owner)).reconciliation).toEqual({
+        snapshots: [{ ...replacement, userId: owner }],
+        adjustments: [replacementAdjustment],
+        sessions: [{ ...replacementSession, userId: owner }],
+      });
+    });
+
+    it.each([
+      { key: 'snapshot-period', reconciliation: { ...history, snapshots: [{ ...opening, id: 'other-opening' }] } },
+      { key: 'snapshot-id', reconciliation: { ...history, snapshots: [{ ...opening, yearMonth: '2026-07' }] } },
+      { key: 'adjustment-id', reconciliation: { ...history, adjustments: [{ ...adjustment, snapshotId: 'other-opening' }] } },
+      { key: 'session-period', reconciliation: { ...history, sessions: [{ ...session, id: 'other-session' }] } },
+      { key: 'session-id', reconciliation: { ...history, sessions: [{ ...session, yearMonth: '2026-07' }] } },
+    ])('rejects a $key merge conflict atomically', async ({ key, reconciliation }) => {
+      const owner = `conflict-${key}`;
+      await writeUserDataFromExport(owner, backupWithPreferences(), 'replace');
+      const before = await readUserDataForExport(owner);
+      const file = backup(reconciliation);
+      file.entities.goals = [{ ...goal, name: 'Conflicting import' }];
+
+      const result = writeUserDataFromExport(owner, file, 'merge');
+      await expect(result).rejects.toThrow(ReconciliationImportConflict);
+      await expect(result).rejects.toThrow(/Nothing was imported/);
+      expect(await readUserDataForExport(owner)).toEqual(before);
+    });
+
+    it.each(['merge', 'replace'] as const)('rejects internal duplicate rows in %s mode atomically', async (mode) => {
+      const owner = `duplicate-${mode}`;
+      await writeUserDataFromExport(owner, backupWithPreferences(), 'replace');
+      const before = await readUserDataForExport(owner);
+      const duplicates = [
+        { ...history, snapshots: [opening, { ...opening, yearMonth: '2026-07' }] },
+        { ...history, snapshots: [opening, { ...opening, id: 'other-opening' }] },
+        { ...history, adjustments: [adjustment, adjustment] },
+        { ...history, sessions: [session, session] },
+        { ...history, sessions: [session, { ...session, id: 'other-session' }] },
+      ];
+      for (const reconciliation of duplicates) {
+        const file = backup(reconciliation);
+        file.entities.goals = [{ ...goal, name: 'Duplicate import' }];
+        await expect(writeUserDataFromExport(owner, file, mode)).rejects.toThrow(ReconciliationImportConflict);
+      }
+      expect(await readUserDataForExport(owner)).toEqual(before);
+    });
   });
 
   describe('trips (export v2)', () => {
@@ -205,7 +352,7 @@ describe('data-transfer db layer', () => {
     });
 
     it('the writer rejects a traversal id before replace mode deletes anything', async () => {
-      const outside = path.join(dataDir, 'app-settings.enc');
+      const outside = path.join(temp.dir, 'app-settings.enc');
       const hostile = withGoals([{ ...goal, id: '../../../app-settings', selfSignupEnabled: true }]) as DataExport;
       await expect(writeUserDataFromExport(userId, hostile, 'replace')).rejects.toThrow(/Invalid id/);
       await expect(fs.access(outside)).rejects.toThrow();

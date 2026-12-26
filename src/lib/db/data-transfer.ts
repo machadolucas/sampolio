@@ -38,9 +38,9 @@ import { getTrips } from './trips';
 import { getMerchantRules } from './spending';
 import { getUserPreferences } from './user-preferences';
 import { getBalanceSnapshots, getAllAdjustments, getReconciliationSessions } from './reconciliation';
-import { mergeById } from '@/lib/data-transfer-utils';
+import { findReconciliationConflict, getFileCounts, mergeById } from '@/lib/data-transfer-utils';
+import type { ImportCounts } from '@/types';
 import type { DataExport } from '@/lib/schemas/data-transfer.schema';
-import type { BalanceSnapshot, ReconciliationAdjustment, ReconciliationSession } from '@/types';
 
 // Writes an export payload back as rows, in one transaction. Bypasses the db
 // `create*` functions on purpose: those regenerate ids and timestamps, which
@@ -117,9 +117,8 @@ export async function readUserDataForExport(userId: string): Promise<DataExport[
 
 type Row = { id: string } & Record<string, unknown>;
 
-function writeRows(table: SQLiteTable, scope: Keys, rows: Row[], userId: string): number {
+function writeRows(table: SQLiteTable, scope: Keys, rows: Row[], userId: string): void {
   for (const row of rows) putDoc(table, { ...scope, id: assertSafeId(row.id) }, { ...row, userId });
-  return rows.length;
 }
 
 // Every id that becomes a row key, validated BEFORE replace mode deletes
@@ -142,31 +141,27 @@ function assertExportIds(data: DataExport): void {
   check(e.budgets);
   check(e.trips ?? []);
   check(e.merchantRules ?? []);
+  check(e.reconciliation.snapshots);
+  check(e.reconciliation.adjustments);
+  check(e.reconciliation.sessions);
 }
 
 /** Merge rows into a former aggregate list (existing order kept, new rows appended). */
 function mergeSeqList<T extends { id: string }>(
   table: SQLiteTable,
   userId: string,
-  incoming: T[],
-  mode: 'merge' | 'replace'
+  existing: T[],
+  incoming: T[]
 ): void {
-  const existing = mode === 'merge' ? listDocs<T>(table, { userId }, 'seq') : [];
+  if (!incoming.length) return;
   replaceSeqDocs(table, { userId }, mergeById(existing, incoming), (r) => ({ id: assertSafeId(r.id) }));
 }
 
-export interface ImportCounts {
-  accounts: number;
-  accountSubItems: number;
-  investments: number;
-  debts: number;
-  receivables: number;
-  goals: number;
-  budgets: number;
-  /** Trips restored; null when the backup predates trips (v1) and existing trips were left untouched. */
-  trips: number | null;
-  snapshots: number;
+export class ReconciliationImportConflict extends Error {
+  override name = 'ReconciliationImportConflict';
 }
+
+export type { ImportCounts } from '@/types';
 
 export async function writeUserDataFromExport(
   userId: string,
@@ -177,19 +172,22 @@ export async function writeUserDataFromExport(
   assertExportIds(data);
 
   const e = data.entities;
-  const counts: ImportCounts = {
-    accounts: 0,
-    accountSubItems: 0,
-    investments: 0,
-    debts: 0,
-    receivables: 0,
-    goals: 0,
-    budgets: 0,
-    trips: null,
-    snapshots: 0,
-  };
-
   inTx(() => {
+    const user = { userId: uid };
+    const reconciliation = e.reconciliation;
+    const merging = mode === 'merge';
+    const existing: DataExport['entities']['reconciliation'] = {
+      snapshots: merging && reconciliation.snapshots.length ? listDocs(balanceSnapshot, user, 'seq') : [],
+      adjustments: merging && reconciliation.adjustments.length ? listDocs(reconciliationAdjustment, user, 'seq') : [],
+      sessions: merging && reconciliation.sessions.length ? listDocs(reconciliationSession, user, 'seq') : [],
+    };
+    const conflict = findReconciliationConflict(existing, reconciliation);
+    if (conflict) {
+      throw new ReconciliationImportConflict(
+        `Reconciliation ${conflict.group} row ${conflict.index + 1}. ${conflict.message} Nothing was imported.`
+      );
+    }
+
     if (mode === 'replace') {
       const groups = [...EXPORTED_GROUPS];
       if (e.trips !== undefined) groups.push('trips');
@@ -197,29 +195,25 @@ export async function writeUserDataFromExport(
       deleteUserDataGroups(uid, groups);
     }
 
-    const user = { userId: uid };
     for (const account of e.accounts) {
       const { recurringItems, plannedItems, salaryConfigs, taxedIncomes, ...accountRow } = account;
       writeRows(finAccount, user, [accountRow as unknown as Row], uid);
-      counts.accounts++;
       const base = { userId: uid, accountId: assertSafeId(account.id) };
-      counts.accountSubItems += writeRows(recurringItem, base, recurringItems as unknown as Row[], uid);
-      counts.accountSubItems += writeRows(plannedItem, base, plannedItems as unknown as Row[], uid);
-      counts.accountSubItems += writeRows(salaryConfig, base, salaryConfigs as unknown as Row[], uid);
-      counts.accountSubItems += writeRows(taxedIncome, base, taxedIncomes as unknown as Row[], uid);
+      writeRows(recurringItem, base, recurringItems as unknown as Row[], uid);
+      writeRows(plannedItem, base, plannedItems as unknown as Row[], uid);
+      writeRows(salaryConfig, base, salaryConfigs as unknown as Row[], uid);
+      writeRows(taxedIncome, base, taxedIncomes as unknown as Row[], uid);
     }
 
     for (const inv of e.investments) {
       const { contributions, ...row } = inv;
       writeRows(investment, user, [row as unknown as Row], uid);
-      counts.investments++;
       writeRows(investmentContribution, { userId: uid, investmentId: assertSafeId(inv.id) }, contributions as unknown as Row[], uid);
     }
 
     for (const d of e.debts) {
       const { referenceRates, extraPayments, ...row } = d;
       writeRows(debt, user, [row as unknown as Row], uid);
-      counts.debts++;
       const scope = { userId: uid, debtId: assertSafeId(d.id) };
       writeRows(debtReferenceRate, scope, referenceRates as unknown as Row[], uid);
       writeRows(debtExtraPayment, scope, extraPayments as unknown as Row[], uid);
@@ -228,38 +222,34 @@ export async function writeUserDataFromExport(
     for (const r of e.receivables) {
       const { repayments, ...row } = r;
       writeRows(receivable, user, [row as unknown as Row], uid);
-      counts.receivables++;
       writeRows(receivableRepayment, { userId: uid, receivableId: assertSafeId(r.id) }, repayments as unknown as Row[], uid);
     }
 
-    counts.goals = writeRows(goal, user, e.goals as unknown as Row[], uid);
-    counts.budgets = writeRows(budget, user, e.budgets as unknown as Row[], uid);
+    writeRows(goal, user, e.goals as unknown as Row[], uid);
+    writeRows(budget, user, e.budgets as unknown as Row[], uid);
     // Trip ids are preserved, so budget funding sources' `linkedTripId` still resolve.
     if (e.trips !== undefined) {
-      counts.trips = writeRows(trip, user, e.trips as unknown as Row[], uid);
+      writeRows(trip, user, e.trips as unknown as Row[], uid);
     }
-    if (e.merchantRules !== undefined) writeRows(merchantRule, user, e.merchantRules as unknown as Row[], uid);
+    if (e.merchantRules !== undefined) {
+      writeRows(merchantRule, user, e.merchantRules as unknown as Row[], uid);
+    }
 
     // Reconciliation rows keep the former aggregate lists' order (`seq`).
-    const stampUser = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, userId: uid }));
-    mergeSeqList<BalanceSnapshot>(
-      balanceSnapshot, uid,
-      stampUser(e.reconciliation.snapshots as unknown as BalanceSnapshot[]), mode
-    );
-    mergeSeqList<ReconciliationAdjustment>(
-      reconciliationAdjustment, uid,
-      e.reconciliation.adjustments as unknown as ReconciliationAdjustment[], mode
-    );
-    mergeSeqList<ReconciliationSession>(
-      reconciliationSession, uid,
-      stampUser(e.reconciliation.sessions as unknown as ReconciliationSession[]), mode
-    );
-    counts.snapshots = e.reconciliation.snapshots.length;
+    const stampUser = <T extends { userId: string }>(doc: T) => ({ ...doc, userId: uid });
+    const snapshots = reconciliation.snapshots.map(stampUser);
+    const sessions = reconciliation.sessions.map((session) => ({
+      ...stampUser(session),
+      snapshots: session.snapshots.map(stampUser),
+    }));
+    mergeSeqList(balanceSnapshot, uid, existing.snapshots, snapshots);
+    mergeSeqList(reconciliationAdjustment, uid, existing.adjustments, reconciliation.adjustments);
+    mergeSeqList(reconciliationSession, uid, existing.sessions, sessions);
 
     if (e.preferences) {
       putDoc(userPreferences, user, e.preferences);
     }
   });
 
-  return counts;
+  return getFileCounts(data);
 }
