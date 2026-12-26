@@ -323,3 +323,25 @@ it('offers cancel while groups are loading or absent', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(onHide).toHaveBeenCalledTimes(2);
 });
+
+it('refreshes changed group members without resubmitting or losing the purchase', async () => {
+  mocks.createSplitExpense.mockResolvedValueOnce({ success: false, error: 'Check the people', needsMemberReview: true });
+  openModal();
+  fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+  const refresh = await screen.findByRole('button', { name: 'Refresh members' });
+  expect(mocks.createSplitExpense.mock.calls[0][1].reviewedMemberIds).toEqual(['u1', 'u2']);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  mocks.getMySplitGroups.mockRejectedValueOnce(new Error('Offline'));
+  fireEvent.click(refresh);
+  expect(await screen.findByText(/Check your connection/)).toBeInTheDocument();
+  expect(mocks.createSplitExpense).toHaveBeenCalledTimes(1);
+  mocks.getMySplitGroups.mockResolvedValueOnce({ success: true, data: [{ ...group, members: group.members.slice(0, 1) }] });
+  fireEvent.click(refresh);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled());
+  expect(mocks.createSplitExpense).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(mocks.createSplitExpense).toHaveBeenCalledTimes(2));
+  expect(mocks.createSplitExpense.mock.calls[1][1]).toMatchObject({
+    title: 'Corner Cafe', amountCents: 2450, bankLink, reviewedMemberIds: ['u1'],
+  });
+});

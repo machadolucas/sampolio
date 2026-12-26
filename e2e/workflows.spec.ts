@@ -448,10 +448,15 @@ test("splitting a pending credit-card transaction closes the modal and links the
   await page.screenshot({ path: test.info().outputPath("bank-split-saved.png") });
 
   await splitChip.click();
-  await expect(page).toHaveURL(/[?&]expense=/);
-  await expect(
-    page.locator("[data-expense-id]").getByText(target.title, { exact: true }),
-  ).toBeVisible();
+  // Split consumes the query as soon as the exact linked entry is revealed.
+  const linked = page.locator("[data-expense-id]").filter({ hasText: target.title });
+  await expect(page).toHaveURL(`/split/${data.groupId}`);
+  await expect(linked).toHaveCount(1);
+  await expect(linked.getByRole("button").first()).toBeFocused();
+  await expect(linked).toBeInViewport();
+  // A late route scroll must not undo the reveal after the entry gets focus.
+  await expect(linked).not.toHaveClass(/flash-highlight/);
+  await expect(linked).toBeInViewport();
 });
 
 test("quick shared expense commits the first comma-decimal entry", async ({

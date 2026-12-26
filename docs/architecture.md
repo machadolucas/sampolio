@@ -179,7 +179,8 @@ read-modify-write runs in one synchronous transaction (`inTx`), so it cannot int
 another request in this process. Split groups additionally get a per-group in-process mutex
 (`withGroupLock` in `src/lib/split-group-lock.ts`, on `globalThis` so every server-action bundle
 shares one lock per group; used by the split actions and `deleteMyAccount`) because their actions
-read, await and then write; everything else relies on the single-user assumption.
+read, await and then write. The queue retains only completion signals and drops its entry when
+idle. Other action sequences rely on the single-user assumption.
 
 **Id guards** (`src/lib/db/encryption.ts`, patterns in `src/lib/safe-id.ts`): every id that
 becomes a row key passes `assertSafeId` (`[A-Za-z0-9_-]{1,64}`) and split months pass

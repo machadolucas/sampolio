@@ -16,10 +16,14 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/lib/db/cached', () => ({
   cachedGetSplitGroupById: vi.fn(async () => state.group),
-  cachedGetBankConnections: vi.fn(async () => [{ id: 'c1', userId: 'u1', aspspName: 'Test Bank', linkedAccounts: [{ id: 'l1', currency: 'EUR' }] }]),
+}));
+vi.mock('@/lib/db/bank-connections', () => ({
+  getBankConnections: vi.fn(async () => [{ id: 'c1', userId: 'u1', aspspName: 'Test Bank', linkedAccounts: [{ id: 'l1', currency: 'EUR' }] }]),
 }));
 vi.mock('@/lib/db/bank-transactions', () => ({ getBankTransactions: vi.fn(async () => state.transactions) }));
 vi.mock('@/lib/db/split-groups', () => ({
+  SplitBalanceError: class extends Error {},
+  getSplitGroupById: vi.fn(async () => state.group),
   getAllExpenses: vi.fn(async () => state.rows),
   addExpense: vi.fn(async (_groupId: string, row: SplitExpense) => { state.rows.push(row); return row; }),
   getExpenseById: vi.fn(async (_groupId: string, id: string) => state.rows.find((row) => row.id === id) ?? null),

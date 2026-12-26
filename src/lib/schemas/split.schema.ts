@@ -5,6 +5,9 @@ import { idSchema } from '@/lib/schemas/id.schema';
 const currencyEnum = z.enum(CURRENCY_VALUES);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date (YYYY-MM-DD)');
 const cents = z.number().int('Amount must be whole cents');
+// Sent with the editor's draft. Member order also determines who receives
+// the extra cent when an equal allocation cannot divide evenly.
+const reviewedMemberIds = z.array(idSchema).min(1).optional();
 
 export const splitModeEnum = z.enum(['equal', 'full', 'exact', 'percent', 'shares']);
 export const splitIntervalEnum = z.enum(['daily', 'weekly', 'biweekly', 'monthly', 'yearly']);
@@ -70,6 +73,7 @@ export const splitExpenseBankLinkSchema = z.object({
 });
 
 export const createSplitExpenseSchema = z.object({
+  reviewedMemberIds,
   title: z.string().min(1, 'Description is required'),
   category: z.string().min(1),
   amountCents: cents.positive('Amount must be positive'),
@@ -90,6 +94,7 @@ export const confirmSplitBankLinkSchema = splitExpenseBankLinkSchema.extend({
 });
 
 export const quickAddSplitExpenseSchema = z.object({
+  reviewedMemberIds,
   title: z.string().min(1, 'Description is required'),
   amountCents: cents.positive('Amount must be positive'),
   category: z.string().optional(),
@@ -120,6 +125,7 @@ export const recordBankRepaymentSchema = reviewBankRepaymentSchema.extend({
 });
 
 export const createSplitRecurrenceRuleSchema = z.object({
+  reviewedMemberIds,
   title: z.string().min(1),
   category: z.string().min(1),
   amountCents: cents.positive(),

@@ -21,18 +21,22 @@ split_group_summary       # SplitGroupSummary (running balances + month index)
 split_group_member_index  # userId → groupIds reverse index
 ```
 
-Access control lives in the action layer: `loadGroupForMember` in
-`src/lib/actions/split-groups.ts` rejects an unsafe id (`isSafeId`), then checks
-`group.members[].userId` against the session; `requireOwner` gates `updateSplitGroup`,
-`deleteSplitGroup`, `addSplitGroupMember`, `removeSplitGroupMember`,
-`updateSplitGroupMemberRole`, and `importSplitwiseCsv`. Member removal
-(`removeSplitGroupMember`, owner-only) and self-service exit (`leaveSplitGroup`, any
-member) share `removeMemberLocked`, which re-reads the group doc and summary uncached
-**under the group lock** and refuses while that member's net ≠ 0 or when the member is
-the group's last owner; `updateSplitGroupMemberRole` likewise refuses demoting the only
-owner under the lock (promote another member first to transfer ownership). Members are
-account-only, added by email via `findUserByEmail`; an unknown or inactive email returns
-the generic `MEMBER_LOOKUP_ERROR` from both `createSplitGroup` and `addSplitGroupMember`.
+`loadGroupForMember` in `src/lib/actions/split-groups.ts` checks the id and session
+against group membership. `withCurrentGroup` rechecks access against the uncached
+group inside the write lock. Group settings, deletion, managing other members and
+CSV import require an owner. Archived groups reject additions. Member removal and
+self-service exit share `removeMemberLocked`. Leaving and role changes must keep an
+owner. `hasUnsettledSplitBalance` checks both the summary and ledger before a member
+leaves or a group is deleted. Members are added by email via `findUserByEmail`.
+Unknown and inactive addresses produce the generic `MEMBER_LOOKUP_ERROR`.
+
+Expense, quick-add and recurrence dialogs submit the ordered `reviewedMemberIds`.
+If the list changes, review the payer and shares again. Other draft fields stay in
+place. `checkAllocation` rejects explicit participants or positive weights for
+departed members. `assertFormerMemberBalancesUnchanged` checks the combined change
+in cents for each former member inside the ledger transaction, including undo,
+bulk replacement and recurrence pruning. Existing balances are never auto-settled.
+
 The creator is an `owner`. Group, member, and rule writes all run under `withGroupLock`.
 `setDefaultSplitGroup` stores `defaultSplitGroupId` in the user's preferences (used by
 the quick-add modal).
@@ -99,7 +103,7 @@ directly. A member's running balance = Σ net across rows.
   `src/lib/db/split-groups.ts`: subtract the removed row's contribution, add the new one;
   O(1), no other month read; `monthsWithData` is the distinct `yearMonth` list) in the
   same transaction as the row write. `rebuildSummary` (full recompute from all rows) runs
-  for `bulkImportExpenses`, occurrence pruning (`deleteGeneratedOccurrencesAfter`), an
+  for `bulkImportExpenses`, occurrence pruning (`updateRecurrenceRule`), an
   occurrence overwrite on a catch-up re-run (repairs a summary that drifted), a missing
   summary, and a delete of the row that set `lastActivityAt`. `locateExpense` is an
   indexed lookup by id.
@@ -123,13 +127,13 @@ recurrence **writes real rows**. `SplitRecurrenceRule`s are embedded in the grou
 
 - runs under `withGroupLock` and re-reads the group doc **uncached** inside it;
 - generates one expense per due occurrence with the deterministic
-  `occurrenceKey = ${ruleId}:${YYYY-MM-DD}`; `upsertExpenseByOccurrence` overwrites an
-  existing occurrence in place (preserving `id`/`createdAt`) so re-runs never duplicate;
-- for `monthly`/`yearly` rules passes `onePerMonth`: a new occurrence is skipped when the
-  chunk already holds a row from the same rule for the same **recurrence period** — the
-  month encoded in each row's `occurrenceKey` (`occurrencePeriod`), not its storage
-  month, so a generated row the user moved into this month never suppresses this month's
-  own occurrence;
+  `occurrenceKey = ${ruleId}:${YYYY-MM-DD}`. `upsertExpenseByOccurrence` overwrites
+  an exact key in the scheduled month in place, preserving `id` and `createdAt`.
+  `getMovedSplitOccurrences` loads cross-month moves once per catch-up with due
+  dates. A relocated occurrence keeps its edits and blocks a duplicate.
+- For monthly and yearly rules, `onePerMonth` skips another occurrence of the
+  same rule in the same scheduled month. `splitOccurrenceDate` reads that date
+  from the key, so an entry moved into April does not block April's own charge.
 - sends the `expense.generated` notification only for newly created rows;
 - advances each rule's `lastGeneratedThrough` monotonically (a rule that throws keeps
   its cursor and retries later, without blocking the other rules);
@@ -151,11 +155,10 @@ already-generated rows.
 `endDate: nullable().optional()` — sending `null` clears it ("Never"). The pure
 `planRecurrenceRuleUpdate` (`src/lib/split-utils.ts`) detects whether the request
 carries the `endDate` key and, when the effective end moved back past
-`lastGeneratedThrough`, returns a `pruneAfter` date: `updateSplitRecurrenceRule` then
-deletes the rule's generated occurrences after it (`deleteGeneratedOccurrencesAfter`
-in `src/lib/db/split-groups.ts` — month rewrite + one summary rebuild, caller holds
-the lock) and clamps `lastGeneratedThrough` to the new end. Prune + rule update run
-inside **one** `withGroupLock`; `catchUpGroupRecurrences` (re-materializing occurrences
+`lastGeneratedThrough`, returns a `pruneAfter` date. The DB's `updateRecurrenceRule`
+deletes occurrences scheduled after that date, rebuilds the summary if needed and
+saves the rule with its clamped cursor in one transaction. `updateSplitRecurrenceRule`
+holds the group lock for that change. `catchUpGroupRecurrences` (generating rows
 when the end was extended) runs **outside** it — the mutex is non-reentrant, calling it
 inside would deadlock. A generated row the user has since edited still carries
 `generatedFromRuleId` and is pruned too (accepted edge). The dialog
@@ -176,14 +179,14 @@ generated expenses after it."); the detail page's rule list shows "· until {dat
   containing more than one currency is rejected outright (fatal error, no rows kept).
 - The import dialog (`src/components/split/split-import-dialog.tsx`) auto-maps each
   member column to a group member by fuzzy first-name match and requires every column to
-  be mapped. `importSplitwiseCsv` (owner-gated) rejects mappings to non-members, builds
-  rows with `source: 'import'` and `buildNetByUserId`; payment rows get payer/payee from
-  `paymentParties` (column signs; rows that aren't a clean pairwise transfer are
-  skipped), and rejects the import when any row's currency differs from the group's.
-  Imported rows are stored with the **group's** currency, and `paidBy`/`owed`
-  are left `undefined` — imports only know net, and the ledger displays who *added* a
-  row, not who paid. `bulkImportExpenses` writes ~1 file per month (optionally
-  `replaceAll`), then rebuilds the summary once.
+  be mapped. `importSplitwiseCsv` checks ownership, distinct current members, group
+  currency, column count and an exact zero net on every submitted row. Payments
+  require one payer and one recipient with matching amounts (`paymentParties`).
+  An invalid entry rejects the batch. Imported rows have `source: 'import'` and
+  `netByUserId` from `buildNetByUserId`. Expenses omit `paidBy` and `owed`
+  because the file contains only net balances. `bulkImportExpenses` writes the
+  rows and rebuilds the summary once in a single transaction, optionally
+  replacing existing history.
 
 ### Bank-transaction linking
 
@@ -428,7 +431,10 @@ Both pages load through one request (`src/lib/actions/split-page.ts`: `getSplitL
   a separate dismissible card above the toolbar if Activity, pagination or filters
   hide it. This keeps the current search and avoids reading intervening months.
   The page removes only the two link parameters after locating the row or
-  reporting a missing entry. A failed read leaves the link for Retry. Selecting
+  reporting a missing entry. Navigation and URL cleanup use `scroll: false` so
+  the page controls the final scroll position. `hasOpenDialog` defers focus to
+  an open popup while allowing the row to receive focus under a success toast.
+  A failed read leaves the link for Retry. Selecting
   an expense in Activity also uses `getSplitEntry` before opening the editor.
   Loading older months advances the cursor only on success.
 - **Search group history.** Expenses and Activity share the query and applied filters

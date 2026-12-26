@@ -328,3 +328,49 @@ test('bank page and settings distinguish an older balance from a new sync', asyn
   await expectNoHorizontalOverflow(page);
   await current.screenshot({ path: test.info().outputPath('bank-config.png') });
 });
+
+test('a new group member requires a fresh split review and leaves the receipt draft intact', async ({ page, context }) => {
+  const name = `Synthetic draft group ${test.info().project.name}`;
+  const title = `Synthetic lunch ${test.info().project.name}`;
+  await page.goto('/split?new=1');
+  const create = page.getByRole('dialog', { name: 'New split group' });
+  await create.getByLabel('Group name').fill(name);
+  await create.getByRole('button', { name: 'Create group' }).click();
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Add expense', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add expense', exact: true });
+  await dialog.getByLabel('Description', { exact: true }).fill(title);
+  await dialog.getByLabel('Amount', { exact: true }).fill('24,60');
+  await dialog.getByLabel('Note (optional)').fill('Keep this note');
+
+  const other = await context.newPage();
+  try {
+    await other.goto(page.url());
+    await other.getByRole('button', { name: 'Group settings' }).click();
+    const settings = other.getByRole('dialog', { name: 'Group settings' });
+    await settings.getByLabel('Email of someone to add').fill('sam@example.com');
+    await settings.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(settings.getByLabel('Email of someone to add')).toHaveValue('');
+    await page.bringToFront();
+    const review = dialog.getByRole('button', { name: 'Review new split' });
+    await expect(review).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: 'Save & add another' })).toBeDisabled();
+    await expect(dialog.getByRole('alert')).toContainText('Sam');
+    await expectNoHorizontalOverflow(page);
+    expect(await dialog.locator('.ui-dialog-content').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath('split-member-review.png') });
+    await review.click();
+    await expect(dialog.getByLabel('Description', { exact: true })).toHaveValue(title);
+    await expect(dialog.getByLabel('Note (optional)')).toHaveValue('Keep this note');
+    await expect(dialog).toContainText('12,30');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await page.reload();
+    // The top-expenses card can also show the same title.
+    const saved = page.locator('[data-expense-id]').filter({ hasText: title });
+    await expect(saved).toHaveCount(1);
+    await expect(saved).toContainText('12,30');
+  } finally { await other.close(); }
+});

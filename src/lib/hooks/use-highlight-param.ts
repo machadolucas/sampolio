@@ -5,6 +5,12 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { replaceUrlParam } from '@/lib/hooks/use-url-param';
 
+// Base UI also gives non-modal toasts role="dialog". Only an open popup
+// should keep focus, including a destructive confirmation above a form.
+export function hasOpenDialog(): boolean {
+  return !!document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open]');
+}
+
 // A second navigation replaces the first marker immediately, even when
 // the two cards remain on the same screen.
 let activeHighlight: { element: HTMLElement; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -53,7 +59,7 @@ export function useHighlightParam(name: string, {
     const card = Array.from(cards).find((element) => element.dataset.highlightId === targetId);
     if (card) {
       scrollAndHighlight(card, reducedMotion);
-      if (!document.querySelector('[role="dialog"]')) card.focus({ preventScroll: true });
+      if (!hasOpenDialog()) card.focus({ preventScroll: true });
       onHighlighted?.(targetId);
     } else {
       if (!canReportMissing) return;

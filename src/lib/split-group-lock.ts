@@ -21,10 +21,13 @@ export function withGroupLock<T>(groupId: string, fn: () => Promise<T>): Promise
   const map = chains();
   const prev = map.get(groupId) ?? Promise.resolve();
   const run = prev.then(fn, fn);
-  map.set(
-    groupId,
-    run.catch(() => {}),
-  );
+  // The queue only needs completion. Do not retain the last expense, bank
+  // link or membership list for the lifetime of the server.
+  const release = () => {
+    if (map.get(groupId) === tail) map.delete(groupId);
+  };
+  const tail = run.then(release, release);
+  map.set(groupId, tail);
   return run;
 }
 

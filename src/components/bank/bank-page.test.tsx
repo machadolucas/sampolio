@@ -198,7 +198,7 @@ describe('transactions', () => {
     await screen.findByText('Alepa');
     await userEvent.click(screen.getByRole('button', { name: 'All accounts' }));
     await userEvent.click(await screen.findByRole('button', { name: 'split' }));
-    expect(h.push).toHaveBeenCalledWith(`/split/home?expense=split-t3&month=${month}`);
+    expect(h.push).toHaveBeenCalledWith(`/split/home?expense=split-t3&month=${month}`, { scroll: false });
   });
 
   it('admits when it could not check what is split, instead of showing nothing', async () => {

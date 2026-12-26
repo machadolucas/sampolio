@@ -34,7 +34,9 @@ import {
   addRecurrenceRule as dbAddRule,
   updateRecurrenceRule as dbUpdateRule,
   deleteRecurrenceRule as dbDeleteRule,
-  deleteGeneratedOccurrencesAfter as dbDeleteGeneratedOccurrencesAfter,
+  getMovedSplitOccurrences,
+  hasUnsettledSplitBalance,
+  SplitBalanceError,
   saveBankRepayment as dbSaveBankRepayment,
   getSplitPaymentsBetween as dbGetSplitPaymentsBetween,
 } from '@/lib/db/split-groups';
@@ -43,7 +45,6 @@ import {
   cachedGetSplitGroupById,
   cachedGetSplitGroupSummary,
   cachedGetSplitExpensesForMonths,
-  cachedGetBankConnections,
 } from '@/lib/db/cached';
 import { getBankTransactions } from '@/lib/db/bank-transactions';
 import { getBankConnections } from '@/lib/db/bank-connections';
@@ -121,17 +122,65 @@ type LoadResult =
   | { ok: true; group: SplitGroup; userId: string }
   | { ok: false; error: string };
 
-async function loadGroupForMember(groupId: string, opts?: { requireOwner?: boolean; adding?: boolean }): Promise<LoadResult> {
+type AccessOptions = { requireOwner?: boolean; adding?: boolean };
+
+async function loadGroupForMember(groupId: string, opts?: AccessOptions): Promise<LoadResult> {
   const session = await auth();
   if (!session?.user?.id) return { ok: false, error: 'Unauthorized' };
   if (!isSafeId(groupId)) return { ok: false, error: 'Group not found' };
-  const group = await cachedGetSplitGroupById(groupId);
+  return checkAccess(await cachedGetSplitGroupById(groupId), session.user.id, opts);
+}
+
+function checkAccess(group: SplitGroup | null, userId: string, opts?: AccessOptions): LoadResult {
   if (!group) return { ok: false, error: 'Group not found' };
-  const me = group.members.find((m) => m.userId === session.user.id);
+  const me = group.members.find((m) => m.userId === userId);
   if (!me) return { ok: false, error: 'You do not have access to this group' };
   if (opts?.requireOwner && me.role !== 'owner') return { ok: false, error: 'Only an owner can do that' };
   if (opts?.adding && group.isArchived) return { ok: false, error: 'This group is archived. Bring it back to add to it.' };
-  return { ok: true, group, userId: session.user.id };
+  return { ok: true, group, userId };
+}
+
+const changedSplit = 'The group members changed. Review who pays and how the amount is split before saving again.';
+class SplitReviewError extends Error {}
+
+/** Cached membership gets a caller to the queue. Only the current record can
+ * authorize a write. Keep notifications and tag fan-out on that same record. */
+async function withCurrentGroup<T>(
+  groupId: string,
+  loaded: Extract<LoadResult, { ok: true }>,
+  opts: AccessOptions & { reviewedMemberIds?: readonly string[] },
+  save: (group: SplitGroup) => Promise<T>,
+): Promise<{ ok: true; group: SplitGroup; value: T } | { ok: false; error: string }> {
+  return withGroupLock(groupId, async () => {
+    const current = await dbGetSplitGroupById(groupId);
+    if (!current || current.id !== groupId) return { ok: false, error: 'Group not found' };
+    const access = checkAccess(current, loaded.userId, opts);
+    if (!access.ok) return access;
+    const ids = opts.reviewedMemberIds;
+    if (ids && (ids.length !== current.members.length || current.members.some((m, i) => ids[i] !== m.userId))) {
+      return { ok: false, error: changedSplit };
+    }
+    try {
+      return { ok: true, group: current, value: await save(current) };
+    } catch (error) {
+      if (error instanceof SplitReviewError || error instanceof SplitBalanceError) {
+        return { ok: false, error: error.message };
+      }
+      throw error;
+    }
+  });
+}
+
+function reviewedMembers(group: SplitGroup, ids?: string[]) {
+  return ids ?? group.members.map((member) => member.userId);
+}
+
+function checkAllocation(group: SplitGroup, split: SplitSpec): void {
+  const members = new Set(group.members.map((member) => member.userId));
+  if (split.participantUserIds?.some((id) => !members.has(id)) ||
+    Object.entries(split.splitConfig ?? {}).some(([id, value]) => value > 0 && !members.has(id))) {
+    throw new SplitReviewError(changedSplit);
+  }
 }
 
 /**
@@ -534,9 +583,8 @@ export async function updateSplitGroup(
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = updateSplitGroupSchema.parse(data);
-    const updated = await withGroupLock(groupId, async () => {
-      const current = await dbGetSplitGroupById(groupId);
-      const reopening = current?.isArchived && validated.isArchived === false;
+    const saved = await withCurrentGroup(groupId, loaded, { requireOwner: true }, async (current) => {
+      const reopening = current.isArchived && validated.isArchived === false;
       // Nothing was due while it was archived: start again from today instead of
       // adding every missed rent at once.
       const today = todayISO();
@@ -548,6 +596,8 @@ export async function updateSplitGroup(
         }),
       }, loaded.userId);
     });
+    if (!saved.ok) return { success: false, error: saved.error };
+    const updated = saved.value;
     if (!updated) return { success: false, error: 'Group not found' };
     invalidateGroup(updated);
     return { success: true, data: updated };
@@ -564,14 +614,14 @@ export async function deleteSplitGroup(groupId: string): Promise<ApiResponse<voi
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     // Uncached and under the lock: an expense added a second ago counts.
-    const settled = await withGroupLock(groupId, async () => {
-      const summary = await dbGetSplitGroupSummary(groupId);
-      if (Object.values(summary.netByUserId).some((cents) => cents !== 0)) return false;
+    const result = await withCurrentGroup(groupId, loaded, { requireOwner: true }, async () => {
+      if (hasUnsettledSplitBalance(groupId)) return false;
       await dbDeleteSplitGroup(groupId);
       return true;
     });
-    if (!settled) return { success: false, error: 'Settle up first, or archive the group instead' };
-    invalidateGroup(loaded.group, { allMonths: true });
+    if (!result.ok) return { success: false, error: result.error };
+    if (!result.value) return { success: false, error: 'Settle up first, or archive the group instead' };
+    invalidateGroup(result.group, { allMonths: true });
     return { success: true };
   } catch (error) {
     console.error('Delete split group error:', error);
@@ -619,30 +669,35 @@ type MemberRemoval = { ok: true; group: SplitGroup } | { ok: false; error: strin
  * Refuses while the member's net ≠ 0 and refuses removing the last owner (the
  * group would be left with nobody able to manage it).
  */
-function removeMemberLocked(
+async function removeMemberLocked(
   groupId: string,
   userId: string,
-  messages: { notSettled: string; lastOwner: string },
+  actor: Extract<LoadResult, { ok: true }>,
+  messages: { notSettled: string; lastOwner: string; requireOwner: boolean },
 ): Promise<MemberRemoval> {
-  return withGroupLock(groupId, async (): Promise<MemberRemoval> => {
-    const group = await dbGetSplitGroupById(groupId);
-    if (!group) return { ok: false, error: 'Group not found' };
-    const target = group.members.find((m) => m.userId === userId);
-    if (!target) return { ok: false, error: 'Member not found' };
-    const summary = await dbGetSplitGroupSummary(groupId);
-    if ((summary.netByUserId[userId] ?? 0) !== 0) return { ok: false, error: messages.notSettled };
-    if (target.role === 'owner' && group.members.filter((m) => m.role === 'owner').length <= 1) {
-      return { ok: false, error: messages.lastOwner };
-    }
-    const updated = await dbRemoveMember(groupId, userId);
-    return updated ? { ok: true, group: updated } : { ok: false, error: 'Group not found' };
-  });
+  if (!isSafeId(userId)) return { ok: false, error: 'Member not found' };
+  try {
+    const saved = await withCurrentGroup(groupId, actor, { requireOwner: messages.requireOwner }, async (group) => {
+      const target = group.members.find((m) => m.userId === userId);
+      if (!target) throw new SplitReviewError('Member not found');
+      if (hasUnsettledSplitBalance(groupId, userId)) throw new SplitReviewError(messages.notSettled);
+      if (target.role === 'owner' && group.members.filter((m) => m.role === 'owner').length <= 1) {
+        throw new SplitReviewError(messages.lastOwner);
+      }
+      return dbRemoveMember(groupId, userId);
+    });
+    if (!saved.ok) return saved;
+    return saved.value ? { ok: true, group: saved.value } : { ok: false, error: 'Group not found' };
+  } catch {
+    return { ok: false, error: 'Could not verify the group balance or remove the member. Try again.' };
+  }
 }
 
 export async function removeSplitGroupMember(groupId: string, userId: string): Promise<ApiResponse<SplitGroup>> {
   const loaded = await loadGroupForMember(groupId, { requireOwner: true });
   if (!loaded.ok) return { success: false, error: loaded.error };
-  const removed = await removeMemberLocked(groupId, userId, {
+  const removed = await removeMemberLocked(groupId, userId, loaded, {
+    requireOwner: true,
     notSettled: 'Settle this member up to €0 before removing them',
     lastOwner: 'Make another member an owner first — a group must always have one',
   });
@@ -660,7 +715,8 @@ export async function removeSplitGroupMember(groupId: string, userId: string): P
 export async function leaveSplitGroup(groupId: string): Promise<ApiResponse<void>> {
   const loaded = await loadGroupForMember(groupId);
   if (!loaded.ok) return { success: false, error: loaded.error };
-  const removed = await removeMemberLocked(groupId, loaded.userId, {
+  const removed = await removeMemberLocked(groupId, loaded.userId, loaded, {
+    requireOwner: false,
     notSettled: 'Settle up to €0 before leaving this group',
     lastOwner: 'You are the only owner. Make another member an owner first, or delete the group.',
   });
@@ -679,24 +735,22 @@ export async function updateSplitGroupMemberRole(
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const parsedRole = splitGroupMemberRoleSchema.parse(role);
-    const result = await withGroupLock(groupId, async (): Promise<MemberRemoval> => {
-      const group = await dbGetSplitGroupById(groupId);
-      if (!group) return { ok: false, error: 'Group not found' };
+    const result = await withCurrentGroup(groupId, loaded, { requireOwner: true }, async (group) => {
       const target = group.members.find((m) => m.userId === userId);
-      if (!target) return { ok: false, error: 'Member not found' };
+      if (!target) throw new SplitReviewError('Member not found');
       if (target.role === 'owner' && parsedRole !== 'owner') {
         const ownerCount = group.members.filter((m) => m.role === 'owner').length;
         if (ownerCount <= 1) {
-          return { ok: false, error: 'Make another member an owner first — a group must always have one' };
+          throw new SplitReviewError('Make another member an owner first — a group must always have one');
         }
       }
-      const updated = await dbUpdateMemberRole(groupId, userId, parsedRole);
-      return updated ? { ok: true, group: updated } : { ok: false, error: 'Group not found' };
+      return dbUpdateMemberRole(groupId, userId, parsedRole);
     });
     if (!result.ok) return { success: false, error: result.error };
-    invalidateGroup(result.group);
+    if (!result.value) return { success: false, error: 'Group not found' };
+    invalidateGroup(result.value);
     updateTag(`user:${userId}:split-groups`);
-    return { success: true, data: result.group };
+    return { success: true, data: result.value };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     console.error('Update split member role error:', error);
@@ -735,7 +789,7 @@ export async function markSplitGroupSeen(groupId: string, seenAt: string): Promi
 // ============================================================
 
 async function resolveOwnedBankLink(userId: string, group: SplitGroup, link: SplitExpenseBankLink): Promise<{ link: SplitExpenseBankLink; transaction: BankTransaction; transactions: BankTransaction[] } | { error: string }> {
-  const connections = await cachedGetBankConnections(userId);
+  const connections = await getBankConnections(userId);
   const owned = connections.some((connection) => connection.linkedAccounts.some((account) => account.id === link.linkedAccountId));
   if (!owned) return { error: 'Bank account is not owned by the current user' };
   const transactions = await getBankTransactions(userId, link.linkedAccountId);
@@ -785,34 +839,32 @@ export async function createSplitExpense(
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = createSplitExpenseSchema.parse(data);
-    // The owner is stamped from the authenticated member — never trust a
-    // client-supplied ownerUserId (the schema doesn't even accept one).
-    let bankLink: SplitExpenseBankLink | undefined;
-    let bankTransaction: BankTransaction | undefined;
-    if (validated.bankLink) {
-      const resolved = await resolveOwnedBankLink(loaded.userId, loaded.group, validated.bankLink as SplitExpenseBankLink);
-      if ('error' in resolved) return { success: false, error: resolved.error };
-      bankLink = resolved.link;
-      bankTransaction = resolved.transaction;
-    }
-    const row = buildExpenseRow(loaded.group, validated, loaded.userId, 'manual', { bankLink });
-    const saved = await withGroupLock(groupId, async () => {
-      if (bankLink) {
+    const reviewedMemberIds = reviewedMembers(loaded.group, validated.reviewedMemberIds);
+    const saved = await withCurrentGroup(groupId, loaded, { adding: true, reviewedMemberIds }, async (group) => {
+      checkAllocation(group, validated.split);
+      let bankLink: SplitExpenseBankLink | undefined;
+      if (validated.bankLink) {
+        const resolved = await resolveOwnedBankLink(loaded.userId, group, { ...validated.bankLink, ownerUserId: loaded.userId });
+        if ('error' in resolved) throw new SplitReviewError(resolved.error);
+        bankLink = resolved.link;
         const existing = await dbGetAllExpenses(groupId);
-        const duplicates = await duplicateCandidatesFor(loaded.group, existing, bankLink, bankTransaction);
+        const duplicates = await duplicateCandidatesFor(group, existing, bankLink, resolved.transaction);
         const acknowledged = new Set(validated.acknowledgedDuplicateExpenseIds ?? []);
         const unacknowledged = duplicates.filter((candidate) => !acknowledged.has(candidate.expenseId));
         if (unacknowledged.length) return { duplicates: unacknowledged } as const;
       }
+      const row = buildExpenseRow(group, validated, loaded.userId, 'manual', { bankLink });
       await dbAddExpense(groupId, row);
       return { row } as const;
     });
-    if ('duplicates' in saved) {
-      return { success: false, error: 'This transaction may already be split', duplicate: saved.duplicates };
+    if (!saved.ok) return { success: false, error: saved.error, ...(saved.error === changedSplit && { needsMemberReview: true }) };
+    if ('duplicates' in saved.value) {
+      return { success: false, error: 'This transaction may already be split', duplicate: saved.value.duplicates };
     }
-    invalidateGroup(loaded.group, { months: [ymOf(row.date)] });
-    notifySplitActivity({ event: 'expense.created', group: loaded.group, authorUserId: loaded.userId, expense: row });
-    return { success: true, data: saved.row };
+    const { row } = saved.value;
+    invalidateGroup(saved.group, { months: [ymOf(row.date)] });
+    notifySplitActivity({ event: 'expense.created', group: saved.group, authorUserId: loaded.userId, expense: row });
+    return { success: true, data: row };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     console.error('Create split expense error:', error);
@@ -828,21 +880,22 @@ export async function quickAddSplitExpense(
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = quickAddSplitExpenseSchema.parse(data);
-    const row = buildExpenseRow(
-      loaded.group,
-      {
+    const reviewedMemberIds = reviewedMembers(loaded.group, validated.reviewedMemberIds);
+    const saved = await withCurrentGroup(groupId, loaded, { adding: true, reviewedMemberIds }, async (group) => {
+      const row = buildExpenseRow(group, {
         title: validated.title,
         category: validated.category || guessCategory(validated.title),
         amountCents: validated.amountCents,
         date: validated.date ?? todayISO(),
         split: { paidByUserId: loaded.userId, splitMode: 'equal' },
-      },
-      loaded.userId,
-      'manual',
-    );
-    await withGroupLock(groupId, () => dbAddExpense(groupId, row));
-    invalidateGroup(loaded.group, { months: [ymOf(row.date)] });
-    notifySplitActivity({ event: 'expense.created', group: loaded.group, authorUserId: loaded.userId, expense: row });
+      }, loaded.userId, 'manual');
+      await dbAddExpense(groupId, row);
+      return row;
+    });
+    if (!saved.ok) return { success: false, error: saved.error };
+    const { group, value: row } = saved;
+    invalidateGroup(group, { months: [ymOf(row.date)] });
+    notifySplitActivity({ event: 'expense.created', group, authorUserId: loaded.userId, expense: row });
     return { success: true, data: row };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
@@ -862,10 +915,10 @@ export async function confirmSplitBankLink(
   try {
     const parsed = confirmSplitBankLinkSchema.parse(data);
     const supplied: SplitExpenseBankLink = { ...parsed, ownerUserId: loaded.userId };
-    const resolved = await resolveOwnedBankLink(loaded.userId, loaded.group, supplied);
-    if ('error' in resolved) return { success: false, error: resolved.error };
-    const bankLink: SplitExpenseBankLink = resolved.link;
-    const saved = await withGroupLock(groupId, async () => {
+    const result = await withCurrentGroup(groupId, loaded, {}, async (group) => {
+      const resolved = await resolveOwnedBankLink(loaded.userId, group, supplied);
+      if ('error' in resolved) throw new SplitReviewError(resolved.error);
+      const bankLink = resolved.link;
       const current = await dbGetExpenseById(groupId, parsed.expenseId);
       if (!current || current.kind !== 'expense') return null;
       // On a shared account the entry may name this very purchase in another member's copy.
@@ -884,7 +937,7 @@ export async function confirmSplitBankLink(
           counterpartyName: bankLink.counterpartyName,
           status: 'booked',
         },
-        [{ expenseId: current.id, groupId, groupName: loaded.group.name, title: current.title, date: current.date, amountCents: current.amountCents, currency: current.currency, bankLink: existingLink }],
+        [{ expenseId: current.id, groupId, groupName: group.name, title: current.title, date: current.date, amountCents: current.amountCents, currency: current.currency, bankLink: existingLink }],
         groupId,
       );
       if (!current.bankLink) {
@@ -900,11 +953,13 @@ export async function confirmSplitBankLink(
       const row = await dbUpdateExpense(groupId, parsed.expenseId, { ...current, bankLink, updatedAt: new Date().toISOString() });
       return row ? { row, changed: true } : null;
     });
+    if (!result.ok) return { success: false, error: result.error };
+    const { group, value: saved } = result;
     if (!saved) return { success: false, error: 'Expense not found' };
     if (saved.row.kind !== 'expense') return { success: false, error: 'Expense not found' };
     if (!saved.changed) return { success: true, data: saved.row };
-    invalidateGroup(loaded.group, { months: [ymOf(saved.row.date)] });
-    notifySplitActivity({ event: 'expense.updated', group: loaded.group, authorUserId: loaded.userId, expense: saved.row });
+    invalidateGroup(group, { months: [ymOf(saved.row.date)] });
+    notifySplitActivity({ event: 'expense.updated', group, authorUserId: loaded.userId, expense: saved.row });
     return { success: true, data: saved.row };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
@@ -925,13 +980,15 @@ export async function updateSplitExpense(
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = updateSplitExpenseSchema.parse(data);
-    const saved = await withGroupLock(groupId, async () => {
+    const reviewedMemberIds = reviewedMembers(loaded.group, validated.reviewedMemberIds);
+    const result = await withCurrentGroup(groupId, loaded, { reviewedMemberIds }, async (group) => {
+      checkAllocation(group, validated.split);
       // Read and rebuild inside the same lock as the write. Otherwise a
       // concurrent bank-link confirmation can be silently overwritten.
       const loc = await dbLocateExpense(groupId, expenseId);
       const existing = loc?.rows[loc.index];
       if (!loc || !existing || existing.kind !== 'expense') return null;
-      const next = buildExpenseRow(loaded.group, validated, existing.createdByUserId, existing.source, {
+      const next = buildExpenseRow(group, validated, existing.createdByUserId, existing.source, {
         id: existing.id,
         createdAt: existing.createdAt,
         generatedFromRuleId: existing.generatedFromRuleId,
@@ -942,12 +999,14 @@ export async function updateSplitExpense(
       const row = await dbReplaceLocatedExpense(groupId, loc, next);
       return { row, fromYm };
     });
+    if (!result.ok) return { success: false, error: result.error };
+    const { group, value: saved } = result;
     if (!saved) return { success: false, error: 'Expense not found' };
     if (saved.row.kind !== 'expense') return { success: false, error: 'Expense not found' };
-    invalidateGroup(loaded.group, { months: [saved.fromYm, ymOf(saved.row.date)] });
+    invalidateGroup(group, { months: [saved.fromYm, ymOf(saved.row.date)] });
     notifySplitActivity({
       event: 'expense.updated',
-      group: loaded.group,
+      group,
       authorUserId: loaded.userId,
       expense: saved.row,
     });
@@ -984,6 +1043,7 @@ export async function deleteSplitExpense(groupId: string, expenseId: string): Pr
     }
     return { success: true, data: { undoId } };
   } catch (error) {
+    if (error instanceof SplitBalanceError) return { success: false, error: error.message };
     console.error('Delete split expense error:', error);
     return { success: false, error: 'Failed to delete the entry' };
   }
@@ -1051,25 +1111,31 @@ export async function updateSplitPayment(
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = settleUpSchema.parse(data);
-    if (!areMembers(loaded.group, validated)) return { success: false, error: 'Both parties must be members of the group' };
-    const saved = await withGroupLock(groupId, async () => {
+    const result = await withCurrentGroup(groupId, loaded, {}, async (group) => {
       const loc = await dbLocateExpense(groupId, paymentId);
       const existing = loc?.rows[loc.index];
       if (!loc || !existing || existing.kind !== 'payment') return { error: 'Payment not found' };
+      const sameParties = existing.fromUserId === validated.fromUserId && existing.toUserId === validated.toUserId;
+      if (!sameParties && !areMembers(group, validated)) return { error: 'Both parties must be members of the group' };
       if (existing.bankLink && (validated.amountCents !== existing.amountCents || validated.toUserId !== existing.toUserId)) {
         return { error: 'This payment comes from the bank, so its amount and recipient stay as they are' };
       }
       const row = await dbReplaceLocatedExpense(groupId, loc, {
         ...existing,
-        ...buildPaymentRow(loaded.group, { ...validated, date: validated.date ?? existing.date, note: validated.note ?? existing.note }, existing.createdByUserId),
+        ...buildPaymentRow(group, { ...validated, date: validated.date ?? existing.date, note: validated.note ?? existing.note }, existing.createdByUserId),
+        // Historical imported payments can contain more than two net entries.
+        // Preserve the ledger for a note/date-only correction.
+        ...(sameParties && existing.amountCents === validated.amountCents && { netByUserId: existing.netByUserId }),
         id: existing.id,
         source: existing.source,
         createdAt: existing.createdAt,
       });
       return { row, fromYm: loc.ym };
     });
+    if (!result.ok) return { success: false, error: result.error };
+    const { group, value: saved } = result;
     if (!saved.row) return { success: false, error: saved.error ?? 'Payment not found' };
-    invalidateGroup(loaded.group, { months: [saved.fromYm, ymOf(saved.row.date)] });
+    invalidateGroup(group, { months: [saved.fromYm, ymOf(saved.row.date)] });
     return { success: true, data: saved.row };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
@@ -1086,11 +1152,16 @@ export async function recordSettleUp(
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
     const validated = settleUpSchema.parse(data);
-    if (!areMembers(loaded.group, validated)) return { success: false, error: 'Both parties must be members of the group' };
-    const payment = buildPaymentRow(loaded.group, validated, loaded.userId);
-    await withGroupLock(groupId, () => dbAddExpense(groupId, payment));
-    invalidateGroup(loaded.group, { months: [ymOf(payment.date)] });
-    notifySplitActivity({ event: 'payment.recorded', group: loaded.group, authorUserId: loaded.userId, payment });
+    const saved = await withCurrentGroup(groupId, loaded, { adding: true }, async (group) => {
+      if (!areMembers(group, validated)) throw new SplitReviewError('Both parties must be members of the group');
+      const payment = buildPaymentRow(group, validated, loaded.userId);
+      await dbAddExpense(groupId, payment);
+      return payment;
+    });
+    if (!saved.ok) return { success: false, error: saved.error };
+    const { group, value: payment } = saved;
+    invalidateGroup(group, { months: [ymOf(payment.date)] });
+    notifySplitActivity({ event: 'payment.recorded', group, authorUserId: loaded.userId, payment });
     return { success: true, data: payment };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
@@ -1251,26 +1322,20 @@ export async function createSplitRecurrenceRule(
   const loaded = await loadGroupForMember(groupId, { adding: true });
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
-    const v = createSplitRecurrenceRuleSchema.parse(data);
-    // Reject a split that could never materialize (throws with a user-facing message).
-    resolveSplit(loaded.group.members.map((m) => m.userId), v.amountCents, v.split);
-    const now = new Date().toISOString();
-    const rule: SplitRecurrenceRule = {
-      id: uuidv4(),
-      title: v.title,
-      category: v.category,
-      amountCents: v.amountCents,
-      currency: loaded.group.currency,
-      note: v.note,
-      split: v.split,
-      interval: v.interval,
-      anchorDate: v.anchorDate,
-      endDate: v.endDate,
-      isActive: v.isActive ?? true,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const updated = await withGroupLock(groupId, () => dbAddRule(groupId, rule));
+    const { reviewedMemberIds, ...v } = createSplitRecurrenceRuleSchema.parse(data);
+    const result = await withCurrentGroup(groupId, loaded, {
+      adding: true, reviewedMemberIds: reviewedMembers(loaded.group, reviewedMemberIds),
+    }, async (group) => {
+      checkAllocation(group, v.split);
+      resolveSplit(group.members.map((m) => m.userId), v.amountCents, v.split);
+      const now = new Date().toISOString();
+      const rule: SplitRecurrenceRule = {
+        ...v, id: uuidv4(), currency: group.currency, isActive: v.isActive ?? true, createdAt: now, updatedAt: now,
+      };
+      return dbAddRule(groupId, rule);
+    });
+    if (!result.ok) return { success: false, error: result.error };
+    const updated = result.value;
     if (!updated) return { success: false, error: 'Group not found' };
     invalidateGroup(updated);
     // Materialize any occurrences already due (e.g. a back-dated anchor).
@@ -1291,24 +1356,25 @@ export async function updateSplitRecurrenceRule(
   const loaded = await loadGroupForMember(groupId);
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
-    const v = updateSplitRecurrenceRuleSchema.parse(data);
-    const prev = loaded.group.recurrenceRules.find((r) => r.id === ruleId);
-    if (!prev) return { success: false, error: 'Recurring rule not found' };
-
-    if (v.split || v.amountCents !== undefined) {
-      resolveSplit(loaded.group.members.map((m) => m.userId), v.amountCents ?? prev.amountCents, v.split ?? prev.split);
-    }
-    const { updates, pruneAfter } = planRecurrenceRuleUpdate(prev, v);
-
-    // Prune the now-orphaned generated tail (if the end date moved back past
-    // already-materialized occurrences) and persist the update — both are
-    // read-modify-write on the group's chunks/doc, so they run under one lock.
-    const updated = await withGroupLock(groupId, async () => {
-      if (pruneAfter !== null) await dbDeleteGeneratedOccurrencesAfter(groupId, ruleId, pruneAfter);
-      return dbUpdateRule(groupId, ruleId, updates);
+    const { reviewedMemberIds, ...v } = updateSplitRecurrenceRuleSchema.parse(data);
+    const result = await withCurrentGroup(groupId, loaded, {
+      reviewedMemberIds: reviewedMembers(loaded.group, reviewedMemberIds),
+    }, async (group) => {
+      // A catch-up ahead of this edit may have advanced the stored cursor.
+      const prev = group.recurrenceRules.find((r) => r.id === ruleId);
+      if (!prev) throw new SplitReviewError('Recurring rule not found');
+      if (v.split || v.amountCents !== undefined || v.isActive === true) {
+        const split = v.split ?? prev.split;
+        checkAllocation(group, split);
+        resolveSplit(group.members.map((m) => m.userId), v.amountCents ?? prev.amountCents, split);
+      }
+      const { updates, pruneAfter } = planRecurrenceRuleUpdate(prev, v);
+      return { updated: await dbUpdateRule(groupId, ruleId, updates, pruneAfter), pruned: pruneAfter !== null };
     });
-    if (!updated) return { success: false, error: 'Group not found' };
-    invalidateGroup(updated, { allMonths: pruneAfter !== null });
+    if (!result.ok) return { success: false, error: result.error };
+    const { updated, pruned } = result.value;
+    if (!updated) return { success: false, error: 'Recurring rule not found' };
+    invalidateGroup(updated, { allMonths: pruned });
     // Re-materialize any occurrences newly due (e.g. the end date was extended).
     // MUST run OUTSIDE the lock above: withGroupLock is NOT reentrant and
     // catchUpGroupRecurrences takes the lock itself (mirrors createSplitRecurrenceRule).
@@ -1324,10 +1390,18 @@ export async function updateSplitRecurrenceRule(
 export async function deleteSplitRecurrenceRule(groupId: string, ruleId: string): Promise<ApiResponse<SplitGroup>> {
   const loaded = await loadGroupForMember(groupId);
   if (!loaded.ok) return { success: false, error: loaded.error };
-  const updated = await withGroupLock(groupId, () => dbDeleteRule(groupId, ruleId));
-  if (!updated) return { success: false, error: 'Group not found' };
-  invalidateGroup(updated);
-  return { success: true, data: updated };
+  try {
+    const saved = await withCurrentGroup(groupId, loaded, {}, async (group) => {
+      if (!group.recurrenceRules.some((rule) => rule.id === ruleId)) throw new SplitReviewError('Recurring rule not found');
+      return dbDeleteRule(groupId, ruleId);
+    });
+    if (!saved.ok) return { success: false, error: saved.error };
+    if (!saved.value) return { success: false, error: 'Group not found' };
+    invalidateGroup(saved.value);
+    return { success: true, data: saved.value };
+  } catch {
+    return { success: false, error: 'Could not delete the recurring expense. Try again.' };
+  }
 }
 
 /**
@@ -1356,12 +1430,15 @@ export async function catchUpGroupRecurrences(groupId: string): Promise<ApiRespo
       const today = todayISO();
       let generated = 0;
       let wroteRule = false;
+      let movedOccurrences: SplitExpense[] | undefined;
       const touchedMonths = new Set<string>();
       for (const rule of group.recurrenceRules) {
         if (!rule.isActive) continue;
         const dates = generateOccurrenceDates(rule, today);
         if (dates.length === 0) continue;
         try {
+          checkAllocation(group, rule.split);
+          movedOccurrences ??= await getMovedSplitOccurrences(groupId);
           const onePerMonth = rule.interval === 'monthly' || rule.interval === 'yearly';
           for (const d of dates) {
             const row = buildExpenseRow(
@@ -1371,7 +1448,7 @@ export async function catchUpGroupRecurrences(groupId: string): Promise<ApiRespo
               'recurring',
               { generatedFromRuleId: rule.id, occurrenceKey: `${rule.id}:${d}` },
             );
-            const result = await dbUpsertOccurrence(groupId, row, { onePerMonth });
+            const result = await dbUpsertOccurrence(groupId, row, { onePerMonth, movedOccurrences });
             if (result.skipped) continue;
             touchedMonths.add(ymOf(d));
             if (!result.created) continue;
@@ -1412,46 +1489,39 @@ export async function importSplitwiseCsv(
   if (!loaded.ok) return { success: false, error: loaded.error };
 
   const { groupId, columnUserIds, rows, replaceAll } = parsedInput.data;
-  const memberIds = new Set(loaded.group.members.map((m) => m.userId));
-  for (const uid of columnUserIds) {
-    if (uid && !memberIds.has(uid)) return { success: false, error: 'A mapped column points to a non-member' };
+  try {
+    const result = await withCurrentGroup(groupId, loaded, { requireOwner: true, adding: true }, async (group) => {
+      const members = new Set(group.members.map((m) => m.userId));
+      if (!columnUserIds.length || columnUserIds.some((id) => !members.has(id)) ||
+        new Set(columnUserIds).size !== columnUserIds.length) {
+        throw new SplitReviewError('Map each CSV column to a different current member of the group.');
+      }
+      const now = new Date().toISOString();
+      const expenses = rows.map((r, index): SplitExpense => {
+        if (r.currency !== group.currency) {
+          throw new SplitReviewError(`CSV currency ${r.currency} does not match the group currency ${group.currency}`);
+        }
+        if (r.netByColumn.length !== columnUserIds.length || r.netByColumn.reduce((sum, net) => sum + net, 0) !== 0) {
+          throw new SplitReviewError(`Check the member balances in entry ${index + 1}. Each column needs a balance and the total must be zero.`);
+        }
+        const base = {
+          id: uuidv4(), groupId, date: r.date, currency: group.currency,
+          netByUserId: buildNetByUserId(r.netByColumn, columnUserIds),
+          source: 'import' as const, createdByUserId: loaded.userId, createdAt: now, updatedAt: now,
+        };
+        if (r.isPayment) {
+          const parties = paymentParties(r.netByColumn, columnUserIds);
+          if (!parties) throw new SplitReviewError(`Check entry ${index + 1}. A payment must have one payer and one recipient.`);
+          return { ...base, kind: 'payment', ...parties };
+        }
+        return { ...base, kind: 'expense', title: r.description, category: r.category, amountCents: r.amountCents };
+      });
+      return dbBulkImport(groupId, expenses, replaceAll ?? false);
+    });
+    if (!result.ok) return { success: false, error: result.error };
+    invalidateGroup(result.group, { allMonths: true });
+    return { success: true, data: { imported: result.value } };
+  } catch {
+    return { success: false, error: 'Could not import these entries. Check the file and try again.' };
   }
-
-  // Rows are stamped with the group currency below, so a foreign-currency CSV
-  // would import with wrong amounts — reject any row that doesn't match.
-  const foreign = [...new Set(rows.map((r) => r.currency).filter((c) => c !== loaded.group.currency))];
-  if (foreign.length > 0) {
-    return {
-      success: false,
-      error: `CSV currency ${foreign.join(', ')} does not match the group currency ${loaded.group.currency}`,
-    };
-  }
-
-  const now = new Date().toISOString();
-  const expenses: SplitExpense[] = [];
-  for (const r of rows) {
-    const netByUserId = buildNetByUserId(r.netByColumn, columnUserIds);
-    const base = {
-      id: uuidv4(),
-      groupId,
-      date: r.date,
-      currency: loaded.group.currency,
-      netByUserId,
-      source: 'import' as const,
-      createdByUserId: loaded.userId,
-      createdAt: now,
-      updatedAt: now,
-    };
-    if (r.isPayment) {
-      const parties = paymentParties(r.netByColumn, columnUserIds);
-      if (!parties) continue; // not a clean pairwise transfer — skip
-      expenses.push({ ...base, kind: 'payment', ...parties });
-    } else {
-      expenses.push({ ...base, kind: 'expense', title: r.description, category: r.category, amountCents: r.amountCents });
-    }
-  }
-
-  const imported = await withGroupLock(groupId, () => dbBulkImport(groupId, expenses, replaceAll ?? false));
-  invalidateGroup(loaded.group, { allMonths: true });
-  return { success: true, data: { imported } };
 }

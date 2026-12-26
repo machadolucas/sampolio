@@ -95,6 +95,16 @@ describe('column → member mapping', () => {
       amountCents: 24000,
     });
   });
+
+  it('refuses to turn ambiguous or unmatched balances into a two-person payment', () => {
+    expect(paymentParties([500, -300, -200], ['alex', 'sam', 'sam2'])).toBeNull();
+    expect(paymentParties([500, -499], ['alex', 'sam'])).toBeNull();
+    expect(paymentParties([500, -500], ['alex', 'alex'])).toBeNull();
+    expect(paymentParties([500, -500], ['alex'])).toBeNull();
+    expect(paymentParties([0, 500, -500], ['sam2', 'alex', 'sam'])).toEqual({
+      fromUserId: 'alex', toUserId: 'sam', amountCents: 500,
+    });
+  });
 });
 
 // Reconciliation against real Splitwise exports lives in the gitignored

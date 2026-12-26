@@ -48,7 +48,7 @@ import {
 } from "@/lib/actions/split-groups";
 import { isSafeId } from "@/lib/safe-id";
 import { useReducedMotion } from "@/lib/hooks/use-reduced-motion";
-import { scrollAndHighlight } from "@/lib/hooks/use-highlight-param";
+import { hasOpenDialog, scrollAndHighlight } from "@/lib/hooks/use-highlight-param";
 import { getSplitGroupPage } from "@/lib/actions/split-page";
 import { oneOf, useUrlParam } from "@/lib/hooks/use-url-param";
 import { AlertBanner } from "@/components/ui/alert-banner";
@@ -449,7 +449,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
         const el = pageRef.current?.querySelector<HTMLElement>(`[data-expense-id="${CSS.escape(entryId)}"]`);
         if (!el) return;
         scrollAndHighlight(el, reducedMotion);
-        if (!document.querySelector('[role="dialog"]')) {
+        if (!hasOpenDialog()) {
           el.querySelector("button")?.focus({ preventScroll: true });
         }
       } else {
@@ -457,11 +457,13 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
       }
       url.searchParams.delete("expense");
       url.searchParams.delete("month");
-      window.history.replaceState(null, "", url);
+      // The cleanup is a second navigation. Keep Next from scrolling back
+      // to the group header after the target has received focus.
+      router.replace(url.pathname + url.search + url.hash, { scroll: false });
       if (!separateEntry) setLinked(null);
     });
     return () => cancelAnimationFrame(frame);
-  }, [entryId, groupId, linkRequest, linked, loadFailed, loading, notFound, reducedMotion, separateEntry, toast]);
+  }, [entryId, groupId, linkRequest, linked, loadFailed, loading, notFound, reducedMotion, router, separateEntry, toast]);
 
   // Rows created after the frozen watermark, by someone other than me.
   const newIds = useMemo(() => {
@@ -659,7 +661,7 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
     const revision = savedRevisionRef.current;
     const res = await getSplitEntry(groupId, ev.id).catch(() => null);
     if (seq !== activityOpenSeq.current || revision !== savedRevisionRef.current ||
-        !pageRef.current || document.querySelector('[role="dialog"]')) return;
+        !pageRef.current || hasOpenDialog()) return;
     if (!res?.success) toast.error("Could not load that expense", "Select it again to retry.");
     else if (res.data?.kind !== "expense") toast.info("This expense is no longer available.");
     else {

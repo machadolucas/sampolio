@@ -347,13 +347,9 @@ export function planRecurrenceRuleUpdate(
   return { updates, pruneAfter };
 }
 
-/** Drop generated occurrences of `ruleId` dated strictly after `endDateInclusive`. */
-export function pruneOccurrencesAfter(
-  rows: SplitExpense[],
-  ruleId: string,
-  endDateInclusive: string,
-): SplitExpense[] {
-  return rows.filter((r) => !(r.generatedFromRuleId === ruleId && r.date > endDateInclusive));
+/** The original day of a generated expense, even after moving it in the ledger. */
+export function splitOccurrenceDate(row: Pick<SplitExpense, 'occurrenceKey' | 'date'>): string {
+  return row.occurrenceKey?.match(/:(\d{4}-\d{2}-\d{2})$/)?.[1] ?? row.date;
 }
 
 /**

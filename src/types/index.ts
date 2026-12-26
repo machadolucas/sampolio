@@ -492,6 +492,7 @@ export interface SplitDuplicateCandidate {
 
 export type SplitCreateResponse<T> = ApiResponse<T> & {
   duplicate?: SplitDuplicateCandidate[];
+  needsMemberReview?: boolean;
 };
 
 // ============================================================
@@ -2191,6 +2192,7 @@ export interface UpdateSplitGroupRequest {
 }
 
 export interface CreateSplitExpenseRequest {
+  reviewedMemberIds?: string[];
   title: string;
   category: string;
   amountCents: number;
@@ -2202,6 +2204,7 @@ export interface CreateSplitExpenseRequest {
 export type UpdateSplitExpenseRequest = Partial<CreateSplitExpenseRequest>;
 
 export interface QuickAddSplitExpenseRequest {
+  reviewedMemberIds?: string[];
   title: string;
   amountCents: number;
   category?: string; // defaults via auto-guess, then "General"
@@ -2217,6 +2220,7 @@ export interface RecordSettleUpRequest {
 }
 
 export interface CreateSplitRecurrenceRuleRequest {
+  reviewedMemberIds?: string[];
   title: string;
   category: string;
   amountCents: number;

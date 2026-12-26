@@ -90,6 +90,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
   const [error, setError] = useState('');
   const [confirmingLink, setConfirmingLink] = useState(false);
   const [groupsLoading, setGroupsLoading] = useState(true);
+  const [changedGroup, setChangedGroup] = useState<string>();
   const [linkCandidates, setLinkCandidates] = useState<SplitLinkCandidate[]>([]);
 
   // Load groups + default-group preference when opened.
@@ -97,6 +98,8 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
     if (!visible) return;
     let active = true;
     setGroupsLoading(true);
+    setGroups([]);
+    setChangedGroup(undefined);
     (async () => {
       try {
         const [g, prefs] = await Promise.all([getMySplitGroups(), getUserPreferences()]);
@@ -155,7 +158,34 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
   }, [groupId]);
 
   const group = useMemo(() => groups.find((g) => g.id === groupId), [groups, groupId]);
+  const needsReview = !!groupId && changedGroup === groupId;
   const effectiveCategory = category || (title ? guessCategory(title) : 'General');
+
+  const reviewMembers = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const current = await getMySplitGroups();
+      if (!current.success || !current.data) {
+        setError('Could not refresh the group. Try again.');
+        return;
+      }
+      if (!current.data.some((g) => g.id === groupId)) {
+        setError('This group is no longer available. Choose another group or cancel.');
+        return;
+      }
+      setGroups(current.data);
+      setDraft(emptyDraft(myId));
+      setChangedGroup(undefined);
+      setError('');
+    } catch {
+      setError('Could not refresh the group. Check your connection and try again.');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
 
   const reset = () => {
     setTitle('');
@@ -171,7 +201,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
   /** `amountOverride` carries a value read straight from the input (Enter key)
    * or from a previous attempt, bypassing a possibly stale `amount` state. */
   const save = async (addAnother: boolean, acknowledgedIds: string[] = [], amountOverride?: number | null) => {
-    if (savingRef.current) return;
+    if (savingRef.current || needsReview) return;
     const amount = amountOverride !== undefined ? amountOverride : amountState;
     if (!group) {
       setError('Pick a group');
@@ -199,6 +229,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
     setError('');
     try {
       const res = await createSplitExpense(group.id, {
+        reviewedMemberIds: group.members.map((member) => member.userId),
         title: title.trim(),
         category: effectiveCategory,
         amountCents: toCents(amount),
@@ -229,6 +260,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
           });
           return;
         }
+        if (res.needsMemberReview) setChangedGroup(group.id);
         setError(res.error ?? 'Failed to add');
         toast.error('Could not add expense', res.error ?? 'Please try again.');
         return;
@@ -302,8 +334,8 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
           <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2">
             <Button label="Cancel" text disabled={saving || confirmingLink} onClick={() => { if (!savingRef.current && !confirmingLinkRef.current) onHide(); }} />
             {!review && !groupsLoading && !noGroups && <>
-              <Button label="Save & add another" outlined onClick={() => save(true)} disabled={saving || (!!bankLink && group?.currency !== bankLink.currency)} />
-              <Button label="Save" loading={saving} disabled={!!bankLink && group?.currency !== bankLink.currency} onClick={() => save(false)} severity="success" />
+              <Button label="Save & add another" outlined onClick={() => save(true)} disabled={needsReview || saving || (!!bankLink && group?.currency !== bankLink.currency)} />
+              <Button label="Save" loading={saving && !needsReview} disabled={needsReview || (!!bankLink && group?.currency !== bankLink.currency)} onClick={() => save(false)} severity="success" />
             </>}
           </div>
         }
@@ -328,7 +360,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
                   <div className="mt-1 text-lg font-semibold break-words">{candidate.title}</div>
                   <div className="mt-1 text-sm text-muted-foreground">{entryDetails(candidate)}</div>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <Button label="Open expense" icon={<ExternalLink size={16} />} outlined onClick={() => router.push(`/split/${candidate.groupId}?expense=${candidate.expenseId}&month=${candidate.date.slice(0, 7)}`)} />
+                    <Button label="Open expense" icon={<ExternalLink size={16} />} outlined onClick={() => router.push(`/split/${candidate.groupId}?expense=${candidate.expenseId}&month=${candidate.date.slice(0, 7)}`, { scroll: false })} />
                     {candidate.kind !== 'linked' && <Button label="Confirm link" icon={<Link2 size={16} />} loading={confirmingLink} disabled={confirmingLink || !onConfirmLink || candidate.currency !== bankCurrency} onClick={async () => {
                       if (!onConfirmLink || confirmingLinkRef.current || savingRef.current) return;
                       confirmingLinkRef.current = true;
@@ -370,7 +402,8 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
               <Dropdown
                 aria-label="Group"
                 value={groupId}
-                onChange={(e) => { if (e.value !== null) setGroupId(e.value); }}
+                disabled={saving}
+                onChange={(e) => { if (e.value !== null) { setGroupId(e.value); setError(''); } }}
                 options={groups.map((g) => ({ label: `${g.emoji ? g.emoji + ' ' : ''}${g.name}`, value: g.id }))}
                 className="flex-1 min-w-0"
               />
@@ -385,7 +418,7 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
                 {duplicateHints.map(candidate => (
                   <div key={candidate.expenseId}>
                     {duplicateDetails(candidate)}
-                    <Button label="Open existing expense" text className="min-h-[44px]" onClick={() => router.push(`/split/${candidate.groupId}?expense=${candidate.expenseId}&month=${candidate.date.slice(0, 7)}`)} />
+                    <Button label="Open existing expense" text className="min-h-[44px]" onClick={() => router.push(`/split/${candidate.groupId}?expense=${candidate.expenseId}&month=${candidate.date.slice(0, 7)}`, { scroll: false })} />
                   </div>
                 ))}
                 <p className="text-xs text-muted-foreground">Saving will ask you to confirm before adding another expense.</p>
@@ -425,7 +458,12 @@ export function QuickAddSplitModal({ visible, onHide, onSaved, initial, onConfir
             />
 
             {/* Split editor (presets + custom + live preview) */}
-            {group && (
+            {needsReview ? (
+              <div className="space-y-2 rounded-lg border border-border bg-muted p-3 text-sm">
+                <p role="alert">Group members changed. Refresh the group and choose the payer and shares again. Your other edits will stay.</p>
+                <Button label="Refresh members" loading={saving} outlined onClick={reviewMembers} className="min-h-11" />
+              </div>
+            ) : group && (
               <SplitEditor
                 members={group.members}
                 myId={myId}

@@ -17,6 +17,7 @@ import { SplitEditor, emptyDraft, draftFromSpec, resolveDraftSpec, type SplitDra
 import type { Currency, SplitGroupMember, SplitRecurrenceRule } from '@/types';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import { useOnOpen } from '@/lib/hooks/use-on-open';
+import { SplitMemberReview, useSplitMemberReview } from './split-member-review';
 
 function isoFromDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -43,6 +44,7 @@ export function RecurrenceRuleDialog({
 }) {
   const isMobile = useIsMobile();
   const editing = !!rule;
+  const memberReview = useSplitMemberReview(visible, members, rule?.id ?? groupId);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState<number | null>(null);
   const [category, setCategory] = useState('General');
@@ -76,6 +78,7 @@ export function RecurrenceRuleDialog({
   }, rule?.id);
 
   const save = async () => {
+    if (memberReview.changed || saving) return;
     if (!title.trim()) return setError('Add a description');
     if (!amount || amount <= 0) return setError('Add an amount');
     if (endDate && isoFromDate(endDate) < isoFromDate(anchorDate)) return setError('End date must be on or after the start');
@@ -84,6 +87,7 @@ export function RecurrenceRuleDialog({
     setSaving(true);
     setError('');
     const base = {
+      reviewedMemberIds: memberReview.reviewedMemberIds,
       title: title.trim(),
       category,
       amountCents: toCents(amount),
@@ -128,14 +132,20 @@ export function RecurrenceRuleDialog({
           inputClassName="w-full text-xl font-semibold"
         />
 
-        <SplitEditor
+        {memberReview.changed ? (
+          <SplitMemberReview members={members} onReview={() => {
+            setDraft(emptyDraft(myId));
+            setError('');
+            memberReview.review();
+          }} />
+        ) : <SplitEditor
           members={members}
           myId={myId}
           currency={currency}
           amountCents={amount != null ? toCents(amount) : null}
           value={draft}
           onChange={setDraft}
-        />
+        />}
 
         <div className="flex items-center gap-2 border-t pt-3 border-border">
           <span className="text-sm text-muted-foreground w-20 shrink-0">Repeats</span>
@@ -167,7 +177,7 @@ export function RecurrenceRuleDialog({
         {error && <Message severity="error" text={error} />}
         <div className="flex justify-end gap-2 pt-1">
           <Button label="Cancel" text onClick={onHide} disabled={saving} />
-          <Button label={editing ? 'Save' : 'Create'} severity="success" loading={saving} onClick={save} />
+          <Button label={editing ? 'Save' : 'Create'} severity="success" loading={saving} disabled={memberReview.changed} onClick={save} />
         </div>
       </div>
     </Dialog>

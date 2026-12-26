@@ -33,6 +33,7 @@ import type {
   SplitGroupMember,
 } from "@/types";
 import { notifyDataChanged } from "@/lib/hooks/use-data-refresh";
+import { SplitMemberReview, useSplitMemberReview } from "./split-member-review";
 
 function isoFromDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -61,6 +62,7 @@ export function SplitExpenseDialog({
 }) {
   const isMobile = useIsMobile();
   const editing = !!expense;
+  const memberReview = useSplitMemberReview(visible, members, expense?.id ?? groupId);
   const toast = useToast();
   const busyRef = useRef(false);
   const amountRef = useRef<HTMLInputElement>(null);
@@ -117,7 +119,7 @@ export function SplitExpenseDialog({
   const effectiveCategory = category || (title.trim() && guessCategory(title)) || "General";
 
   const save = async (addAnother = false) => {
-    if (busyRef.current) return;
+    if (busyRef.current || memberReview.changed) return;
     if (!title.trim()) return setError("Add a description");
     if (!amount || amount <= 0) return setError("Add an amount");
     const { spec, error: splitError } = resolveDraftSpec(
@@ -131,6 +133,7 @@ export function SplitExpenseDialog({
     setSaving(true);
     setError("");
     const payload = {
+      reviewedMemberIds: memberReview.reviewedMemberIds,
       title: title.trim(),
       category: effectiveCategory,
       amountCents: toCents(amount),
@@ -205,8 +208,8 @@ export function SplitExpenseDialog({
         <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2">
           {editing && onDelete && <Button ref={deleteButtonRef} label="Delete expense" severity="danger" outlined loading={deleting} disabled={saving} onClick={remove} className="mr-auto" />}
           <Button label="Cancel" text onClick={() => { if (!busyRef.current) onHide(); }} disabled={saving || deleting} />
-          {!editing && <Button label="Save & add another" outlined disabled={saving} onClick={() => void save(true)} />}
-          <Button label="Save" severity="success" loading={saving} disabled={deleting} onClick={() => void save()} />
+          {!editing && <Button label="Save & add another" outlined disabled={saving || memberReview.changed} onClick={() => void save(true)} />}
+          <Button label="Save" severity="success" loading={saving} disabled={deleting || memberReview.changed} onClick={() => void save()} />
         </div>
       }
     >
@@ -232,14 +235,20 @@ export function SplitExpenseDialog({
           className="w-full"
         />
 
-        <SplitEditor
+        {memberReview.changed ? (
+          <SplitMemberReview members={members} onReview={() => {
+            setDraft(emptyDraft(myId));
+            setError("");
+            memberReview.review();
+          }} />
+        ) : <SplitEditor
           members={members}
           myId={myId}
           currency={currency}
           amountCents={amount != null ? toCents(amount) : null}
           value={draft}
           onChange={setDraft}
-        />
+        />}
 
         <div className="flex items-center gap-2 border-t pt-3 border-border">
           <span className="text-sm text-muted-foreground w-20 shrink-0">Category</span>

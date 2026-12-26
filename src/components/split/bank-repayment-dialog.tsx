@@ -230,7 +230,7 @@ export function BankRepaymentDialog({ transaction, onHide, onSaved, initialGroup
                       {candidate.kind === 'pending' ? 'Reconnect existing pending payment' : 'Link existing payment'}
                     </label>
                   )}
-                  <Link className="mt-1 inline-flex min-h-11 items-center underline"
+                  <Link scroll={false} className="mt-1 inline-flex min-h-11 items-center underline"
                     href={`/split/${encodeURIComponent(groupId)}?expense=${encodeURIComponent(candidate.id)}&month=${candidate.date.slice(0, 7)}`}>
                     Open payment in Split
                   </Link>

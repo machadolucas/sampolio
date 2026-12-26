@@ -211,13 +211,11 @@ export function paymentParties(
   netByColumn: number[],
   columnUserIds: string[],
 ): { fromUserId: string; toUserId: string; amountCents: number } | null {
-  let from = -1;
-  let to = -1;
-  netByColumn.forEach((c, i) => {
-    if (c > 0) from = from === -1 || c > netByColumn[from] ? i : from;
-    if (c < 0) to = to === -1 || c < netByColumn[to] ? i : to;
-  });
-  if (from === -1 || to === -1 || !columnUserIds[from] || !columnUserIds[to]) return null;
+  if (netByColumn.length !== columnUserIds.length || netByColumn.filter((n) => n !== 0).length !== 2) return null;
+  const from = netByColumn.findIndex((c) => c > 0);
+  const to = netByColumn.findIndex((c) => c < 0);
+  if (from === -1 || to === -1 || netByColumn[from] !== -netByColumn[to] ||
+    !columnUserIds[from] || !columnUserIds[to] || columnUserIds[from] === columnUserIds[to]) return null;
   return {
     fromUserId: columnUserIds[from],
     toUserId: columnUserIds[to],

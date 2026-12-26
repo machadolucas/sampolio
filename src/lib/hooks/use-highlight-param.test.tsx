@@ -54,6 +54,18 @@ function advance(ms = 20) {
   act(() => { vi.advanceTimersByTime(ms); });
 }
 
+it.each([
+  ['toast', <div role="dialog" aria-modal="false" key="toast" />, true],
+  ['editing', <div role="dialog" data-open="" key="form" />, false],
+  ['confirming', <div role="alertdialog" data-open="" key="confirm" />, false],
+] as const)('handles a %s while focusing a linked result', (_, overlay, focus) => {
+  navigate('/budgets?trip=planned-trip');
+  render(<>{overlay}<View ready /></>);
+  advance();
+  const card = screen.getByText('Planned trip');
+  expect(document.activeElement === card).toBe(focus);
+});
+
 beforeEach(() => {
   vi.useFakeTimers();
   prefersReducedMotion.mockReturnValue(false);

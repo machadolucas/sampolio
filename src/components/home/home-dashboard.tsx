@@ -433,7 +433,7 @@ export function HomeDashboard() {
                   events={events}
                   myId={myId}
                   emptyText="No recent activity"
-                  onEventClick={(e) => router.push(splitExpenseHref(e))}
+                  onEventClick={(e) => router.push(splitExpenseHref(e), { scroll: false })}
                 />
               </div>
             )}

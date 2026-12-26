@@ -240,3 +240,23 @@ it('prefills a payment to the person who is really owed in a group of three', ()
   expect([from.value, to.value]).toEqual(['sam', 'kim']);
   expect(other.getAttribute('aria-pressed')).toBe('true');
 });
+
+it('requires a new split review if the members change but keeps the receipt draft', async () => {
+  const { createSplitExpense } = await import('@/lib/actions/split-groups');
+  vi.mocked(createSplitExpense).mockClear().mockResolvedValueOnce({ success: true });
+  const view = render(<SplitExpenseDialog {...editorProps} />);
+  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Shared dinner' } });
+  fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '24.6' } });
+  const next = [members[0], { ...members[1], userId: 'sam2', name: 'Sam 2', email: 'sam2@example.com' }];
+  view.rerender(<SplitExpenseDialog {...editorProps} members={next} />);
+  expect(screen.getByRole('alert')).toHaveTextContent('Sam 2');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Save & add another' })).toBeDisabled();
+  expect(createSplitExpense).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Review new split' }));
+  expect(screen.getByLabelText('Description')).toHaveValue('Shared dinner');
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(createSplitExpense).toHaveBeenCalledWith(
+    'group-1', expect.objectContaining({ title: 'Shared dinner', amountCents: 2460, reviewedMemberIds: ['alex', 'sam2'] }),
+  ));
+});

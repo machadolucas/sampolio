@@ -8,8 +8,8 @@
  * Expenses are one row each (`split_expense`) keyed by group and id, with the
  * storage month (`yearMonth`, the former monthly chunk) and `seq` (position
  * within that month). A maintained summary holds running balances so the hot
- * paths never read the full history: add, edit, delete and occurrence
- * overwrites apply a delta; import/prune rebuild it. Every write commits the
+ * paths never read the full history. Add, edit and delete normally apply a delta.
+ * Import, pruning and occurrence overwrites rebuild it. Every write commits the
  * rows and the summary in one transaction.
  *
  * Tables (`sqlite/schema/finance.ts`): `split_group` (group meta + members +
@@ -49,7 +49,7 @@ import { splitExpense, splitGroup, splitGroupMemberIndex, splitGroupSummary } fr
 import { getSqlite } from './sqlite/client';
 import { discardTrashEntry, getTrashEntry, rememberSplitExpense } from './trash';
 import { requireActiveSharedAccounts, SharedMembershipError } from './shared-membership';
-import { pruneOccurrencesAfter } from '@/lib/split-utils';
+import { splitOccurrenceDate } from '@/lib/split-utils';
 
 // ============================================================
 // KEYS
@@ -70,6 +70,39 @@ function readGroup(groupId: string): SplitGroup | null {
 
 function writeGroup(group: SplitGroup): void {
   putDoc(splitGroup, groupKey(group.id), group);
+}
+
+function requireGroup(groupId: string): SplitGroup {
+  const group = readGroup(groupId);
+  if (!group) throw new Error('Group not found');
+  return group;
+}
+
+export class SplitBalanceError extends Error {
+  constructor() {
+    super('This change would alter the balance of a former group member.');
+    this.name = 'SplitBalanceError';
+  }
+}
+
+/** Compare the net effect of the whole change, including both sides of any replacement. */
+function assertFormerMemberBalancesUnchanged(
+  group: SplitGroup,
+  removed: readonly SplitExpense[],
+  added: readonly SplitExpense[],
+): void {
+  const members = new Set(group.members.map((member) => member.userId));
+  const changes = new Map<string, number>();
+  const accumulate = (rows: readonly SplitExpense[], sign: number) => {
+    for (const row of rows) {
+      for (const [userId, cents] of Object.entries(row.netByUserId)) {
+        if (!members.has(userId)) changes.set(userId, (changes.get(userId) ?? 0) + sign * cents);
+      }
+    }
+  };
+  accumulate(removed, -1);
+  accumulate(added, 1);
+  if ([...changes.values()].some((cents) => cents !== 0)) throw new SplitBalanceError();
 }
 
 // ============================================================
@@ -273,14 +306,21 @@ export async function updateRecurrenceRule(
   groupId: string,
   ruleId: string,
   updates: Partial<SplitRecurrenceRule>,
+  pruneAfter?: string | null,
 ): Promise<SplitGroup | null> {
-  return mutateGroup(groupId, (group) => ({
-    ...group,
-    recurrenceRules: group.recurrenceRules.map((r) =>
-      r.id === ruleId ? { ...r, ...updates, id: r.id, updatedAt: new Date().toISOString() } : r,
-    ),
-    updatedAt: new Date().toISOString(),
-  }));
+  return inTx(() => {
+    const group = readGroup(groupId);
+    if (!group?.recurrenceRules.some((rule) => rule.id === ruleId)) return null;
+    if (pruneAfter != null) pruneGeneratedOccurrences(group, ruleId, pruneAfter);
+    const updatedAt = new Date().toISOString();
+    const updated = {
+      ...group,
+      recurrenceRules: group.recurrenceRules.map((r) => r.id === ruleId ? { ...r, ...updates, id: r.id, updatedAt } : r),
+      updatedAt,
+    };
+    writeGroup(updated);
+    return updated;
+  });
 }
 
 export async function deleteRecurrenceRule(groupId: string, ruleId: string): Promise<SplitGroup | null> {
@@ -381,15 +421,21 @@ export async function getExpenseById(groupId: string, id: string): Promise<Split
 }
 
 /** Append a brand-new row (hot path); delta-updates the summary without reading other months. */
-function appendExpense(groupId: string, expense: SplitExpense): SplitExpense {
+function appendExpense(group: SplitGroup, expense: SplitExpense): SplitExpense {
+  const groupId = group.id;
+  const key = { ...expenseScope(groupId), id: assertSafeId(expense.id) };
+  if (getDoc<SplitExpense>(splitExpense, key)) {
+    throw new Error(expense.kind === 'payment' ? 'Payment already exists' : 'Split entry already exists');
+  }
+  assertFormerMemberBalancesUnchanged(group, [], [expense]);
   const scope = monthScope(groupId, ymOf(expense.date));
-  putDoc(splitExpense, { ...scope, id: assertSafeId(expense.id), seq: nextSeq(splitExpense, scope) }, expense);
+  putDoc(splitExpense, { ...scope, id: key.id, seq: nextSeq(splitExpense, scope) }, expense);
   applySummaryDelta(groupId, null, expense);
   return expense;
 }
 
 export async function addExpense(groupId: string, expense: SplitExpense): Promise<SplitExpense> {
-  return inTx(() => appendExpense(groupId, expense));
+  return inTx(() => appendExpense(requireGroup(groupId), expense));
 }
 
 /** Payments for this pair only, including old linked identities outside UI date windows. */
@@ -469,21 +515,23 @@ export async function saveBankRepayment(
       putDoc(splitExpense, stored.keys, linked);
       return { group, payment: linked, created: false };
     }
-    if (getDoc<SplitExpense>(splitExpense, { ...expenseScope(groupId), id: payment.id })) throw new Error('Payment already exists');
     const linked = { ...payment, bankLink };
-    appendExpense(groupId, linked);
+    appendExpense(group, linked);
     return { group, payment: linked, created: true };
   });
 }
 
-/**
- * Recurrence period (YYYY-MM) of a generated row: the date encoded in its
- * `occurrenceKey` (`<ruleId>:<YYYY-MM-DD>`, immutable even if the row is moved),
- * falling back to the row's own date.
- */
-function occurrencePeriod(row: SplitExpense): string {
-  const keyDate = row.occurrenceKey?.split(':').pop();
-  return keyDate && /^\d{4}-\d{2}/.test(keyDate) ? keyDate.slice(0, 7) : ymOf(row.date);
+function readMovedSplitOccurrences(groupId: string): SplitExpense[] {
+  const rows = getSqlite().prepare(`
+    SELECT data FROM split_expense
+    WHERE groupId = ? AND substr(json_extract(data, '$.occurrenceKey'), -10, 7) != yearMonth
+  `).all(assertSafeId(groupId, 'groupId')) as { data: string }[];
+  return rows.map(({ data }) => JSON.parse(data) as SplitExpense);
+}
+
+/** Load the small set of relocated occurrences once for a catch-up under its group lock. */
+export async function getMovedSplitOccurrences(groupId: string): Promise<SplitExpense[]> {
+  return readMovedSplitOccurrences(groupId);
 }
 
 /**
@@ -499,24 +547,18 @@ function occurrencePeriod(row: SplitExpense): string {
 export async function upsertExpenseByOccurrence(
   groupId: string,
   expense: SplitExpense,
-  opts?: { onePerMonth?: boolean },
+  opts?: { onePerMonth?: boolean; movedOccurrences?: readonly SplitExpense[] },
 ): Promise<{ expense: SplitExpense; created: boolean; skipped?: boolean }> {
   return inTx(() => {
+    const group = requireGroup(groupId);
     const ym = ymOf(expense.date);
     const rows = readMonth(groupId, ym);
     const idx = expense.occurrenceKey
       ? rows.findIndex((r) => r.occurrenceKey && r.occurrenceKey === expense.occurrenceKey)
       : -1;
-    if (idx < 0 && opts?.onePerMonth && expense.generatedFromRuleId) {
-      // Compare recurrence periods, not storage months: a generated row the user
-      // moved into this month keeps its original occurrenceKey and must not
-      // suppress this month's own occurrence.
-      const period = occurrencePeriod(expense);
-      const sibling = rows.find((r) => r.generatedFromRuleId === expense.generatedFromRuleId && occurrencePeriod(r) === period);
-      if (sibling) return { expense: sibling, created: false, skipped: true };
-    }
     if (idx >= 0) {
       const prev = rows[idx];
+      assertFormerMemberBalancesUnchanged(group, [prev], [expense]);
       expense.id = prev.id;
       expense.createdAt = prev.createdAt;
       rows[idx] = expense;
@@ -526,9 +568,19 @@ export async function upsertExpenseByOccurrence(
       rebuild(groupId);
       return { expense, created: false };
     }
-    rows.push(expense);
-    writeMonth(groupId, ym, rows);
-    applySummaryDelta(groupId, null, expense);
+
+    const period = ymOf(splitOccurrenceDate(expense));
+    const siblingInPeriod = (row: SplitExpense) => opts?.onePerMonth && expense.generatedFromRuleId &&
+      row.generatedFromRuleId === expense.generatedFromRuleId && ymOf(splitOccurrenceDate(row)) === period;
+    const sibling = rows.find(siblingInPeriod);
+    if (sibling) return { expense: sibling, created: false, skipped: true };
+    if (expense.occurrenceKey) {
+      // The key identifies a relocated entry even when its storage month differs.
+      const moved = (opts?.movedOccurrences ?? readMovedSplitOccurrences(groupId))
+        .find((row) => row.occurrenceKey === expense.occurrenceKey || siblingInPeriod(row));
+      if (moved) return { expense: moved, created: false, skipped: true };
+    }
+    appendExpense(group, expense);
     return { expense, created: true };
   });
 }
@@ -536,6 +588,8 @@ export async function upsertExpenseByOccurrence(
 function replaceLocated(groupId: string, loc: LocatedExpense, next: SplitExpense): SplitExpense {
   return inTx(() => {
     const prev = loc.rows[loc.index];
+    if (next.id !== prev.id) throw new Error('A replacement must keep the original entry ID');
+    assertFormerMemberBalancesUnchanged(requireGroup(groupId), [prev], [next]);
     const newYm = ymOf(next.date);
     if (loc.ym === newYm) {
       loc.rows[loc.index] = next;
@@ -562,6 +616,7 @@ export async function replaceLocatedExpense(groupId: string, loc: LocatedExpense
 }
 
 function deleteLocated(groupId: string, loc: LocatedExpense): SplitExpense {
+  assertFormerMemberBalancesUnchanged(requireGroup(groupId), [loc.rows[loc.index]], []);
   const [removed] = loc.rows.splice(loc.index, 1);
   writeMonth(groupId, loc.ym, loc.rows);
   applySummaryDelta(groupId, removed, null);
@@ -590,7 +645,7 @@ export function restoreTrashedSplitExpense(groupId: string, userId: string, undo
     }
     // Older duplicates are allowed so Undo can put back one half of a double entry.
     if (row.bankLink && bankTransactionInUse(bankCopyIds, entry.deletedAt)) return { status: 'bank-conflict' } as const;
-    appendExpense(groupId, row);
+    appendExpense(requireGroup(groupId), row);
     discardTrashEntry(userId, undoId);
     return { status: 'restored', row } as const;
   });
@@ -619,32 +674,21 @@ export async function deleteExpense(groupId: string, id: string): Promise<boolea
   });
 }
 
-/**
- * Delete generated occurrences of `ruleId` dated strictly after
- * `endDateInclusive` across every affected month. Rebuilds the summary once if
- * anything was removed; returns the number of rows removed.
- * CALLER MUST HOLD THE GROUP LOCK.
- */
-export async function deleteGeneratedOccurrencesAfter(
-  groupId: string,
-  ruleId: string,
-  endDateInclusive: string,
-): Promise<number> {
-  return inTx(() => {
-    const cutoffMonth = endDateInclusive.slice(0, 7);
-    const months = readMonths(groupId).filter((ym) => ym >= cutoffMonth);
-    let removed = 0;
-    for (const ym of months) {
-      const rows = readMonth(groupId, ym);
-      const kept = pruneOccurrencesAfter(rows, ruleId, endDateInclusive);
-      if (kept.length < rows.length) {
-        removed += rows.length - kept.length;
-        writeMonth(groupId, ym, kept);
-      }
-    }
-    if (removed > 0) rebuild(groupId);
-    return removed;
-  });
+/** Remove the generated tail in the same transaction as the rule update. */
+function pruneGeneratedOccurrences(group: SplitGroup, ruleId: string, endDateInclusive: string): void {
+  const scope = expenseScope(group.id);
+  const matches = getSqlite().prepare(`
+    SELECT id, data FROM split_expense
+    WHERE groupId = ? AND json_extract(data, '$.generatedFromRuleId') = ?
+  `).all(scope.groupId, assertSafeId(ruleId, 'ruleId')) as { id: string; data: string }[];
+  const removed = matches
+    .map(({ id, data }) => ({ id, row: JSON.parse(data) as SplitExpense }))
+    .filter(({ row }) => splitOccurrenceDate(row) > endDateInclusive);
+  if (removed.length === 0) return;
+
+  assertFormerMemberBalancesUnchanged(group, removed.map(({ row }) => row), []);
+  for (const { id } of removed) deleteRows(splitExpense, { ...scope, id: assertSafeId(id) });
+  rebuild(group.id);
 }
 
 /** Bulk import: group rows by month, write each month once, then rebuild the summary once. */
@@ -654,14 +698,21 @@ export async function bulkImportExpenses(
   replaceAll: boolean,
 ): Promise<number> {
   inTx(() => {
-    if (replaceAll) deleteRows(splitExpense, expenseScope(groupId));
+    const group = requireGroup(groupId);
+    const scope = expenseScope(groupId);
+    const removed = replaceAll ? listDocs<SplitExpense>(splitExpense, scope) : [];
+    assertFormerMemberBalancesUnchanged(group, removed, expenses);
+    const ids = new Set(replaceAll ? [] : distinctValues(splitExpense, 'id', scope));
     const byMonth = new Map<string, SplitExpense[]>();
     for (const e of expenses) {
+      if (ids.has(e.id)) throw new Error('Split entry already exists');
+      ids.add(e.id);
       const ym = ymOf(e.date);
       const arr = byMonth.get(ym) ?? [];
       arr.push(e);
       byMonth.set(ym, arr);
     }
+    if (replaceAll) deleteRows(splitExpense, scope);
     for (const [ym, newRows] of byMonth) {
       const existing = replaceAll ? [] : readMonth(groupId, ym);
       writeMonth(groupId, ym, [...existing, ...newRows]);
@@ -692,6 +743,18 @@ function readSummary(groupId: string): SplitGroupSummary | null {
 
 export async function getSplitGroupSummary(groupId: string): Promise<SplitGroupSummary> {
   return readSummary(groupId) ?? emptySummary(groupId);
+}
+
+/** A stale or missing summary must never permit leaving or deleting an unsettled group. */
+export function hasUnsettledSplitBalance(groupId: string, userId?: string): boolean {
+  const id = userId === undefined ? null : assertSafeId(userId, 'userId');
+  const nets = readSummary(groupId)?.netByUserId ?? {};
+  if (id === null ? Object.values(nets).some((cents) => cents !== 0) : (nets[id] ?? 0) !== 0) return true;
+  return getSqlite().prepare(`
+    SELECT 1 FROM split_expense e, json_each(e.data, '$.netByUserId') net
+    WHERE e.groupId = ? AND (? IS NULL OR net.key = ?)
+    GROUP BY net.key HAVING SUM(net.value) != 0 LIMIT 1
+  `).get(assertSafeId(groupId, 'groupId'), id, id) !== undefined;
 }
 
 function writeSummary(groupId: string, summary: SplitGroupSummary): void {

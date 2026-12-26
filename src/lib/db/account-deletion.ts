@@ -1,15 +1,15 @@
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
-import type { AccountDeletionPreflight, SharedMortgage, SplitGroup, SplitGroupSummary } from '@/types';
+import type { AccountDeletionPreflight, SharedMortgage, SplitGroup } from '@/types';
 import { collectBankRevocations } from './bank-connections';
 import { assertSafeId } from './encryption';
 import { deleteMortgageSync, removeMortgageMemberSync } from './shared-mortgages';
-import { deleteSplitGroupSync, removeSplitGroupMemberSync } from './split-groups';
-import { getDb, getSqlite } from './sqlite/client';
-import { deleteRows, distinctValues, getDoc, inTx, listRows } from './sqlite/docs';
+import { deleteSplitGroupSync, hasUnsettledSplitBalance, removeSplitGroupMemberSync } from './split-groups';
+import { getDb } from './sqlite/client';
+import { deleteRows, distinctValues, inTx, listRows } from './sqlite/docs';
 import {
   bankConnection, budget, debt, finAccount, goal, investment, mortgage, mortgageMemberIndex,
-  receivable, splitGroup, splitGroupMemberIndex, splitGroupSummary, trip, user,
+  receivable, splitGroup, splitGroupMemberIndex, trip, user,
 } from './sqlite/schema';
 import { deleteUserRows } from './users';
 
@@ -37,19 +37,6 @@ export function deletionGroupIds(userId: string): string[] {
   return memberships<SplitGroup>(splitGroup, assertSafeId(userId, 'userId')).map((group) => group.id);
 }
 
-/** Check the summary and the rows independently. A missing or stale summary
- * must not make a balance disappear at the point of irreversible deletion. */
-function unsettled(group: SplitGroup, userId: string): boolean {
-  const groupId = assertSafeId(group.id, 'groupId');
-  const summary = getDoc<SplitGroupSummary>(splitGroupSummary, { groupId });
-  if (summary && (summary.netByUserId[userId] ?? 0) !== 0) return true;
-  return !!getSqlite().prepare(`
-    SELECT 1 FROM split_expense e, json_each(e.data, '$.netByUserId') net
-    WHERE e.groupId = ? AND (net.key = ? OR ? = 1)
-    GROUP BY net.key HAVING SUM(net.value) != 0 LIMIT 1
-  `).get(groupId, userId, Number(solo(group)));
-}
-
 function reviewAccount(userId: string) {
   const scope = { userId: assertSafeId(userId, 'userId') };
   const users = getDb().select({ id: user.id, role: user.role, email: user.email }).from(user)
@@ -60,7 +47,9 @@ function reviewAccount(userId: string) {
   const mortgages = memberships<SharedMortgage>(mortgage, userId);
   const blockers: AccountDeletionPreflight['blockers'] = [];
   for (const group of groups) {
-    if (unsettled(group, userId)) blockers.push({ message: `Settle the balance in "${group.name}" first` });
+    if (hasUnsettledSplitBalance(group.id, solo(group) ? undefined : userId)) {
+      blockers.push({ message: `Settle the balance in "${group.name}" first` });
+    }
     if (!solo(group) && !hasOtherOwner(group, userId)) {
       blockers.push({ message: `Make another member an owner of "${group.name}", or delete the group first` });
     }

@@ -119,6 +119,7 @@ function SplitFlag({
         const month = match.date.slice(0, 7) || txDate.slice(0, 7);
         router.push(
           `/split/${match.groupId}?expense=${match.expenseId}&month=${month}`,
+          { scroll: false },
         );
       }}
       title={title}
@@ -517,7 +518,7 @@ export function BankLedgerTable({
         onClick={(event) => {
           event.stopPropagation();
           if (linked && match) {
-            router.push(`/split/${match.groupId}?expense=${match.expenseId}&month=${match.date.slice(0, 7)}`);
+            router.push(`/split/${match.groupId}?expense=${match.expenseId}&month=${match.date.slice(0, 7)}`, { scroll: false });
           } else if (incoming) {
             setRepayment({ txId: t.id, match });
           } else {

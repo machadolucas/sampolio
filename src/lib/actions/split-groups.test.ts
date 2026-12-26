@@ -47,6 +47,9 @@ vi.mock('@/lib/db/users', () => ({
   findUserByEmail: vi.fn(async (email: string) => state.users.get(email) ?? null),
 }));
 vi.mock('@/lib/db/split-groups', () => ({
+  SplitBalanceError: class extends Error {},
+  getMovedSplitOccurrences: vi.fn(async () => []),
+  hasUnsettledSplitBalance: vi.fn((_groupId: string, userId: string) => !!state.summary.netByUserId[userId]),
   getSplitGroupById: vi.fn(async () => clone(state.group)),
   getSplitGroupSummary: vi.fn(async () => clone(state.summary)),
   getExpenseById: vi.fn(async (groupId: string, id: string) =>

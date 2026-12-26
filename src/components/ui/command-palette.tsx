@@ -341,8 +341,11 @@ function PaletteContent({
             type: 'search' as CommandType,
             icon: <MdSearch />,
             action: () => {
-                if (r.href) router.push(searchResultHref(r.href, new URL(window.location.href)));
-                else if (r.drawer) appContext?.openDrawer({ mode: 'edit', ...r.drawer });
+                if (r.href) {
+                    const href = searchResultHref(r.href, new URL(window.location.href));
+                    if (href.startsWith('/split/') && /[?&]expense=/.test(href)) router.push(href, { scroll: false });
+                    else router.push(href);
+                } else if (r.drawer) appContext?.openDrawer({ mode: 'edit', ...r.drawer });
             },
         }));
         return [...matchingCommands, ...dataCommands];

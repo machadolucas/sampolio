@@ -1,23 +1,35 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as os from 'os';
-import * as path from 'path';
-import * as fs from 'fs/promises';
+import { useTempDataDir } from '@/test/temp-data-dir';
 import {
   createSplitGroup,
+  deleteSplitGroup,
+  removeSplitGroupMember,
+  getSplitGroupById,
   addExpense,
+  addRecurrenceRule,
+  updateRecurrenceRule,
+  bulkImportExpenses,
   updateExpense,
   deleteExpense,
+  deleteLocatedExpenseToTrash,
+  restoreTrashedSplitExpense,
   locateExpense,
+  getAllExpenses,
   getExpensesForMonth,
+  getMovedSplitOccurrences,
   getRecentExpenses,
   getSplitGroupSummary,
+  hasUnsettledSplitBalance,
   rebuildSummary,
+  SplitBalanceError,
   upsertExpenseByOccurrence,
 } from './split-groups';
+import { closeDb } from './sqlite/client';
 import { getDoc, putDoc } from './sqlite/docs';
 import { getBankTransactions, writeBankTransactions } from './bank-transactions';
 import { splitGroupSummary } from './sqlite/schema';
-import type { SplitExpense, SplitExpenseItem, SplitGroupSummary } from '@/types';
+import { getTrashEntry } from './trash';
+import type { SplitExpense, SplitExpenseItem, SplitGroupSummary, SplitRecurrenceRule } from '@/types';
 
 /**
  * Real DB round-trips of the month-grouped split storage: the delta-maintained
@@ -25,25 +37,27 @@ import type { SplitExpense, SplitExpenseItem, SplitGroupSummary } from '@/types'
  * must not double-book a month for a drifted month-end rule (BUG-10).
  */
 describe('split-groups db layer', () => {
-  let dataDir: string;
+  let temp: ReturnType<typeof useTempDataDir>;
   let groupId: string;
   const ALEX = 'alex';
   const SAM = 'sam';
   let seq = 0;
 
+  const createGroup = (name = 'Household') => createSplitGroup(
+    { userId: ALEX, email: 'alex@example.com', name: 'Alex' },
+    { name, currency: 'EUR' },
+    [{ userId: SAM, email: 'sam@example.com', name: 'Sam', role: 'member' }],
+  );
+
   beforeAll(async () => {
-    dataDir = path.join(os.tmpdir(), `sampolio-split-test-${process.pid}`);
-    process.env.DATA_DIR = dataDir;
-    const group = await createSplitGroup(
-      { userId: ALEX, email: 'alex@example.com', name: 'Alex' },
-      { name: 'Household', currency: 'EUR' },
-      [{ userId: SAM, email: 'sam@example.com', name: 'Sam', role: 'member' }],
-    );
-    groupId = group.id;
+    closeDb();
+    temp = useTempDataDir('sampolio-split-test-');
+    groupId = (await createGroup()).id;
   });
 
-  afterAll(async () => {
-    await fs.rm(dataDir, { recursive: true, force: true }).catch(() => {});
+  afterAll(() => {
+    closeDb();
+    temp.cleanup();
   });
 
   function row(date: string, amountCents: number, extra: Partial<SplitExpenseItem> = {}): SplitExpenseItem {
@@ -230,5 +244,106 @@ describe('split-groups db layer', () => {
     const res = await upsertExpenseByOccurrence(groupId, { ...occ }, { onePerMonth: true });
     expect(res.created).toBe(false);
     await expectSummaryMatchesRebuild();
+  });
+
+  it('uses the ledger as a second check when the balance summary is stale', async () => {
+    const { id } = await createGroup();
+    const empty = await getSplitGroupSummary(id);
+    await addExpense(id, row('2026-01-01', 1000, { groupId: id }));
+    const unsettled = await getSplitGroupSummary(id);
+    putDoc(splitGroupSummary, { groupId: id }, empty);
+    expect(hasUnsettledSplitBalance(id, SAM)).toBe(true);
+    expect(hasUnsettledSplitBalance(id)).toBe(true);
+    expect(hasUnsettledSplitBalance(id, 'other')).toBe(false);
+
+    await bulkImportExpenses(id, [], true);
+    putDoc(splitGroupSummary, { groupId: id }, unsettled);
+    expect(hasUnsettledSplitBalance(id, SAM)).toBe(true);
+  });
+
+  it('rejects new entries and imports into a deleted group', async () => {
+    const { id } = await createGroup();
+    await deleteSplitGroup(id);
+    const expense = row('2026-01-01', 1000, { groupId: id });
+    await expect(addExpense(id, expense)).rejects.toThrow('Group not found');
+    await expect(upsertExpenseByOccurrence(id, expense)).rejects.toThrow('Group not found');
+    await expect(bulkImportExpenses(id, [expense], false)).rejects.toThrow('Group not found');
+    expect(await getAllExpenses(id)).toEqual([]);
+  });
+
+  it('allows corrections that preserve a former member’s net and refuses changes that revive it', async () => {
+    const { id } = await createGroup();
+    const expense = row('2026-01-01', 1000, {
+      groupId: id, source: 'recurring', generatedFromRuleId: 'rule', occurrenceKey: 'rule:2026-01-01',
+    });
+    const repayment: SplitExpense = {
+      kind: 'payment', id: 'repayment', groupId: id, date: '2026-01-02', currency: 'EUR',
+      amountCents: 500, fromUserId: SAM, toUserId: ALEX, netByUserId: { [ALEX]: -500, [SAM]: 500 },
+      source: 'manual', createdByUserId: SAM, createdAt: expense.createdAt, updatedAt: expense.updatedAt,
+    };
+    await addExpense(id, expense);
+    await addExpense(id, repayment);
+    const extra = await addExpense(id, row('2026-01-03', 1000, { groupId: id }));
+    const { undoId } = deleteLocatedExpenseToTrash(id, (await locateExpense(id, extra.id))!, ALEX);
+    await removeSplitGroupMember(id, SAM);
+
+    await expect(updateExpense(id, expense.id, { ...expense, title: 'Updated' })).resolves.toMatchObject({ title: 'Updated' });
+    await expect(updateExpense(id, expense.id, { ...expense, netByUserId: {} })).rejects.toThrow(SplitBalanceError);
+    await expect(upsertExpenseByOccurrence(id, { ...expense, netByUserId: {} })).rejects.toThrow(SplitBalanceError);
+    await expect(deleteExpense(id, repayment.id)).rejects.toThrow(SplitBalanceError);
+    expect(() => restoreTrashedSplitExpense(id, ALEX, undoId, [])).toThrow(SplitBalanceError);
+    expect(getTrashEntry(ALEX, undoId)).not.toBeNull();
+    await expect(bulkImportExpenses(id, [expense], true)).rejects.toThrow(SplitBalanceError);
+    expect(hasUnsettledSplitBalance(id)).toBe(false);
+    await expect(bulkImportExpenses(id, [], true)).resolves.toBe(0);
+    expect(await getAllExpenses(id)).toEqual([]);
+  });
+
+  it('prunes by original occurrence day and commits the rule and balanced tail together', async () => {
+    const { id } = await createGroup();
+    const rule: SplitRecurrenceRule = {
+      id: 'rule', title: 'Rent', category: 'Housing', currency: 'EUR', amountCents: 1000,
+      split: { paidByUserId: ALEX, splitMode: 'equal' }, interval: 'monthly', isActive: true,
+      anchorDate: '2026-01-01', lastGeneratedThrough: '2026-03-01', createdAt: '', updatedAt: '',
+    };
+    await addRecurrenceRule(id, rule);
+    const kept = row('2026-04-01', 1000, {
+      groupId: id, netByUserId: {}, source: 'recurring', generatedFromRuleId: rule.id, occurrenceKey: 'rule:2026-01-01',
+    });
+    const movedTail = row('2025-12-01', 1000, {
+      groupId: id, source: 'recurring', generatedFromRuleId: rule.id, occurrenceKey: 'rule:2026-02-01',
+    });
+    const offset = row('2026-03-01', 1000, {
+      groupId: id, source: 'recurring', generatedFromRuleId: rule.id, occurrenceKey: 'rule:2026-03-01',
+      netByUserId: { [ALEX]: -500, [SAM]: 500 },
+    });
+    for (const expense of [kept, movedTail, offset]) await addExpense(id, expense);
+    await removeSplitGroupMember(id, SAM);
+
+    await expect(updateRecurrenceRule(id, rule.id, { endDate: '2026-02-01' }, '2026-02-01')).rejects.toThrow(SplitBalanceError);
+    expect((await getSplitGroupById(id))?.recurrenceRules[0].endDate).toBeUndefined();
+    expect(await getAllExpenses(id)).toHaveLength(3);
+
+    await updateRecurrenceRule(id, rule.id, { endDate: '2026-01-01', lastGeneratedThrough: '2026-01-01' }, '2026-01-01');
+    expect((await getSplitGroupById(id))?.recurrenceRules[0]).toMatchObject({ endDate: '2026-01-01', lastGeneratedThrough: '2026-01-01' });
+    expect(await getAllExpenses(id)).toEqual([kept]);
+    expect(hasUnsettledSplitBalance(id)).toBe(false);
+  });
+
+  it('keeps moved occurrences unchanged on exact and same-period retries', async () => {
+    const { id } = await createGroup();
+    const moved = row('2026-03-01', 1000, {
+      groupId: id, source: 'recurring', generatedFromRuleId: 'rule', occurrenceKey: 'rule:2026-02-25',
+    });
+    await addExpense(id, moved);
+    const retry = row('2026-02-25', 2000, {
+      groupId: id, source: 'recurring', generatedFromRuleId: 'rule', occurrenceKey: moved.occurrenceKey,
+    });
+    await expect(upsertExpenseByOccurrence(id, retry)).resolves.toEqual({ expense: moved, created: false, skipped: true });
+    const correctedDate = { ...retry, date: '2026-02-28', occurrenceKey: 'rule:2026-02-28' };
+    await expect(upsertExpenseByOccurrence(id, correctedDate, {
+      onePerMonth: true, movedOccurrences: await getMovedSplitOccurrences(id),
+    })).resolves.toEqual({ expense: moved, created: false, skipped: true });
+    expect(await getAllExpenses(id)).toEqual([moved]);
   });
 });
