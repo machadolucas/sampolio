@@ -1,18 +1,26 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/providers/theme-provider';
 import { createReceivable, createRepayment, getReceivableDetails, updateReceivable } from '@/lib/actions/receivables';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
-import { createMockReceivable } from '@/test/mocks';
+import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
+import { getCashAccountDetails } from '@/lib/actions/accounts';
+import { getInvestmentDetails } from '@/lib/actions/investments';
+import { getDebtDetails } from '@/lib/actions/debts';
+import { calculateDebtAmortization } from '@/lib/wealth-projection';
+import { createMockAccount, createMockDebt, createMockInvestment, createMockSnapshot, createMockReceivable } from '@/test/mocks';
 import type { ReceivableDetail } from '@/types';
 import { EntityListDrawer } from './entity-list-drawer';
 
-vi.mock('@/lib/actions/accounts', () => ({}));
-vi.mock('@/lib/actions/debts', () => ({}));
-vi.mock('@/lib/actions/investments', () => ({}));
-vi.mock('@/lib/actions/reconciliation', () => ({}));
+vi.mock('@/lib/actions/accounts', () => ({ getCashAccountDetails: vi.fn() }));
+vi.mock('@/lib/actions/debts', () => ({ getDebtDetails: vi.fn() }));
+vi.mock('@/lib/actions/investments', () => ({ getInvestmentDetails: vi.fn() }));
+vi.mock('@/lib/wealth-projection', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/lib/wealth-projection')>();
+    return { ...actual, calculateDebtAmortization: vi.fn(actual.calculateDebtAmortization) };
+});
 vi.mock('@/lib/actions/receivables', () => ({
     createReceivable: vi.fn(),
     createRepayment: vi.fn(),
@@ -176,5 +184,95 @@ describe('direct entity creation', () => {
         expect(createReceivable).toHaveBeenCalledTimes(2);
         expect(refresh).toHaveBeenCalledOnce();
         expect(getReceivableDetails).not.toHaveBeenCalled();
+    });
+});
+
+describe('scoped entity lists', () => {
+    const cash = {
+        ...createMockAccount({ id: 'cash', name: 'Everyday', startingBalance: 900 }),
+        balance: { amount: 0, asOf: currentMonth, source: 'check-in' as const },
+    };
+    const list = (category: 'cash' | 'debts' | 'investments', editEntityId?: string) =>
+        <ThemeProvider><EntityListDrawer category={category} visible editEntityId={editEntityId} onClose={vi.fn()} /></ThemeProvider>;
+
+    it('never substitutes starting cash for a failed read and preserves the last complete balance', async () => {
+        vi.mocked(getCashAccountDetails)
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValueOnce({ success: true, data: [cash] })
+            .mockResolvedValueOnce({ success: false });
+        render(list('cash'));
+        const retry = await screen.findByRole('button', { name: 'Retry' });
+        expect(screen.queryByText(/No cash accounts yet/i)).not.toBeInTheDocument();
+        fireEvent.click(retry);
+        const expected = `${formatCurrency(0, 'EUR')} · Check-in, ${formatYearMonth(currentMonth)}`;
+        expect(await screen.findByText(expected)).toBeVisible();
+        await act(async () => notifyDataChanged());
+        expect(await screen.findByText(/Showing what loaded last/)).toBeVisible();
+        expect(screen.getByText(expected)).toBeVisible();
+        expect(getCashAccountDetails).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps the edit draft while refreshing the underlying list', async () => {
+        vi.mocked(getCashAccountDetails)
+            .mockResolvedValueOnce({ success: true, data: [cash] })
+            .mockResolvedValueOnce({ success: true, data: [{ ...cash, name: 'Updated elsewhere' }] });
+        render(list('cash', 'cash'));
+        const input = await screen.findByLabelText('Account Name');
+        fireEvent.change(input, { target: { value: 'Unsaved name' } });
+        await act(async () => notifyDataChanged());
+        await waitFor(() => expect(getCashAccountDetails).toHaveBeenCalledTimes(2));
+        expect(input).toHaveValue('Unsaved name');
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(await screen.findByRole('button', { name: 'Edit Updated elsewhere' })).toBeVisible();
+        expect(screen.queryByLabelText('Account Name')).not.toBeInTheDocument();
+    });
+
+    it('retries a searched investment and explains an unavailable hit after a successful read', async () => {
+        vi.mocked(getInvestmentDetails).mockResolvedValueOnce({ success: false }).mockResolvedValueOnce({
+            success: true,
+            data: [{ ...createMockInvestment({ name: 'Other portfolio', currentValuation: 0 }), contributions: [] }],
+        });
+        render(list('investments', 'missing'));
+        const retry = await screen.findByRole('button', { name: 'Retry' });
+        expect(screen.queryByText(/no longer available/)).not.toBeInTheDocument();
+        fireEvent.click(retry);
+        expect(await screen.findByText(/no longer available/)).toBeVisible();
+        expect(screen.getByText('Other portfolio')).toBeVisible();
+        expect(screen.getByText(/% annual/)).toHaveTextContent(formatCurrency(0, 'EUR').replace(/\s/g, ' '));
+        expect(getCashAccountDetails).not.toHaveBeenCalled();
+    });
+
+    it('discards late results from a different category', async () => {
+        const first = Promise.withResolvers<Awaited<ReturnType<typeof getCashAccountDetails>>>();
+        vi.mocked(getCashAccountDetails).mockReturnValueOnce(first.promise);
+        vi.mocked(getDebtDetails).mockResolvedValue({ success: true, data: [] });
+        const view = render(list('cash'));
+        await waitFor(() => expect(getCashAccountDetails).toHaveBeenCalledOnce());
+        view.rerender(list('debts'));
+        await act(async () => first.resolve({ success: true, data: [cash] }));
+        expect(await screen.findByText('No debts yet')).toBeVisible();
+        expect(screen.queryByText('Everyday')).not.toBeInTheDocument();
+    });
+
+    it('does no amortization for collapsed Advanced debts and respects a confirmed zero', async () => {
+        const debt = {
+            ...createMockDebt({ id: 'debt', name: 'Loan', initialPrincipal: 250, startDate }),
+            extraPayments: [], referenceRates: [], principalBase: 900,
+            latestSnapshot: createMockSnapshot({ entityType: 'debt', entityId: 'debt', yearMonth: currentMonth, actualBalance: 0 }),
+        };
+        vi.mocked(getDebtDetails).mockResolvedValue({ success: true, data: [
+            debt, { ...debt, id: 'other', name: 'Other loan', latestSnapshot: null },
+        ] });
+        render(list('debts'));
+        const expand = await screen.findByRole('button', { name: 'Show Details for Loan' });
+        expect(calculateDebtAmortization).not.toHaveBeenCalled();
+        fireEvent.click(expand);
+        expect(calculateDebtAmortization).toHaveBeenCalledOnce();
+        expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+        expect(screen.getByText(/remaining of/)).toHaveTextContent(
+            `${formatCurrency(0, 'EUR')} remaining of ${formatCurrency(900, 'EUR')}`,
+        );
+        expect(document.getElementById(expand.getAttribute('aria-controls')!)).toContainElement(screen.getByRole('progressbar'));
+        expect(getDebtDetails).toHaveBeenCalledOnce();
     });
 });

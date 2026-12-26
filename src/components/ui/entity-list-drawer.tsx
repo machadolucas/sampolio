@@ -1,7 +1,7 @@
 'use client';
 import { TriangleAlert as UiWarningIcon } from 'lucide-react';
 
-import { useState, useEffect, useCallback, useId, useRef } from 'react';
+import { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, useDialogDraft } from '@/components/ui/dialog';
 import { Sidebar } from '@/components/ui/sheet';
@@ -11,37 +11,37 @@ import { MonthPicker as MonthInput } from '@/components/ui/date-picker';
 import { InputTextarea } from '@/components/ui/input-textarea';
 import { Dropdown } from '@/components/ui/dropdown';
 import { Checkbox } from '@/components/ui/checkbox';
-import { ProgressSpinner } from '@/components/ui/progress-spinner';
+import { DelayedSpinner } from '@/components/ui/delayed-loading';
+import { AlertBanner } from '@/components/ui/alert-banner';
+import { plainTerm } from '@/lib/plain-language';
 import { Message } from '@/components/ui/message';
 import { LoadError } from '@/components/ui/load-error';
 import { Tooltip } from '@/components/ui/tooltip';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { MdAccountBalanceWallet, MdBarChart, MdGroup, MdCreditCard, MdAdd, MdCheck, MdDelete, MdInfo, MdVisibility, MdVisibilityOff } from 'react-icons/md';
-import { formatCurrency, formatDate, formatYearMonth, formatRate, CURRENCIES, FREQUENCIES, PLANNING_HORIZONS } from '@/lib/constants';
-import { getCurrentYearMonth, addMonths } from '@/lib/projection';
+import { formatCurrency, formatDate, formatYearMonth, formatRate, LOCALE, CURRENCIES, FREQUENCIES, PLANNING_HORIZONS } from '@/lib/constants';
+import { getCurrentYearMonth, addMonths, resolveAnchor } from '@/lib/projection';
 import { isYearMonth } from '@/lib/safe-id';
-import { getDebtPayoffInfo, getDebtOriginalPrincipal } from '@/lib/debt-utils';
+import { getDebtPayoffInfo } from '@/lib/debt-utils';
 import { calculateDebtAmortization } from '@/lib/wealth-projection';
-import { DebtProgressCard } from '@/components/ui/debt-progress-card';
+import { DebtProgressCard, displayPaidPercent } from '@/components/ui/debt-progress-card';
 import { useAppContext } from '@/components/layout/app-layout';
 import { HelpTip, MonthPicker, ItemCard, SubEntityList } from '@/components/ui/form-primitives';
 import { useToast } from '@/components/providers/toast-provider';
-import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 import { useFormSubmit } from '@/lib/hooks/use-form-submit';
 import {
-    getAccounts, getCashBalances,
+    getCashAccountDetails,
     createAccount,
     updateAccount,
     deleteAccount as deleteAccountAction,
 } from '@/lib/actions/accounts';
-import type { CashBalance } from '@/lib/wealth-assembly';
 import {
-    getInvestmentAccounts,
+    getInvestmentDetails,
     createInvestmentAccount,
     updateInvestmentAccount,
     deleteInvestmentAccount,
-    getContributions,
     createContribution,
     updateContribution,
     deleteContribution,
@@ -55,28 +55,26 @@ import {
     deleteRepayment as deleteRepaymentAction,
 } from '@/lib/actions/receivables';
 import {
-    getDebts,
+    getDebtDetails,
     createDebt,
     updateDebt,
     deleteDebt as deleteDebtAction,
-    getReferenceRates,
     setReferenceRate,
     deleteReferenceRate as deleteReferenceRateAction,
-    getExtraPayments,
     createExtraPayment,
     deleteExtraPayment as deleteExtraPaymentAction,
 } from '@/lib/actions/debts';
-import { getSnapshotsForEntity } from '@/lib/actions/reconciliation';
 import type {
     ApiResponse,
-    BalanceSnapshot,
+    CashBalance,
+    CashAccountDetail,
+    InvestmentDetail,
     FinancialAccount,
     InvestmentAccount,
     InvestmentContribution,
     ReceivableDetail,
     Debt,
-    DebtReferenceRate,
-    DebtExtraPayment,
+    DebtDetail,
     Currency,
     Frequency,
 } from '@/types';
@@ -845,8 +843,7 @@ type FormState =
     | { kind: 'extraPayment'; debtId: string; currency: Currency };
 
 /** "€1 234,50 · From your bank, 24.12.2026" — the number the Cash tile adds up. */
-function cashSubtitle(account: FinancialAccount, balance: CashBalance | undefined): string {
-    if (!balance) return formatCurrency(account.startingBalance, account.currency);
+function cashSubtitle(account: FinancialAccount, balance: CashBalance): string {
     const origin =
         balance.source === 'bank'
             ? `From your bank, ${formatDate(balance.asOf)}`
@@ -865,154 +862,149 @@ function newEntityForm(category: EntityCategory): FormState {
     }
 }
 
-export function EntityListDrawer({ visible, category, onClose, onRefresh, editEntityId, createOnly = false }: EntityListDrawerProps) {
+type DrawerDetails =
+    | { category: 'cash'; items: CashAccountDetail[] }
+    | { category: 'investments'; items: InvestmentDetail[] }
+    | { category: 'receivables'; items: ReceivableDetail[] }
+    | { category: 'debts'; items: DebtDetail[] };
+
+async function readDetails(category: EntityCategory): Promise<DrawerDetails | null> {
+    switch (category) {
+        case 'cash': {
+            const result = await getCashAccountDetails();
+            return result.success && result.data ? { category, items: result.data } : null;
+        }
+        case 'investments': {
+            const result = await getInvestmentDetails();
+            return result.success && result.data ? { category, items: result.data } : null;
+        }
+        case 'receivables': {
+            const result = await getReceivableDetails();
+            return result.success && result.data ? { category, items: result.data } : null;
+        }
+        case 'debts': {
+            const result = await getDebtDetails();
+            return result.success && result.data ? { category, items: result.data } : null;
+        }
+    }
+}
+
+function editForm(details: DrawerDetails, id: string): FormState | null {
+    switch (details.category) {
+        case 'cash': {
+            const account = details.items.find(row => row.id === id);
+            return account ? { kind: 'account', account } : null;
+        }
+        case 'investments': {
+            const investment = details.items.find(row => row.id === id);
+            return investment ? { kind: 'investment', investment } : null;
+        }
+        case 'receivables': {
+            const receivable = details.items.find(row => row.id === id);
+            return receivable ? { kind: 'receivable', receivable } : null;
+        }
+        case 'debts': {
+            const debt = details.items.find(row => row.id === id);
+            return debt ? { kind: 'debt', debt } : null;
+        }
+    }
+}
+
+function debtProgress(debt: DebtDetail, month: string) {
+    const { referenceRates, extraPayments, latestSnapshot, principalBase } = debt;
+    const rows = calculateDebtAmortization(debt, referenceRates, extraPayments, debt.startDate, addMonths(month, 480), latestSnapshot);
+    // A confirmed zero produces no schedule rows. Preserve that opening even
+    // when an older imported debt still carries a positive starting balance.
+    const anchor = resolveAnchor(debt.startDate, debt.initialPrincipal, latestSnapshot, true);
+    return getDebtPayoffInfo({ ...debt, initialPrincipal: anchor.startBalance }, rows, {
+        currentMonth: month, originalPrincipal: principalBase,
+    });
+}
+
+const percent = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1 });
+
+function debtSubtitle(debt: DebtDetail, month: string, simple: boolean, payoff?: ReturnType<typeof debtProgress>) {
+    if (debt.startDate > month) return `Starts ${formatYearMonth(debt.startDate)}`;
+    if (simple && payoff) {
+        if (payoff.principalBase <= 0) return 'No balance remaining';
+        return `Projected at month end · ${percent.format(displayPaidPercent(payoff))} % paid off`;
+    }
+    const source = debt.latestSnapshot && debt.latestSnapshot.yearMonth >= debt.startDate
+        && Math.abs(debt.latestSnapshot.actualBalance) === debt.initialPrincipal
+        ? `Check-in, ${formatYearMonth(debt.latestSnapshot.yearMonth)}` : 'Recorded principal';
+    const terms = debt.debtType === 'fixed-installment' ? 'Fixed installment'
+        : debt.interestModelType === 'variable' ? 'Variable rate' : debt.interestModelType === 'fixed' ? 'Fixed rate' : 'No interest';
+    return `${formatCurrency(debt.initialPrincipal, debt.currency)} · ${source} · ${terms}`;
+}
+
+export function EntityListDrawer(props: EntityListDrawerProps) {
+    // Overview retains the drawer between openings. A different category or
+    // search request gets its own list, archive filter and edit state.
+    return <EntityDrawer key={`${props.category}:${props.editEntityId ?? ''}:${!!props.createOnly}`} {...props} />;
+}
+
+function EntityDrawer({ visible, category, onClose, onRefresh = notifyDataChanged, editEntityId, createOnly = false }: EntityListDrawerProps) {
     const config = categoryConfig[category];
     const toast = useToast();
     const announceDeleted = useUndoToast();
-    // Simple mode frames debts as progress ("X% paid off", payoff date)
-    // instead of raw principal/type figures.
     const isSimple = useAppContext()?.displayMode === 'simple';
-
-    const [isLoading, setIsLoading] = useState(false);
+    const title = category === 'receivables' ? plainTerm('receivables', isSimple) : config.title;
     const [showArchived, setShowArchived] = useState(false);
     const [listForm, setFormState] = useState<FormState>({ kind: 'none' });
     const formState = createOnly ? newEntityForm(category) : listForm;
     const [isSaving, onSavingChange] = useState(false);
     const [expandedId, setExpandedId] = useState<string | null>(null);
-    const fetchGeneration = useRef(0);
-    const loadedCategories = useRef(new Set<EntityCategory>());
-    const openedEditRequest = useRef<{ category: EntityCategory; id: string } | null>(null);
-
-    // Data
-    const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
-    const [cashBalances, setCashBalances] = useState<Record<string, CashBalance>>({});
-    const [investments, setInvestments] = useState<InvestmentAccount[]>([]);
-    const [contributions, setContributions] = useState<Map<string, InvestmentContribution[]>>(new Map());
-    const [receivables, setReceivables] = useState<ReceivableDetail[] | null>(null);
-    const [receivableLoadFailed, setReceivableLoadFailed] = useState(false);
-    const [debts, setDebts] = useState<Debt[]>([]);
-    const [referenceRates, setReferenceRates] = useState<Map<string, DebtReferenceRate[]>>(new Map());
-    const [extraPayments, setExtraPayments] = useState<Map<string, DebtExtraPayment[]>>(new Map());
-    const [debtSnapshots, setDebtSnapshots] = useState<Map<string, BalanceSnapshot[]>>(new Map());
+    const fetchRequest = useRef<symbol | null>(null);
+    const [details, setDetails] = useState<DrawerDetails | null>(null);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const [missingTarget, setMissingTarget] = useState(false);
+    const pendingEdit = useRef(editEntityId);
+    const sectionId = useId();
+    const currentMonth = getCurrentYearMonth();
+    const progressTarget = isSimple ? null : expandedId;
+    const progress = useMemo(() => {
+        const byId = new Map<string, ReturnType<typeof debtProgress>>();
+        if (!visible || details?.category !== 'debts' || (!isSimple && !progressTarget)) return byId;
+        for (const debt of details.items) {
+            if (!!debt.isArchived !== showArchived || (!isSimple && debt.id !== progressTarget)) continue;
+            byId.set(debt.id, debtProgress(debt, currentMonth));
+        }
+        return byId;
+    }, [details, currentMonth, isSimple, progressTarget, showArchived, visible]);
 
     const fetchData = useCallback(async () => {
-        const generation = ++fetchGeneration.current;
-        const isCurrent = () => generation === fetchGeneration.current;
-        if (!loadedCategories.current.has(category)) setIsLoading(true);
-        try {
-            switch (category) {
-                case 'cash': {
-                    const [res, balances] = await Promise.all([getAccounts(), getCashBalances()]);
-                    if (!isCurrent()) return;
-                    if (balances.success && balances.data) setCashBalances(balances.data);
-                    if (res.success && res.data) {
-                        setAccounts(res.data);
-                        loadedCategories.current.add(category);
-                    }
-                    break;
-                }
-                case 'investments': {
-                    const res = await getInvestmentAccounts();
-                    if (!isCurrent()) return;
-                    if (res.success && res.data) {
-                        const cMap = new Map<string, InvestmentContribution[]>();
-                        for (const inv of res.data) {
-                            const cr = await getContributions(inv.id);
-                            if (!isCurrent()) return;
-                            if (!cr.success || !cr.data) return;
-                            cMap.set(inv.id, cr.data);
-                        }
-                        setInvestments(res.data);
-                        setContributions(cMap);
-                        loadedCategories.current.add(category);
-                    }
-                    break;
-                }
-                case 'receivables': {
-                    const res = await getReceivableDetails();
-                    if (!isCurrent()) return;
-                    if (!res.success || !res.data) {
-                        setReceivableLoadFailed(true);
-                        return;
-                    }
-                    setReceivables(res.data);
-                    setReceivableLoadFailed(false);
-                    loadedCategories.current.add(category);
-                    break;
-                }
-                case 'debts': {
-                    const res = await getDebts();
-                    if (!isCurrent()) return;
-                    if (res.success && res.data) {
-                        const rrMap = new Map<string, DebtReferenceRate[]>();
-                        const epMap = new Map<string, DebtExtraPayment[]>();
-                        const snMap = new Map<string, BalanceSnapshot[]>();
-                        for (const d of res.data) {
-                            const rr = await getReferenceRates(d.id);
-                            if (!isCurrent()) return;
-                            if (!rr.success || !rr.data) return;
-                            rrMap.set(d.id, rr.data);
-                            const ep = await getExtraPayments(d.id);
-                            if (!isCurrent()) return;
-                            if (!ep.success || !ep.data) return;
-                            epMap.set(d.id, ep.data);
-                            const sn = await getSnapshotsForEntity('debt', d.id);
-                            if (!isCurrent()) return;
-                            if (!sn.success || !sn.data) return;
-                            snMap.set(d.id, sn.data);
-                        }
-                        setDebts(res.data);
-                        setReferenceRates(rrMap);
-                        setExtraPayments(epMap);
-                        setDebtSnapshots(snMap);
-                        loadedCategories.current.add(category);
-                    }
-                    break;
-                }
-            }
-        } catch (err) {
-            console.error('Failed to fetch:', err);
-            if (category === 'receivables' && isCurrent()) setReceivableLoadFailed(true);
-        } finally {
-            if (isCurrent()) setIsLoading(false);
+        const request = Symbol();
+        fetchRequest.current = request;
+        const next = await readDetails(category).catch(() => null);
+        if (request !== fetchRequest.current) return;
+        setLoadFailed(!next);
+        if (!next) return;
+        setDetails(next);
+        if (pendingEdit.current) {
+            const form = editForm(next, pendingEdit.current);
+            setMissingTarget(!form);
+            if (form) setFormState(previous => previous.kind === 'none' ? form : previous);
+            pendingEdit.current = undefined;
         }
     }, [category]);
 
     useEffect(() => {
-        if (visible && !createOnly) void fetchData();
-        else fetchGeneration.current++;
+        if (!visible || createOnly) return;
+        let active = true;
+        queueMicrotask(() => { if (active) void fetchData(); });
+        return () => { active = false; fetchRequest.current = null; };
     }, [visible, createOnly, fetchData]);
 
+    // The form holds the row captured at open. Refreshing the list beneath
+    // it keeps Cancel current without replacing any draft field.
     useDataRefresh(() => {
-        if (visible && formState.kind === 'none') return fetchData();
+        if (visible && !createOnly) return fetchData();
     });
 
-    // Auto-open edit form when editEntityId is provided
-    useEffect(() => {
-        if (!editEntityId) {
-            openedEditRequest.current = null;
-            return;
-        }
-        if (isLoading) return;
-        const previous = openedEditRequest.current;
-        if (previous?.category === category && previous.id === editEntityId) return;
-        let nextForm: FormState | null = null;
-        switch (category) {
-            case 'cash': { const a = accounts.find(x => x.id === editEntityId); if (a) nextForm = { kind: 'account', account: a }; break; }
-            case 'investments': { const i = investments.find(x => x.id === editEntityId); if (i) nextForm = { kind: 'investment', investment: i }; break; }
-            case 'receivables': { const r = receivables?.find(x => x.id === editEntityId); if (r) nextForm = { kind: 'receivable', receivable: r }; break; }
-            case 'debts': { const d = debts.find(x => x.id === editEntityId); if (d) nextForm = { kind: 'debt', debt: d }; break; }
-        }
-        if (nextForm) {
-            openedEditRequest.current = { category, id: editEntityId };
-            if (formState.kind === 'none') setFormState(nextForm);
-        }
-    }, [editEntityId, isLoading, category, accounts, investments, receivables, debts, formState.kind]);
-
-    const handleFormSave = async () => {
+    const handleFormSave = () => {
         if (createOnly) {
             onClose();
-            onRefresh?.();
+            onRefresh();
             return;
         }
         if ((formState.kind === 'account' && !formState.account)
@@ -1020,8 +1012,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
             || (formState.kind === 'receivable' && !formState.receivable)
             || (formState.kind === 'debt' && !formState.debt)) setShowArchived(false);
         setFormState({ kind: 'none' });
-        await fetchData();
-        onRefresh?.();
+        onRefresh();
     };
 
     const handleFormCancel = () => {
@@ -1042,8 +1033,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
             }
             if (result?.success) {
                 toast.success('Success', archive ? 'Archived successfully' : 'Restored successfully');
-                await fetchData();
-                onRefresh?.();
+                onRefresh();
             } else {
                 toast.error(archive ? 'Could not archive' : 'Could not restore', result?.error ?? 'Please try again.');
             }
@@ -1064,8 +1054,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
             }
             if (result?.success) {
                 announceDeleted(name, result.data?.undoId);
-                await fetchData();
-                onRefresh?.();
+                onRefresh();
             } else {
                 toast.error('Could not delete', result?.error ?? 'Please try again.');
             }
@@ -1099,8 +1088,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
             if (result?.success) {
                 const label = SUB_ENTITY_LABELS[subType];
                 announceDeleted(label[0].toUpperCase() + label.slice(1), result.data?.undoId);
-                await fetchData();
-                onRefresh?.();
+                onRefresh();
             } else {
                 toast.error('Could not delete', result?.error ?? 'Please try again.');
             }
@@ -1132,18 +1120,18 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     const renderEmpty = () => (
         <div className="text-center py-12 opacity-50">
             <span className={`text-4xl mb-4 block ${config.color}`}>{config.icon}</span>
-            <p className="mb-4">{showArchived ? `No archived ${config.title.toLowerCase()}` : `No ${config.title.toLowerCase()} yet`}</p>
+            <p className="mb-4">{showArchived ? `No archived ${title.toLowerCase()}` : `No ${title.toLowerCase()} yet`}</p>
         </div>
     );
 
-    const renderItems = () => {
-        switch (category) {
+    const renderItems = (data: DrawerDetails) => {
+        switch (data.category) {
             case 'cash': {
-                const items = accounts.filter(a => showArchived ? a.isArchived : !a.isArchived);
+                const items = data.items.filter(a => showArchived ? a.isArchived : !a.isArchived);
                 if (items.length === 0) return renderEmpty();
                 return items.map(a => (
                     <ItemCard key={a.id} name={a.name}
-                        subtitle={cashSubtitle(a, cashBalances[a.id])}
+                        subtitle={cashSubtitle(a, a.balance)}
                         tags={a.isArchived ? [{ label: 'Archived', severity: 'warning' as const }] : []}
                         onEdit={() => setFormState({ kind: 'account', account: a })}
                         onArchive={() => handleArchive(a.id, !a.isArchived)} isArchived={a.isArchived}
@@ -1152,10 +1140,10 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                 ));
             }
             case 'investments': {
-                const items = investments.filter(i => showArchived ? i.isArchived : !i.isArchived);
+                const items = data.items.filter(i => showArchived ? i.isArchived : !i.isArchived);
                 if (items.length === 0) return renderEmpty();
                 return items.map(inv => {
-                    const invContribs = contributions.get(inv.id) || [];
+                    const invContribs = inv.contributions;
                     const isExpanded = expandedId === inv.id;
                     return (
                         <div key={inv.id}>
@@ -1165,10 +1153,10 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                                 onEdit={() => setFormState({ kind: 'investment', investment: inv })}
                                 onArchive={() => handleArchive(inv.id, !inv.isArchived)} isArchived={inv.isArchived}
                                 onDelete={() => handleDelete(inv.id, inv.name)}
-                                onExpand={() => setExpandedId(isExpanded ? null : inv.id)} isExpanded={isExpanded} expandLabel="Contributions"
+                                onExpand={() => setExpandedId(isExpanded ? null : inv.id)} isExpanded={isExpanded} expandedSectionId={sectionId} expandLabel="Contributions"
                             />
                             {isExpanded && (
-                                <div className="animate-fade-in">
+                                <div id={sectionId} className="animate-fade-in">
                                 <SubEntityList
                                     title="Contributions and withdrawals"
                                     items={invContribs.map(c => ({ id: c.id, label: `${c.type === 'contribution' ? '+' : '-'}${formatCurrency(c.amount, inv.currency)}`, detail: contributionDetail(c), inactive: !c.isActive }))}
@@ -1184,9 +1172,8 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                 });
             }
             case 'receivables': {
-                const items = (receivables ?? []).filter(r => showArchived ? r.isArchived : !r.isArchived);
+                const items = data.items.filter(r => showArchived ? r.isArchived : !r.isArchived);
                 if (items.length === 0) return renderEmpty();
-                const currentMonth = getCurrentYearMonth();
                 return items.map(rec => {
                     const isExpanded = expandedId === rec.id;
                     const startIsValid = isYearMonth(rec.startDate);
@@ -1199,7 +1186,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                                 onEdit={() => setFormState({ kind: 'receivable', receivable: rec })}
                                 onArchive={() => handleArchive(rec.id, !rec.isArchived)} isArchived={rec.isArchived}
                                 onDelete={() => handleDelete(rec.id, rec.name)}
-                                onExpand={() => setExpandedId(isExpanded ? null : rec.id)} isExpanded={isExpanded} expandLabel="Repayments"
+                                onExpand={() => setExpandedId(isExpanded ? null : rec.id)} isExpanded={isExpanded} expandedSectionId={sectionId} expandLabel="Repayments"
                             />
                             {canRecord && (
                                 <Button label="Record repayment" icon={<MdAdd />} outlined className="min-h-11"
@@ -1210,7 +1197,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                                 <p className="text-sm text-muted-foreground">Correct the start month to record a repayment.</p>
                             )}
                             {isExpanded && (
-                                <section className="space-y-1 border-l surface-border pl-3">
+                                <section id={sectionId} className="space-y-1 border-l surface-border pl-3">
                                     <h4 className="text-sm font-medium">Repayments</h4>
                                     {rec.repayments.length ? (
                                         <ul className="space-y-1">
@@ -1241,28 +1228,12 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                 });
             }
             case 'debts': {
-                const items = debts.filter(d => showArchived ? d.isArchived : !d.isArchived);
+                const items = data.items.filter(d => showArchived ? d.isArchived : !d.isArchived);
                 if (items.length === 0) return renderEmpty();
                 return items.map(debt => {
-                    const debtRates = referenceRates.get(debt.id) || [];
-                    const debtEps = extraPayments.get(debt.id) || [];
                     const isExpanded = expandedId === debt.id;
-                    // Progress framing: run the amortization engine (anchored on the
-                    // latest check-in snapshot, like the Overview) over a long horizon
-                    // so the payoff month is found; "remaining" is read from the
-                    // current month's row, not the final (always 0) payoff row.
-                    const snaps = debtSnapshots.get(debt.id) || [];
-                    const rows = calculateDebtAmortization(
-                        debt, debtRates, debtEps, debt.startDate, addMonths(getCurrentYearMonth(), 480),
-                        snaps.length > 0 ? snaps[snaps.length - 1] : null
-                    );
-                    const payoff = getDebtPayoffInfo(debt, rows, {
-                        currentMonth: getCurrentYearMonth(),
-                        originalPrincipal: getDebtOriginalPrincipal(debt, snaps),
-                    });
-                    const subtitle = isSimple
-                        ? `${Math.round(payoff.percentPaid)}% paid off${payoff.estimatedPayoffDate ? ` · debt-free ${formatYearMonth(payoff.estimatedPayoffDate)}` : ''}`
-                        : `${formatCurrency(debt.initialPrincipal, debt.currency)} · ${debt.debtType} · ${debt.interestModelType}`;
+                    const payoff = progress.get(debt.id);
+                    const subtitle = debtSubtitle(debt, currentMonth, isSimple, payoff);
                     return (
                         <div key={debt.id}>
                             <ItemCard name={debt.name}
@@ -1271,21 +1242,21 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                                 onEdit={() => setFormState({ kind: 'debt', debt })}
                                 onArchive={() => handleArchive(debt.id, !debt.isArchived)} isArchived={debt.isArchived}
                                 onDelete={() => handleDelete(debt.id, debt.name)}
-                                onExpand={() => setExpandedId(isExpanded ? null : debt.id)} isExpanded={isExpanded} expandLabel="Details"
+                                onExpand={() => setExpandedId(isExpanded ? null : debt.id)} isExpanded={isExpanded} expandedSectionId={sectionId} expandLabel="Details"
                             />
                             {isExpanded && (
-                                <div className="animate-fade-in ml-4 mb-3 space-y-2 border-l surface-border pl-3">
-                                    <DebtProgressCard debt={debt} payoffInfo={payoff} isSimpleMode={isSimple} />
+                                <div id={sectionId} className="animate-fade-in mt-2 mb-3 space-y-2">
+                                    {payoff && <DebtProgressCard debt={debt} payoffInfo={payoff} isSimpleMode={isSimple} currentMonth={currentMonth} />}
                                     {debt.interestModelType === 'variable' && (
                                         <SubEntityList title="Reference Rates"
-                                            items={debtRates.map(r => ({ id: r.id, label: formatRate(r.rate), detail: formatYearMonth(r.yearMonth) }))}
+                                            items={debt.referenceRates.map(r => ({ id: r.id, label: formatRate(r.rate), detail: formatYearMonth(r.yearMonth) }))}
                                             onAdd={() => setFormState({ kind: 'referenceRate', debtId: debt.id })}
                                             onDeleteItem={(subId) => handleDeleteSubEntity(debt.id, subId, 'referenceRate')}
                                             addLabel="Add Rate"
                                         />
                                     )}
                                     <SubEntityList title="Extra Payments"
-                                        items={debtEps.map(p => ({ id: p.id, label: formatCurrency(p.amount, debt.currency), detail: `${p.date}${p.description ? ' · ' + p.description : ''}` }))}
+                                        items={debt.extraPayments.map(p => ({ id: p.id, label: formatCurrency(p.amount, debt.currency), detail: [formatYearMonth(p.date), p.description || p.note].filter(Boolean).join(' · ') }))}
                                         onAdd={() => setFormState({ kind: 'extraPayment', debtId: debt.id, currency: debt.currency })}
                                         onDeleteItem={(subId) => handleDeleteSubEntity(debt.id, subId, 'extraPayment')}
                                         addLabel="Add Payment"
@@ -1318,7 +1289,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     const sidebarHeader = (
         <div className="flex items-center gap-3">
             <span className={`text-xl ${config.color} flex items-center`}>{config.icon}</span>
-            <span className="text-lg font-semibold">{config.title}</span>
+            <span className="text-lg font-semibold">{title}</span>
         </div>
     );
 
@@ -1326,6 +1297,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
         <>
             <Sidebar
                 visible={visible && !createOnly}
+                suspended={formState.kind !== 'none'}
                 onHide={onClose}
                 position="right"
                 header={sidebarHeader}
@@ -1342,15 +1314,16 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                     <Button label="Add" icon={<MdAdd />} size="small" onClick={openCreateForm} />
                 </div>
 
-                {/* Content */}
-                {category === 'receivables' && receivableLoadFailed && (
-                    <LoadError what="your receivables" stale={receivables !== null} onRetry={fetchData} className="mb-3" />
+                {loadFailed && (
+                    <LoadError what={`your ${config.title.toLowerCase()}`} stale={details !== null} onRetry={fetchData} className="mb-3" />
                 )}
-                {isLoading || (category === 'receivables' && !receivableLoadFailed && receivables === null) ? (
-                    <div className="flex justify-center py-12"><ProgressSpinner style={{ width: '40px', height: '40px' }} /></div>
-                ) : (category !== 'receivables' || receivables !== null) && (
-                    <div className="space-y-3">{renderItems()}</div>
+                {missingTarget && (
+                    <AlertBanner severity="info" onDismiss={() => setMissingTarget(false)} className="mb-3">
+                        The selected item is no longer available.
+                    </AlertBanner>
                 )}
+                {!details && !loadFailed && <DelayedSpinner />}
+                {details && <div className="space-y-3">{renderItems(details)}</div>}
             </Sidebar>
 
             {/* Form Dialog */}

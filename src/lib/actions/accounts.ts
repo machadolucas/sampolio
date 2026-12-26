@@ -11,11 +11,11 @@ import {
   deleteAccount as dbDeleteAccount,
 } from '@/lib/db/accounts';
 import { cachedGetAccounts, cachedGetAccountById, cachedGetLatestSnapshotsByEntity } from '@/lib/db/cached';
-import { describeCashBalance, type CashBalance } from '@/lib/wealth-assembly';
+import { describeCashBalance } from '@/lib/wealth-assembly';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import { yearMonthSchema } from '@/lib/schemas/id.schema';
-import type { ApiResponse, FinancialAccount, Deleted } from '@/types';
+import type { ApiResponse, CashAccountDetail, FinancialAccount, Deleted } from '@/types';
 
 const accountHorizonSchema = z.union([
   z.literal(-1),
@@ -56,18 +56,19 @@ export async function getAccounts(): Promise<ApiResponse<FinancialAccount[]>> {
   }
 }
 
-/** Every cash account's current balance and where it comes from, by account id. */
-export async function getCashBalances(): Promise<ApiResponse<Record<string, CashBalance>>> {
+/** The list and the balance behind each row are returned together. */
+export async function getCashAccountDetails(...args: unknown[]): Promise<ApiResponse<CashAccountDetail[]>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
+    if (!z.tuple([]).safeParse(args).success) return { success: false, error: 'Invalid request' };
     const [accounts, snapshots] = await Promise.all([
       cachedGetAccounts(session.user.id),
       cachedGetLatestSnapshotsByEntity(session.user.id),
     ]);
-    return { success: true, data: Object.fromEntries(accounts.map((a) => [a.id, describeCashBalance(a, snapshots)])) };
+    return { success: true, data: accounts.map(a => ({ ...a, balance: describeCashBalance(a, snapshots) })) };
   } catch (error) {
     console.error('Get cash balances error:', error);
     return { success: false, error: 'Failed to fetch balances' };

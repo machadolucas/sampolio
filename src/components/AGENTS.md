@@ -119,7 +119,7 @@ Shared UI components:
 - `jiggle-reorder.tsx` — shared iOS-style jiggle-mode reorder primitive (`useJiggleReorder` hook + `JiggleModeBar` pill); long-press → mode, drag/arrow-keys reorder; wobble on `[data-jiggle-inner]`, drag on `[data-jiggle-item]`; pure math in `src/lib/reorder-utils.ts`. Used by /split (group list), /bank (account-picker), and Settings → General (`settings/mobile-nav-card.tsx` bottom-nav tab preview). See `docs/architecture.md` §17 Motion guidance.
 - `user-avatar.tsx` — `<UserAvatar>`: renders a user's avatar image (from `/api/avatars/[userId]`) or initials on a deterministic `getAvatarColor` hsl hash (`src/lib/avatar-utils.ts`), with `contrastTextColor` (`src/lib/color-contrast.ts`) selecting a readable foreground. Profiles resolved via the `useUserProfiles` hook (`src/lib/hooks/use-user-profiles.ts`, module cache + inflight dedup).
 - `avatar-editor-dialog.tsx` — `AvatarEditorDialog`: drop/paste/browse → EXIF-normalized ≤2048px source → `react-easy-crop` round crop + zoom (lazy-loaded dependency) → 256×256 WebP q0.85 (JPEG fallback), saved via `updateMyAvatar` / admin `updateUser`.
-- `entity-list-drawer.tsx` — Slide-in drawer showing lists of entities by type (cash, investments, receivables, debts) with inline create/edit/archive forms. Receivables show the balance source, a direct Record repayment action and a retryable history read through `getReceivableDetails`.
+- `entity-list-drawer.tsx` — Slide-in drawer showing lists of entities by type (cash, investments, receivables, debts) with inline create/edit/archive forms. Each category loads in one request. A failed refresh keeps the previous list and offers Retry. Receivables show the balance source and a direct Record repayment action. `Sheet` takes `suspended` while a sibling form is open to keep the controls underneath inert.
 - `entity-modal-router.tsx` — Routes entity types to the correct create/edit form
 - `kpi-tile.tsx` — `KpiTile`: the shared KPI card with an optional `HelpHint`. The amount scales to the card width using its formatted or masked text. `AmountGroups` keeps the sign with the first digits and permits breaks between thousands groups. Changes below one currency unit render as muted "unchanged" when a change label is present.
 - `alert-banner.tsx` — `AlertBanner`: shared reminder/attention banner (check-in, Euribor, bank consent, budget warnings) with optional action button and dismiss
@@ -127,7 +127,7 @@ Shared UI components:
 - `load-error.tsx` — `LoadError`: "Couldn't load …" + Retry for a failed read (never the empty state); `stale` when older data stays on screen
 - `saved-number.tsx` — `SavedNumber`: number setting that saves once per finished edit, not per digit
 - `empty-state.tsx` — `EmptyState`: shared icon + title + body + action block for empty lists
-- `debt-progress-card.tsx` — Compact debt payoff progress card (uses `getDebtPayoffInfo` from `lib/debt-utils.ts`). "% paid" is measured against `getDebtOriginalPrincipal` (the max of `initialPrincipal`, `Debt.originalPrincipal` — captured before the first check-in overwrites `initialPrincipal` — and the debt's snapshot balances), with "remaining" read at the current month (`currentMonth`), not the last amortization row.
+- `debt-progress-card.tsx` — Compact debt payoff progress card (uses `getDebtPayoffInfo` from `lib/debt-utils.ts`). "% paid" is measured against `getDebtOriginalPrincipal` (the max of `initialPrincipal`, `Debt.originalPrincipal` — captured before the first check-in overwrites `initialPrincipal` — and the debt's snapshot balances), with "remaining" projected at the end of `currentMonth`. A positive balance caps the displayed percentage at 99.9%. Simple mode computes schedules for visible debts, Advanced for the expanded debt.
 - `status-hero-card.tsx` — `StatusHeroCard` props `{ userName, summary: HeroSummary | null, currency }`; `summary` comes from `deriveHeroSummary` (`src/lib/overview-hero.ts`); money strings are built at render time so demo masking applies (see the Overview `AGENTS.md`)
 - `form-primitives.tsx` — Shared form field building blocks (`MonthPicker` takes an `inputId` so a `<label htmlFor>` can target it; `HelpTip`, `ItemCard`, `SubEntityList`)
 - `delayed-loading.tsx` — `DelayedSpinner` / `DelayedSkeleton`: loading indicators that appear only after ~300ms (via `useDelayedFlag` in `lib/hooks/use-delayed-flag.ts`), so fast loads never flash a spinner
@@ -152,7 +152,7 @@ Rule: a shared component that calls a mutating server action announces success i
 after its cache barrier (`docs/architecture.md` §13). Return the refetch promise
 from subscriptions so changes during a read queue another round. Guard initial
 and manually triggered reads against stale responses; preserve loaded content
-and form drafts. `EntityListDrawer` refreshes only its visible list, not open forms.
+and form drafts. `EntityListDrawer` refreshes the list underneath the form and keeps the row captured at edit time in the form.
 
 `CheckinNotifier` in the same layout uses the shared session and opts into
 foreground checks only for accounts with reminders and browser notifications

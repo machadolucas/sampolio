@@ -13,14 +13,13 @@ import {
   InvestmentContributionError,
 } from '@/lib/db/investments';
 import {
-  cachedGetInvestmentAccounts,
+  cachedGetInvestmentsWithContributions,
   cachedGetInvestmentAccountById,
-  cachedGetContributions,
 } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
-import type { ApiResponse, InvestmentAccount, InvestmentContribution, Deleted } from '@/types';
+import type { ApiResponse, InvestmentAccount, InvestmentDetail, InvestmentContribution, Deleted } from '@/types';
 
 const createInvestmentSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -68,18 +67,15 @@ const contributionClearableFields = [
 // INVESTMENT ACCOUNTS ACTIONS
 // ============================================================
 
-export async function getInvestmentAccounts(): Promise<ApiResponse<InvestmentAccount[]>> {
+export async function getInvestmentDetails(...args: unknown[]): Promise<ApiResponse<InvestmentDetail[]>> {
   try {
     const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: 'Unauthorized' };
-    }
-
-    const investments = await cachedGetInvestmentAccounts(session.user.id);
-    return { success: true, data: investments };
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    if (!z.tuple([]).safeParse(args).success) return { success: false, error: 'Invalid request' };
+    return { success: true, data: await cachedGetInvestmentsWithContributions(session.user.id) };
   } catch (error) {
-    console.error('Get investment accounts error:', error);
-    return { success: false, error: 'Failed to fetch investment accounts' };
+    console.error('Get investment details error:', error);
+    return { success: false, error: 'Failed to load investments and contributions.' };
   }
 }
 
@@ -175,23 +171,6 @@ export async function deleteInvestmentAccount(investmentId: string): Promise<Api
 // ============================================================
 // CONTRIBUTIONS ACTIONS
 // ============================================================
-
-export async function getContributions(
-  investmentId: string
-): Promise<ApiResponse<InvestmentContribution[]>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: 'Unauthorized' };
-    }
-
-    const contributions = await cachedGetContributions(session.user.id, investmentId);
-    return { success: true, data: contributions };
-  } catch (error) {
-    console.error('Get contributions error:', error);
-    return { success: false, error: 'Failed to fetch contributions' };
-  }
-}
 
 export async function createContribution(
   investmentId: string,

@@ -118,18 +118,18 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `spending.ts` | `getSpendingData`, `getSubscriptions`, `categorizeTransaction`, `removeMerchantRule` ([spending.md](spending.md)) |
 | `split-page.ts` | `getSplitListData`, `getSplitGroupPage` |
 | `undo.ts` | `undoDelete`, `getRecentlyDeleted` (§6, Undo) |
-| `accounts.ts` | `getAccounts`, `getAccountById`, `createAccount`, `updateAccount`, `deleteAccount` |
+| `accounts.ts` | `getAccounts`, `getCashAccountDetails`, `getAccountById`, `createAccount`, `updateAccount`, `deleteAccount` |
 | `admin.ts` | `getUsers` (rows carry `passkeyCount`), `getUserById`, `createUser`, `updateUser` (incl. optional `avatarDataUri`; deactivation and password reset revoke sessions, keep passkeys), `deleteUser` (soft delete), `listUserPasskeys`, `removeUserPasskeys`, `getSettings`, `updateSettings`, `revalidateAllCaches` |
 | `app-info.ts` | `getSettingsData` (authenticated preferences for Settings, app version and Home Assistant configuration flag) |
 | `auth.ts` | `signUp` (`auth.api.signUpEmail`; signs the user in), `checkSignupEnabled` |
 | `bank.ts` | `getBankFeatureStatus`, `getBankConnections`, `listBankAspsps`, `startBankConnection`, `reconnectBankConnection`, `refreshBankConnection`, `disconnectBankConnection`, `updateBankAccountLink`, `getBankConnectionsNeedingAttention`, `getCardLiabilities`, `getHomeBankGlance`, `getCardStatementBreakdownForAccount`, `getBankSyncRuns`, `getBankConnection` |
 | `dashboard-data.ts` | `getOverviewData`, `getHomeData`, `getGoalsPageData` — page-level aggregate **reads** (auth once, Zod-validated empty args, parallel server-side fan-out over cached readers, one `ApiResponse`; no cache tags of their own) — see [`src/lib/actions/AGENTS.md`](../src/lib/actions/AGENTS.md) |
 | `budgets.ts` | `getBudgets`, `getBudgetById`, `createBudget`, `updateBudget`, `deleteBudget`, `confirmBudget`, `unconfirmBudget`, `addBudgetLine`, `updateBudgetLine`, `deleteBudgetLine`, `addBudgetFundingSource`, `updateBudgetFundingSource`, `deleteBudgetFundingSource`, `addBudgetExpenseEntry`, `addTransactionToBudget`, `updateBudgetExpenseEntry`, `deleteBudgetExpenseEntry` |
-| `debts.ts` | `getDebts`, `getDebtById`, `createDebt`, `updateDebt`, `deleteDebt`, `getReferenceRates`, `setReferenceRate`, `deleteReferenceRate`, `getExtraPayments`, `createExtraPayment`, `deleteExtraPayment` |
+| `debts.ts` | `getDebtDetails`, `getDebtById`, `createDebt`, `updateDebt`, `deleteDebt`, `setReferenceRate`, `deleteReferenceRate`, `createExtraPayment`, `deleteExtraPayment` |
 | `data-transfer.ts` | `exportUserData`, `importUserData` (Settings personal JSON, `EXPORT_VERSION` 3). The [Settings guide](../src/app/(dashboard)/settings/AGENTS.md) covers restore scope. The [DB guide](../src/lib/db/AGENTS.md) covers atomic reconciliation conflict checks. |
 | `euribor.ts` | `fetchCurrentEuribor12m` (ECB Data Portal fetch, in-memory TTL cache, graceful failure; prefills the mortgage rate-update dialog) |
 | `goals.ts` | `getGoals`, `getGoalById`, `createGoal`, `updateGoal`, `deleteGoal`, `addToGoal`, `recordGoalMilestone` |
-| `investments.ts` | `getInvestmentAccounts`, `getInvestmentAccountById`, `createInvestmentAccount`, `updateInvestmentAccount`, `deleteInvestmentAccount`, `getContributions`, `createContribution`, `updateContribution`, `deleteContribution` |
+| `investments.ts` | `getInvestmentDetails`, `getInvestmentAccountById`, `createInvestmentAccount`, `updateInvestmentAccount`, `deleteInvestmentAccount`, `createContribution`, `updateContribution`, `deleteContribution` |
 | `maintenance.ts` | `previewHistoryCompaction`, `compactHistory` |
 | `planned.ts` | `getPlannedItems`, `getPlannedItemById`, `createPlannedItem`, `updatePlannedItem`, `deletePlannedItem`, `upsertRecurringItemOccurrenceOverride`, `deleteRecurringItemOccurrenceOverride` |
 | `projection.ts` | `getProjection` (Zod-validated id + filters; logic in `computeAccountProjection`, `src/lib/account-projection.ts`) |
@@ -257,7 +257,8 @@ Every wrapper tags `all-data` plus a specific tag; mutations import `updateTag` 
 - `users`, `app-settings`, `all-data` (admin "revalidate all")
 
 Batch wrappers (`cachedGetAccountProjectionData`, `cachedGetWealthData`, the mortgage-inputs
-batch, `cachedGetLatestSnapshotsByEntity` — latest snapshot per `"{entityType}:{entityId}"`
+batch, `cachedGetInvestmentsWithContributions`, `cachedGetDebtsWithDetails`,
+`cachedGetLatestSnapshotsByEntity` — latest snapshot per `"{entityType}:{entityId}"`
 from one read) fetch a page's whole dataset in one cached call with the union of tags. Child
 mutations (investment contributions, debt reference rates and extra payments) also invalidate
 their parent collection tag (`user:{userId}:investments` / `:debts`), because the batch wrappers

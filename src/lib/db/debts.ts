@@ -7,7 +7,7 @@ import type {
   UpdateDebtRequest,
 } from '@/types';
 import { assertSafeId } from './encryption';
-import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { getDoc, inTx, listDocs, listRows, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
 import { debt as debtTable, debtExtraPayment, debtReferenceRate } from './sqlite/schema';
 
@@ -23,20 +23,39 @@ const childKey = (userId: string, debtId: string, id: string) => ({
   ...childScope(userId, debtId),
   id: assertSafeId(id),
 });
+const byRateMonth = (a: DebtReferenceRate, b: DebtReferenceRate) => a.yearMonth.localeCompare(b.yearMonth);
+const byPaymentDate = (a: DebtExtraPayment, b: DebtExtraPayment) => a.date.localeCompare(b.date);
 
 function readReferenceRates(userId: string, debtId: string): DebtReferenceRate[] {
   const rates = listDocs<DebtReferenceRate>(debtReferenceRate, childScope(userId, debtId));
-  return rates.sort((a, b) => a.yearMonth.localeCompare(b.yearMonth));
+  return rates.sort(byRateMonth);
 }
 
 // ============================================================
 // DEBTS CRUD
 // ============================================================
 
-export async function getDebts(userId: string): Promise<Debt[]> {
-  const debts = listDocs<Debt>(debtTable, { userId: assertSafeId(userId, 'userId') });
+function readDebtRows(scope: { userId: string }) {
+  return listRows<Debt>(debtTable, scope)
+    .sort((a, b) => new Date(b.doc.createdAt).getTime() - new Date(a.doc.createdAt).getTime());
+}
 
-  return debts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+export async function getDebts(userId: string): Promise<Debt[]> {
+  return readDebtRows({ userId: assertSafeId(userId, 'userId') }).map(({ doc }) => doc);
+}
+
+export async function getDebtsWithDetails(userId: string) {
+  const scope = { userId: assertSafeId(userId, 'userId') };
+  const debts = readDebtRows(scope);
+  if (!debts.length) return [];
+
+  const ratesByDebt = Map.groupBy(listRows<DebtReferenceRate>(debtReferenceRate, scope), row => row.keys.debtId);
+  const paymentsByDebt = Map.groupBy(listRows<DebtExtraPayment>(debtExtraPayment, scope), row => row.keys.debtId);
+  return debts.map(({ doc, keys }) => ({
+    ...doc,
+    referenceRates: (ratesByDebt.get(keys.id) ?? []).map(row => row.doc).sort(byRateMonth),
+    extraPayments: (paymentsByDebt.get(keys.id) ?? []).map(row => row.doc).sort(byPaymentDate),
+  }));
 }
 
 export async function getDebtById(userId: string, debtId: string): Promise<Debt | null> {
@@ -167,7 +186,7 @@ export async function deleteReferenceRate(
 export async function getExtraPayments(userId: string, debtId: string): Promise<DebtExtraPayment[]> {
   const payments = listDocs<DebtExtraPayment>(debtExtraPayment, childScope(userId, debtId));
 
-  return payments.sort((a, b) => a.date.localeCompare(b.date));
+  return payments.sort(byPaymentDate);
 }
 
 export async function createExtraPayment(

@@ -158,6 +158,8 @@ export async function cachedGetAccounts(userId: string) {
 }
 ```
 
+`getInvestmentsWithContributions` and `getDebtsWithDetails` read each table at most once per user, including archived parents. They group child rows by the stored SQL parent key. Their cached wrappers and the wealth batch use the parent collection tags.
+
 `cachedGetWealthData` and the receivable balance readers pass the current month into
 the cache key and include the reconciliation and receivables tags. In `receivables.ts`,
 `readPortfolio` groups payments and check-ins by parent in one read per table.

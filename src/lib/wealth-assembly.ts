@@ -19,6 +19,7 @@ import { snapshotEntityKey } from '@/lib/latest-snapshots';
 import type { MortgageProjectionInputsResult } from '@/lib/actions/shared-mortgages';
 import type {
   BalanceSnapshot,
+  CashBalance,
   Budget,
   CardLiability,
   Debt,
@@ -159,14 +160,6 @@ export function assembleWealthProjection(
  */
 export function currentCashBalances(inputs: Pick<WealthInputs, 'accounts' | 'latestSnapshots'>): Map<string, number> {
   return new Map(inputs.accounts.map((a) => [a.id, describeCashBalance(a, inputs.latestSnapshots).amount] as [string, number]));
-}
-
-export interface CashBalance {
-  amount: number;
-  /** Where the number comes from, for "From your bank, 24.12.2026" style captions. */
-  source: 'bank' | 'check-in' | 'starting';
-  /** 'YYYY-MM-DD' for a bank balance, 'YYYY-MM' otherwise. */
-  asOf: string;
 }
 
 /** One cash account's current balance and its origin. */

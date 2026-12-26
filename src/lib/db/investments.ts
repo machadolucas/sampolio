@@ -9,7 +9,7 @@ import type {
   UpdateInvestmentContributionRequest,
 } from '@/types';
 import { assertSafeId } from './encryption';
-import { getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { getDoc, inTx, listDocs, listRows, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
 import { investment as investmentTable, investmentContribution } from './sqlite/schema';
 
@@ -25,6 +25,8 @@ const contributionKey = (userId: string, investmentId: string, contributionId: s
   ...contributionScope(userId, investmentId),
   id: assertSafeId(contributionId),
 });
+const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) =>
+  new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
 
 export class InvestmentContributionError extends Error {}
 
@@ -71,10 +73,26 @@ function validateContributionSchedule(
 // INVESTMENT ACCOUNTS CRUD
 // ============================================================
 
-export async function getInvestmentAccounts(userId: string): Promise<InvestmentAccount[]> {
-  const investments = listDocs<InvestmentAccount>(investmentTable, { userId: assertSafeId(userId, 'userId') });
+function readInvestmentRows(scope: { userId: string }) {
+  return listRows<InvestmentAccount>(investmentTable, scope).sort((a, b) => newestFirst(a.doc, b.doc));
+}
 
-  return investments.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+export async function getInvestmentAccounts(userId: string): Promise<InvestmentAccount[]> {
+  return readInvestmentRows({ userId: assertSafeId(userId, 'userId') }).map(({ doc }) => doc);
+}
+
+export async function getInvestmentsWithContributions(userId: string) {
+  const scope = { userId: assertSafeId(userId, 'userId') };
+  const investments = readInvestmentRows(scope);
+  if (!investments.length) return [];
+
+  const contributionsByInvestment = Map.groupBy(
+    listRows<InvestmentContribution>(investmentContribution, scope), row => row.keys.investmentId,
+  );
+  return investments.map(({ doc, keys }) => ({
+    ...doc,
+    contributions: (contributionsByInvestment.get(keys.id) ?? []).map(row => row.doc).sort(newestFirst),
+  }));
 }
 
 export async function getInvestmentAccountById(
@@ -152,7 +170,7 @@ export async function getContributions(
     contributionScope(userId, investmentId)
   );
 
-  return contributions.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  return contributions.sort(newestFirst);
 }
 
 export async function getContributionById(

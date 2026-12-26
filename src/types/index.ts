@@ -142,6 +142,18 @@ export interface FinancialAccount {
   updatedAt: string;
 }
 
+export interface CashBalance {
+  amount: number;
+  /** Where the number comes from, for "From your bank, 24.12.2026" style captions. */
+  source: 'bank' | 'check-in' | 'starting';
+  /** 'YYYY-MM-DD' for a bank balance, 'YYYY-MM' otherwise. */
+  asOf: string;
+}
+
+export interface CashAccountDetail extends FinancialAccount {
+  balance: CashBalance;
+}
+
 export interface RecurringItem {
   id: string;
   accountId: string;
@@ -571,6 +583,10 @@ export interface InvestmentAccount {
   updatedAt: string;
 }
 
+export interface InvestmentDetail extends InvestmentAccount {
+  contributions: InvestmentContribution[];
+}
+
 export interface InvestmentContribution {
   id: string;
   investmentAccountId: string;
@@ -658,6 +674,14 @@ export interface Debt {
   endDate?: YearMonth; // When debt will be fully paid
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DebtDetail extends Debt {
+  referenceRates: DebtReferenceRate[];
+  extraPayments: DebtExtraPayment[];
+  latestSnapshot: BalanceSnapshot | null;
+  /** Includes older snapshots for debts without a recorded original principal. */
+  principalBase: number;
 }
 
 export interface DebtReferenceRate {

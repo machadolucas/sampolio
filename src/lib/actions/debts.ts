@@ -13,13 +13,14 @@ import {
   deleteExtraPayment as dbDeleteExtraPayment,
 } from '@/lib/db/debts';
 import {
-  cachedGetDebts,
+  cachedGetDebtsWithDetails,
   cachedGetDebtById,
-  cachedGetReferenceRates,
-  cachedGetExtraPayments,
+  cachedGetBalanceSnapshots,
 } from '@/lib/db/cached';
+import { getDebtOriginalPrincipal } from '@/lib/debt-utils';
+import { latestSnapshotsByEntity, snapshotEntityKey } from '@/lib/latest-snapshots';
 import { updateTag } from '@/lib/cache-tags';
-import type { ApiResponse, Debt, DebtReferenceRate, DebtExtraPayment, Deleted } from '@/types';
+import type { ApiResponse, Debt, DebtDetail, DebtReferenceRate, DebtExtraPayment, Deleted } from '@/types';
 
 const createDebtSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -50,18 +51,29 @@ const updateDebtSchema = createDebtSchema.partial().extend({
 // DEBTS ACTIONS
 // ============================================================
 
-export async function getDebts(): Promise<ApiResponse<Debt[]>> {
+export async function getDebtDetails(...args: unknown[]): Promise<ApiResponse<DebtDetail[]>> {
   try {
     const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: 'Unauthorized' };
-    }
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    if (!z.tuple([]).safeParse(args).success) return { success: false, error: 'Invalid request' };
 
-    const debts = await cachedGetDebts(session.user.id);
-    return { success: true, data: debts };
+    const [debts, snapshots] = await Promise.all([
+      cachedGetDebtsWithDetails(session.user.id),
+      cachedGetBalanceSnapshots(session.user.id),
+    ]);
+    // Keep historical openings on the server. Progress needs the latest anchor
+    // and the best known principal, which may come from an older check-in.
+    const history = snapshots.filter(s => s.entityType === 'debt');
+    const latest = latestSnapshotsByEntity(history);
+    const byDebt = Map.groupBy(history, s => s.entityId);
+    return { success: true, data: debts.map(debt => ({
+      ...debt,
+      latestSnapshot: latest[snapshotEntityKey('debt', debt.id)] ?? null,
+      principalBase: getDebtOriginalPrincipal(debt, byDebt.get(debt.id)),
+    })) };
   } catch (error) {
-    console.error('Get debts error:', error);
-    return { success: false, error: 'Failed to fetch debts' };
+    console.error('Get debt details error:', error);
+    return { success: false, error: 'Failed to load debts and payments.' };
   }
 }
 
@@ -155,21 +167,6 @@ export async function deleteDebt(debtId: string): Promise<ApiResponse<Deleted>> 
 // REFERENCE RATES ACTIONS
 // ============================================================
 
-export async function getReferenceRates(debtId: string): Promise<ApiResponse<DebtReferenceRate[]>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: 'Unauthorized' };
-    }
-
-    const rates = await cachedGetReferenceRates(session.user.id, debtId);
-    return { success: true, data: rates };
-  } catch (error) {
-    console.error('Get reference rates error:', error);
-    return { success: false, error: 'Failed to fetch reference rates' };
-  }
-}
-
 export async function setReferenceRate(
   debtId: string,
   yearMonth: string,
@@ -216,21 +213,6 @@ export async function deleteReferenceRate(
 // ============================================================
 // EXTRA PAYMENTS ACTIONS
 // ============================================================
-
-export async function getExtraPayments(debtId: string): Promise<ApiResponse<DebtExtraPayment[]>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: 'Unauthorized' };
-    }
-
-    const payments = await cachedGetExtraPayments(session.user.id, debtId);
-    return { success: true, data: payments };
-  } catch (error) {
-    console.error('Get extra payments error:', error);
-    return { success: false, error: 'Failed to fetch extra payments' };
-  }
-}
 
 export async function createExtraPayment(
   debtId: string,

@@ -647,7 +647,7 @@ export default function OverviewPage() {
                 onClose={() => setEntityDrawer(prev => ({ ...prev, visible: false }))}
                 // Through AppLayout so its shared account list (Cashflow's
                 // source) refreshes too; it then calls fetchData.
-                onRefresh={appContext ? appContext.refreshData : fetchData}
+                onRefresh={appContext?.refreshData}
             />
             )}
 

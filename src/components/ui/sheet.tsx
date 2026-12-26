@@ -15,6 +15,7 @@ export function Sidebar({
   dismissable = true,
   showCloseIcon = true,
   modal = true,
+  suspended = false,
 }: {
   visible: boolean;
   onHide: () => void;
@@ -27,6 +28,8 @@ export function Sidebar({
   showCloseIcon?: boolean;
   blockScroll?: boolean;
   modal?: boolean;
+  /** A sibling dialog is editing an item in this sheet. */
+  suspended?: boolean;
 }) {
   return (
     <Primitive.Root
@@ -34,7 +37,7 @@ export function Sidebar({
       modal={modal}
       onOpenChange={(open, details) => {
         if (!open) {
-          if (details.reason === 'outside-press' && !dismissable) {
+          if (suspended || (details.reason === 'outside-press' && !dismissable)) {
             details.cancel();
             return;
           }
@@ -46,8 +49,9 @@ export function Sidebar({
         <Primitive.Backdrop className="ui-backdrop" />
         <Primitive.Popup
           aria-describedby={undefined}
+          inert={suspended || undefined}
           className={cn('ui-sheet', `ui-sheet-${position}`, className)}
-          style={style}
+          style={suspended ? { ...style, zIndex: 80 } : style}
         >
           <header className="ui-dialog-header">
             <Primitive.Title className="flex-1 font-semibold">

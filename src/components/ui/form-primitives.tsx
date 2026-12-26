@@ -89,6 +89,7 @@ export function ItemCard({
   onExpand,
   isExpanded,
   expandLabel,
+  expandedSectionId,
 }: {
   name: string;
   subtitle: string;
@@ -103,6 +104,7 @@ export function ItemCard({
   onExpand?: () => void;
   isExpanded?: boolean;
   expandLabel?: string;
+  expandedSectionId?: string;
 }) {
   return (
     <div className="p-3 rounded-lg surface-ground">
@@ -169,9 +171,8 @@ export function ItemCard({
             size="small"
             tooltip={isExpanded ? `Hide ${expandLabel}` : `Show ${expandLabel}`}
             tooltipOptions={{ position: 'top' }}
-            aria-label={
-              isExpanded ? `Hide ${expandLabel}` : `Show ${expandLabel}`
-            }
+            aria-label={`${isExpanded ? 'Hide' : 'Show'} ${expandLabel} for ${name}`}
+            aria-controls={isExpanded ? expandedSectionId : undefined}
             aria-expanded={isExpanded}
             onClick={onExpand}
             className="ml-auto"

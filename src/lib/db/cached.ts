@@ -58,9 +58,10 @@ import { getTaxedIncomes, getTaxedIncomeById } from './taxed-income';
 import {
   getInvestmentAccounts,
   getInvestmentAccountById,
+  getInvestmentsWithContributions,
   getContributions,
 } from './investments';
-import { getDebts, getDebtById, getReferenceRates, getExtraPayments } from './debts';
+import { getDebts, getDebtById, getDebtsWithDetails, getReferenceRates, getExtraPayments } from './debts';
 import {
   getMortgageById as dbGetMortgageById,
   getMortgagesForUser as dbGetMortgagesForUser,
@@ -258,6 +259,13 @@ export async function cachedGetInvestmentAccounts(userId: string): Promise<Inves
   return getInvestmentAccounts(userId);
 }
 
+export async function cachedGetInvestmentsWithContributions(userId: string) {
+  'use cache';
+  cacheTag('all-data', `user:${userId}`, `user:${userId}:investments`);
+  cacheLife('indefinite');
+  return getInvestmentsWithContributions(userId);
+}
+
 export async function cachedGetInvestmentAccountById(
   userId: string,
   investmentId: string
@@ -291,6 +299,13 @@ export async function cachedGetDebts(userId: string): Promise<Debt[]> {
   cacheTag('all-data', `user:${userId}`, `user:${userId}:debts`);
   cacheLife('indefinite');
   return getDebts(userId);
+}
+
+export async function cachedGetDebtsWithDetails(userId: string) {
+  'use cache';
+  cacheTag('all-data', `user:${userId}`, `user:${userId}:debts`);
+  cacheLife('indefinite');
+  return getDebtsWithDetails(userId);
 }
 
 export async function cachedGetDebtById(
@@ -879,34 +894,10 @@ async function wealthDataAt(userId: string, month: YearMonth): Promise<{
   );
   cacheLife('indefinite');
 
-  const [rawInvestments, rawDebts, receivables] = await Promise.all([
-    getInvestmentAccounts(userId),
-    getDebts(userId),
+  const [investments, debts, receivables] = await Promise.all([
+    getInvestmentsWithContributions(userId),
+    getDebtsWithDetails(userId),
     getReceivablesWithRepayments(userId, month),
   ]);
-
-  // Fetch nested data in parallel
-  const [investmentDetails, debtDetails] = await Promise.all([
-    Promise.all(
-      rawInvestments.map(async (inv) => ({
-        ...inv,
-        contributions: await getContributions(userId, inv.id),
-      }))
-    ),
-    Promise.all(
-      rawDebts.map(async (debt) => {
-        const [referenceRates, extraPayments] = await Promise.all([
-          getReferenceRates(userId, debt.id),
-          getExtraPayments(userId, debt.id),
-        ]);
-        return { ...debt, referenceRates, extraPayments };
-      })
-    ),
-  ]);
-
-  return {
-    investments: investmentDetails,
-    debts: debtDetails,
-    receivables,
-  };
+  return { investments, debts, receivables };
 }

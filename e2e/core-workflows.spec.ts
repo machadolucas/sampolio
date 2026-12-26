@@ -610,6 +610,34 @@ test('Overview Add shortcuts open only the requested form and protect a draft', 
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
 });
 
+test('a cash account draft blocks the underlying list and returns to it after Cancel', async ({ page }) => {
+  await page.goto('/overview');
+  await page.getByRole('button', { name: 'Cash: view details', exact: true }).click();
+  const list = page.getByRole('dialog', { name: 'Cash Accounts', exact: true });
+  const open = list.getByRole('button', { name: 'Edit Everyday account', exact: true });
+  await open.click();
+  const form = page.getByRole('dialog', { name: 'Edit Account', exact: true });
+  const input = form.getByLabel('Account Name');
+  await input.focus();
+  await input.press('End');
+  await input.pressSequentially(' draft');
+  await expect(input).toHaveValue('Everyday account draft');
+  const close = page.locator('.ui-sheet button[aria-label="Close panel"]');
+  const bounds = await close.boundingBox();
+  expect(bounds).toBeTruthy();
+  const point = { x: bounds!.x + bounds!.width / 2, y: bounds!.y + bounds!.height / 2 };
+  expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ui-sheet'), point)).toBe(false);
+  if (test.info().project.name === 'desktop') await page.mouse.click(point.x, point.y);
+  await expect(input).toHaveValue('Everyday account draft');
+  await page.keyboard.press('Escape');
+  const confirm = page.getByRole('alertdialog', { name: 'Discard your changes?' });
+  await confirm.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(input).toHaveValue('Everyday account draft');
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  await expect(open).toBeVisible();
+  await expect(open).toBeFocused();
+});
+
 test('cash accounts preserve a custom end month through reload', async ({ page }) => {
   await page.goto('/overview');
   const open = page.getByRole('button', { name: 'Cash: view details', exact: true });
@@ -635,6 +663,42 @@ test('cash accounts preserve a custom end month through reload', async ({ page }
   await edit.getByRole('button', { name: 'Cancel' }).click();
   await list.getByRole('button', { name: `Delete ${title}` }).click();
   await page.getByRole('alertdialog', { name: `Delete ${title}?` }).getByRole('button', { name: 'Delete' }).click();
+  await expect(list.getByText(title)).toHaveCount(0);
+});
+
+test('debt details label projections and retain payment notes without overflowing', async ({ page }) => {
+  await page.goto('/overview');
+  const title = 'Synthetic-' + 'long'.repeat(13);
+  const button = page.getByRole('button', { name: 'Debts: view details', exact: true });
+  await button.click();
+  const list = page.getByRole('dialog', { name: 'Debts', exact: true });
+  await list.getByRole('button', { name: 'Add', exact: true }).click();
+  const form = page.getByRole('dialog', { name: 'New Debt' });
+  await form.getByLabel('Name', { exact: true }).fill(title);
+  await form.getByLabel('Initial Principal', { exact: true }).fill('1000');
+  await form.getByLabel('Monthly Payment', { exact: true }).fill('100');
+  await form.getByRole('button', { name: 'Create Debt' }).click();
+  const expand = list.getByRole('button', { name: `Show Details for ${title}` });
+  await expand.click();
+  const progress = list.getByRole('progressbar', { name: /Projected at the end of/ });
+  await expect(progress).toHaveAttribute('aria-valuenow', '10');
+  await expect(list).toContainText('Estimated payoff');
+  await list.getByRole('button', { name: 'Add Payment' }).click();
+  const payment = page.getByRole('dialog', { name: 'Add Extra Payment' });
+  await payment.getByLabel('Amount', { exact: true }).fill('50');
+  await payment.getByLabel('Description (optional)').fill('Extra instalment');
+  await payment.getByRole('button', { name: 'Add Payment' }).click();
+  await expect(progress).toHaveAttribute('aria-valuenow', '15');
+  await page.reload();
+  await button.click();
+  await expand.click();
+  await expect(progress).toHaveAttribute('aria-valuenow', '15');
+  await expect(list).toContainText('Extra instalment');
+  await expectAccessibleModal(page);
+  expect(await list.locator('.ui-sheet-content').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('debt-progress.png') });
+  await list.getByRole('button', { name: `Delete ${title}`, exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(list.getByText(title)).toHaveCount(0);
 });
 

@@ -23,7 +23,7 @@ Net Worth + Cash render, with a "See all balances" expander revealing the full
 groups. Tile semantics:
 - **Net Worth**: Sum of all assets minus liabilities (includes mortgage equity and **folds in credit-card liabilities**). Its "vs last month" delta (`netWorthChangeSinceLastMonth`, `src/lib/wealth-history.ts`) compares with last month's end in the recorded history, without credit cards on either side (past card debt isn't stored; the label says so), and is hidden when last month is missing or only estimated
 - **Liquid Assets**: Cash + investments
-- **Cash**: Total across all cash accounts — uses each account's latest snapshot balance (bank-sync or check-in) when one exists (`currentCashBalances` in `src/lib/wealth-assembly.ts`), falling back to `startingBalance`. The list behind the tile shows the same balance and where it comes from (`describeCashBalance`, `getCashBalances`)
+- **Cash**: Total across all cash accounts — uses each account's latest snapshot balance (bank-sync or check-in) when one exists (`currentCashBalances` in `src/lib/wealth-assembly.ts`), falling back to `startingBalance`. The list behind the tile shows the same balance and where it comes from (`describeCashBalance`, `getCashAccountDetails`)
 - **Investments**: Total investment valuations
 - **Receivables**: Money owed to the user
 - **Debts**: Outstanding liabilities (shown as negative)
