@@ -32,7 +32,7 @@ import { TransactionToolbar } from "@/components/bank/transaction-toolbar";
 import type { BankPageBudget } from "@/lib/actions/bank-page";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
 import { useReducedMotion } from "@/lib/hooks/use-reduced-motion";
-import { EMPTY_TRANSACTION_FILTERS, filtersForTransaction, hasTransactionFilters, matchesTransaction, type TransactionFilters } from "@/lib/transaction-search";
+import { EMPTY_TRANSACTION_FILTERS, filtersForTransaction, hasTransactionFilters, createTransactionMatcher, type TransactionFilters } from "@/lib/transaction-search";
 import { BankRepaymentDialog } from "@/components/split/bank-repayment-dialog";
 import type { BankSplitMatch } from "@/lib/bank-split-match";
 import type {
@@ -257,7 +257,7 @@ export function BankLedgerTable({
   const filtered = useMemo(
     () =>
       transactions
-        .filter((t) => matchesTransaction(t, filters))
+        .filter(createTransactionMatcher(filters))
         .sort(
           (a, b) =>
             txDisplayDate(b).localeCompare(txDisplayDate(a)) ||

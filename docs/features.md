@@ -1072,7 +1072,10 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
   `dynamic-add` entry: typing "add 12,50 lunch feb" (`src/lib/quick-add-parse.ts`; English
   or Finnish months, comma or point decimals) opens the item form with the values filled in,
   as a one-off when a month is named. From two letters on it also finds the user's own data
-  ([spending.md](spending.md) §3). New pages must add both a `nav-config.tsx` entry and a palette
+  ([spending.md](spending.md) §3). The Base UI dialog keeps keyboard focus inside the palette.
+  Arrows move the selected row into view and Enter in Search opens it. Escape or Close returns
+  focus to the previous control. The Demo command names the action for the current mask state.
+  New pages must add both a `nav-config.tsx` entry and a palette
   command (see root `AGENTS.md`, "Adding things").
 
 ## 8. Playground ("What If?", `/playground`)

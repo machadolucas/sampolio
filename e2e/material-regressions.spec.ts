@@ -13,7 +13,7 @@ function fixture(): {
 } {
   return JSON.parse(readFileSync("test-results/synthetic.json", "utf8"));
 }
-async function command(page: Page) {
+async function command(page: Page, exit = false) {
   await page
     .getByRole("button", { name: /^Search(?: ⌘K)?$/ })
     .filter({ visible: true })
@@ -23,7 +23,7 @@ async function command(page: Page) {
     exact: true,
   });
   await palette.getByRole("combobox").fill("demo");
-  await palette.getByRole("option", { name: /Toggle demo mode/ }).click();
+  await palette.getByRole("option", { name: exit ? /Exit demo mode \(show amounts\)/ : /Toggle demo mode/ }).click();
   await expect(palette).toBeHidden();
 }
 async function noOverflow(page: Page) {
@@ -508,7 +508,7 @@ for (const theme of ["light", "dark"] as const) {
           await page
             .getByRole("menuitem", { name: "Exit demo mode", exact: true })
             .click();
-        } else await command(page);
+        } else await command(page, true);
         await expect
           .poll(async () => await main.innerText())
           .not.toContain("✱✱✱");

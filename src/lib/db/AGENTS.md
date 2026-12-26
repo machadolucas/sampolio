@@ -165,6 +165,9 @@ export async function cachedGetAccounts(userId: string) {
 
 `debts.ts` rechecks the active debt in the write transaction. Variable rates require a matching reviewed entry or a vacant month. Extra payments must match the currency supplied by the action and fall on or after the start month. `updateDebt` protects existing payments against currency changes and later starts that would exclude them.
 
+`cachedGetReceivableIdentities` reads only the parent table and returns id, name and archive
+status for search. It uses the receivables tag and needs no month key or reconciliation tag.
+
 `cachedGetWealthData` and the receivable balance readers pass the current month into
 the cache key and include the reconciliation and receivables tags. In `receivables.ts`,
 `readPortfolio` groups payments and check-ins by parent in one read per table.

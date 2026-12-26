@@ -22,10 +22,13 @@ export function hasTransactionFilters(f: TransactionFilters): boolean {
 
 const fold = (value: string) => value.toLocaleLowerCase('fi-FI').normalize('NFC').replace(/\s+/g, ' ').trim();
 
-/** Every word of `query` appears somewhere in `texts`, in any order and case. */
-export function matchesWords(query: string, texts: readonly (string | undefined)[]): boolean {
-  const haystack = fold(texts.filter(Boolean).join(' '));
-  return fold(query).split(' ').every((word) => haystack.includes(word));
+/** Every query word appears somewhere in the fields, in any order and case. */
+export function createWordMatcher(query: string) {
+  const words = fold(query).split(' ');
+  return (texts: readonly (string | undefined)[]): boolean => {
+    const haystack = fold(texts.filter(Boolean).join(' '));
+    return words.every((word) => haystack.includes(word));
+  };
 }
 
 /** "12,5", "1 234.50 €" → "12.5", "1234.50"; null for anything that isn't just an amount. */
@@ -43,21 +46,33 @@ type Searchable = Pick<
  * Every word must appear somewhere in the shop name, message, note or reference
  * (in any order); a plain amount also matches the sums that start with it.
  */
-export function matchesTransaction(tx: Searchable, f: TransactionFilters): boolean {
-  if (f.direction === 'in' && tx.amount <= 0) return false;
-  if (f.direction === 'out' && tx.amount >= 0) return false;
-  const date = txDisplayDate(tx);
-  if (f.from && date < f.from) return false;
-  if (f.to && date > f.to) return false;
-  const cents = Math.round(Math.abs(tx.amount) * 100);
-  if (f.min !== null && cents < Math.round(f.min * 100)) return false;
-  if (f.max !== null && cents > Math.round(f.max * 100)) return false;
-
+export function createTransactionMatcher(f: TransactionFilters) {
   const query = fold(f.query);
-  if (!query) return true;
   const amount = amountText(query);
-  if (amount && (cents / 100).toFixed(2).startsWith(amount)) return true;
-  return matchesWords(query, [tx.counterpartyName, tx.remittanceInfo, tx.note, tx.referenceNumber?.replace(/\s/g, '')]);
+  const matchesWords = createWordMatcher(query);
+  const minCents = f.min === null ? null : Math.round(f.min * 100);
+  const maxCents = f.max === null ? null : Math.round(f.max * 100);
+
+  return (tx: Searchable): boolean => {
+    if (f.direction === 'in' && tx.amount <= 0) return false;
+    if (f.direction === 'out' && tx.amount >= 0) return false;
+    if (f.from || f.to) {
+      const date = txDisplayDate(tx);
+      if (f.from && date < f.from) return false;
+      if (f.to && date > f.to) return false;
+    }
+    if (amount || minCents !== null || maxCents !== null) {
+      const cents = Math.round(Math.abs(tx.amount) * 100);
+      if (minCents !== null && cents < minCents) return false;
+      if (maxCents !== null && cents > maxCents) return false;
+      if (amount && (cents / 100).toFixed(2).startsWith(amount)) return true;
+    }
+    return !query || matchesWords([tx.counterpartyName, tx.remittanceInfo, tx.note, tx.referenceNumber?.replace(/\s/g, '')]);
+  };
+}
+
+export function matchesTransaction(tx: Searchable, filters: TransactionFilters): boolean {
+  return createTransactionMatcher(filters)(tx);
 }
 
 /** A deep link only clears the independent ledger filters that hide its target. */

@@ -45,19 +45,27 @@ function readOpenings(userId: string) {
     .filter(s => s.entityType === 'receivable');
 }
 
+function readReceivables(userId: string): Receivable[] {
+  return listDocs<Receivable>(receivableTable, { userId: assertSafeId(userId, 'userId') })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export async function getReceivableIdentities(userId: string): Promise<Array<Pick<Receivable, 'id' | 'name' | 'isArchived'>>> {
+  return readReceivables(userId).map(({ id, name, isArchived }) => ({ id, name, isArchived }));
+}
+
 /** One read per table regardless of list size. Never use a stored balance as an opening. */
 function readPortfolio(userId: string, asOf: YearMonth) {
-  const rows = listDocs<Receivable>(receivableTable, { userId: assertSafeId(userId, 'userId') });
+  const rows = readReceivables(userId);
   if (!rows.length) return [];
   const byParent = Map.groupBy(readRepayments(userId), r => r.receivableId);
   const byEntity = Map.groupBy(readOpenings(userId), s => s.entityId);
-  return rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-    .map(row => {
-      const repayments = byParent.get(row.id) ?? [];
-      const snapshots = byEntity.get(row.id) ?? [];
-      const { currentBalance, openingMonth } = receivableBalanceAt(row, repayments, snapshots, asOf);
-      return { receivable: { ...row, currentBalance }, repayments, openingMonth, hasCheckIns: snapshots.length > 0 };
-    });
+  return rows.map(row => {
+    const repayments = byParent.get(row.id) ?? [];
+    const snapshots = byEntity.get(row.id) ?? [];
+    const { currentBalance, openingMonth } = receivableBalanceAt(row, repayments, snapshots, asOf);
+    return { receivable: { ...row, currentBalance }, repayments, openingMonth, hasCheckIns: snapshots.length > 0 };
+  });
 }
 
 export async function getReceivableDetails(userId: string, asOf = getCurrentYearMonth()): Promise<ReceivableDetail[]> {

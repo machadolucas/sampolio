@@ -81,7 +81,7 @@ import {
   sortExpenseRows,
 } from './split-groups';
 import { getCurrentYearMonth } from '@/lib/projection';
-import { getReceivables, getReceivableById, getRepayments, getReceivableDetails, getReceivablesWithRepayments } from './receivables';
+import { getReceivables, getReceivableById, getReceivableIdentities, getRepayments, getReceivableDetails, getReceivablesWithRepayments } from './receivables';
 import { getGoals, getGoalById } from './goals';
 import { getTrips, getTripById } from './trips';
 import { getBudgets, getBudgetById } from './budgets';
@@ -357,6 +357,13 @@ async function receivablesAt(userId: string, month: YearMonth) {
 
 export function cachedGetReceivables(userId: string) {
   return receivablesAt(userId, getCurrentYearMonth());
+}
+
+export async function cachedGetReceivableIdentities(userId: string) {
+  'use cache';
+  cacheTag('all-data', `user:${userId}`, `user:${userId}:receivables`);
+  cacheLife('indefinite');
+  return getReceivableIdentities(userId);
 }
 
 async function receivableAt(userId: string, receivableId: string, month: YearMonth) {

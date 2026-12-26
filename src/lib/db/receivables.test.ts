@@ -13,7 +13,7 @@ import {
 import {
   createRepayment as recordPayment, getReceivableDetails as drawer, updateReceivable as edit,
 } from '@/lib/actions/receivables';
-import { cachedGetWealthData } from './cached';
+import { cachedGetReceivableIdentities, cachedGetWealthData } from './cached';
 
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), tag: vi.fn(), cacheTag: vi.fn() }));
 vi.mock('@/lib/auth', () => ({ auth: mocks.auth }));
@@ -128,4 +128,15 @@ describe('posted receivable balances', () => {
     }
     expect(calculateReceivableProjection(item, [], month, month)[0].endingBalance).toBe(1000);
   });
+});
+
+it('keeps the name-only search read scoped to the owner and the receivables cache tag', async () => {
+  const { id } = await createReceivable('search-owner', loan);
+  await createReceivable('search-other', { ...loan, name: 'Other loan' });
+  await createRepayment('search-owner', id, { date: start, amount: 125 });
+  mocks.cacheTag.mockClear();
+  expect(await cachedGetReceivableIdentities('search-owner')).toEqual([
+    { id, name: loan.name, isArchived: false },
+  ]);
+  expect(mocks.cacheTag).toHaveBeenCalledWith('all-data', 'user:search-owner', 'user:search-owner:receivables');
 });

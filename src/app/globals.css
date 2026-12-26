@@ -1284,6 +1284,24 @@ body:has(.ui-sheet) .ui-select-popup {
   .ui-palette-backdrop {
     z-index: 50;
   }
+  .ui-command-palette {
+    --palette-height: 100dvh;
+    --palette-top: max(calc(env(safe-area-inset-top) + 0.5rem), calc(var(--palette-height) * 0.08));
+    position: fixed;
+    z-index: 51;
+    top: calc(var(--palette-offset, 0px) + var(--palette-top));
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    width: min(36rem, calc(100vw - 1.5rem));
+    max-height: calc(var(--palette-height) - var(--palette-top) - env(safe-area-inset-bottom) - 0.75rem);
+  }
+  @media (min-width: 640px) {
+    .ui-command-palette {
+      --palette-top: max(calc(env(safe-area-inset-top) + 0.5rem), min(12rem, calc(var(--palette-height) * 0.2)));
+    }
+  }
   .mobile-safearea-cap {
     position: fixed;
     inset: 0 0 auto;

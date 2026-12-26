@@ -68,11 +68,23 @@ duplicate check covers all of the user's budgets in the same database transactio
 
 ## 3. Search box
 
-`searchEverything` (`src/lib/actions/search.ts`) looks through items, accounts, investments,
-debts, receivables, goals, budgets, trips, Split groups and expenses, and bank transactions:
-five per kind, twenty in all, newest first. A part that fails is left out. The text is only
-compared: never stored, logged or put in an address (`next.config.ts` also turns off
-`next dev`'s logging of server-action arguments).
+`searchEverything` in `src/lib/actions/search.ts` searches the signed-in user’s cash accounts,
+cashflow items, investments, debts, receivables, goals, budgets, trips, Split groups and
+expenses, and bank transactions. It accepts 2–100 trimmed characters. It allocates up to
+20 slots in rounds across matching sources, then displays each source together. Each
+source contributes up to five results except cashflow items (five per account, ten in all).
+Split expenses and bank transactions use the newest five by display date, with a stable
+key to break ties. `keepNewest` retains only those matches while scanning the history.
+The search and ledger both prepare transaction filters once with `createTransactionMatcher`.
+
+A failed account item read, ledger or Split month leaves other matches available and sets
+`partial`. Logs use fixed source labels. The query stays out of storage, logs and URLs
+(`next.config.ts` disables development logging of server-action arguments).
+
+The [command palette](features.md#7-onboarding-wizard--command-palette) shows only the
+current query’s results. It waits 200 ms after typing and issues at most one data search
+at a time while open. A data-change notification repeats the current search. A failed
+or partial response offers Retry alongside any available commands and matches.
 
 ## 4. Money alerts
 
