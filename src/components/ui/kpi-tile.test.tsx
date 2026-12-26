@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { screen, fireEvent } from '@testing-library/react';
 import { renderWithProviders } from '@/test/render';
 import { formatCurrency } from '@/lib/constants';
+import { setDemoMask } from '@/lib/demo-mode';
 import { KpiTile } from './kpi-tile';
 
 // testing-library's default normalizer collapses NBSP/narrow-NBSP (fi-FI
@@ -12,11 +13,40 @@ const eur = (n: number) => formatCurrency(n, 'EUR').replace(/\s+/g, ' ');
 
 describe('KpiTile', () => {
   it('renders title and formatted value', () => {
-    renderWithProviders(
+    const { container } = renderWithProviders(
       <KpiTile title="Net Worth" value={12345} icon={<span>€</span>} />,
     );
     expect(screen.getByText('Net Worth')).toBeInTheDocument();
-    expect(screen.getByText(eur(12345))).toBeInTheDocument();
+    expect(container.querySelector('[data-slot="kpi-value"]')?.textContent).toBe(formatCurrency(12345, 'EUR'));
+  });
+
+  it('keeps the sign and wide currency together with the first digit group', () => {
+    const { container } = renderWithProviders(
+      <KpiTile title="Mortgage" value={-123456789.12} currency="CHF" change={-123456.78} icon={<span />} />,
+    );
+    const amount = container.querySelector('[data-slot="kpi-value"]');
+    expect(amount?.textContent).toBe(formatCurrency(-123456789.12, 'CHF'));
+    expect(amount?.firstElementChild?.textContent).toMatch(/^−CHF123/);
+    expect(amount?.firstElementChild).toHaveClass('whitespace-nowrap');
+    expect(amount?.querySelectorAll('wbr')).toHaveLength(2);
+
+    const badge = container.querySelector('[data-slot="badge"]');
+    expect(badge?.textContent).toBe(formatCurrency(-123456.78, 'CHF'));
+    expect(badge?.querySelector('wbr')).toBeInTheDocument();
+  });
+
+  it('uses the masked amount for the displayed digit groups in Demo mode', () => {
+    setDemoMask(true);
+    try {
+      const { container } = renderWithProviders(
+        <KpiTile title="Mortgage" value={-123456789.12} currency="CHF" icon={<span />} />,
+      );
+      const amount = container.querySelector('[data-slot="kpi-value"]');
+      expect(amount?.textContent).toBe('−CHF✱✱✱,✱✱');
+      expect(amount?.querySelector('wbr')).not.toBeInTheDocument();
+    } finally {
+      setDemoMask(false);
+    }
   });
 
   it('shows a change badge for a non-zero delta', () => {

@@ -1394,6 +1394,8 @@ export interface WealthProjectionMonth {
   // no double count). Optional / back-compatible.
   cardLiabilitiesTotal?: number;
   cardLiabilitiesBreakdown?: { linkId: string; name: string; outstanding: number }[];
+  // Signed share of Split balances, in currency units. Excluded from liquid net worth.
+  splitNetTotal?: number;
   // Net worth
   netWorth: number;
 }

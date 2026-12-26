@@ -5,16 +5,15 @@ import { Chart } from '@/components/ui/chart';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { useAppContext } from '@/components/layout/app-layout';
 import { ChartExplain, type ReadCue } from '@/components/ui/chart-explain';
-import { describeWealth, describeWealthHistory } from '@/lib/chart-descriptions';
+import { describeWealthForecast, describeWealthHistory } from '@/lib/chart-descriptions';
 import type { WealthHistoryMonth } from '@/lib/wealth-history';
-import { rgb, rgba, computeScopedNetWorth, wealthCategoriesForScope, type WealthScope } from '@/lib/wealth-chart-style';
+import { rgb, rgba, computeScopedNetWorth, wealthCategoriesForScope, WEALTH_SCOPE_TEXT, type WealthScope } from '@/lib/wealth-chart-style';
 import type { WealthProjectionMonth, Currency } from '@/types';
 
 interface NetWorthChartProps {
     data: WealthProjectionMonth[];
     currency: Currency;
     scope: WealthScope;
-    maxMonths?: number;
     /** Recorded month ends before `data`, oldest first; drawn solid, the forecast dashed. */
     history?: WealthHistoryMonth[];
     /** Credit-card debt exists today but was never recorded, so the past omits it. */
@@ -22,36 +21,30 @@ interface NetWorthChartProps {
 }
 
 const ZERO_LINE_LABEL = 'Zero Line';
+const CARD_HISTORY_NOTE = 'Past months exclude credit-card debt because historical card balances were not saved.';
 
 const NO_HISTORY: WealthHistoryMonth[] = [];
 
-export function NetWorthChart({ data, currency, scope, maxMonths = 60, history = NO_HISTORY, historyOmitsCards = false }: NetWorthChartProps) {
+export function NetWorthChart({ data: displayData, currency, scope, history = NO_HISTORY, historyOmitsCards = false }: NetWorthChartProps) {
     const { demoMasked } = useAppContext() ?? {};
-    const displayData = data.slice(0, Math.min(maxMonths, data.length));
-    const scopeLabel = scope === 'total' ? 'net worth' : 'spendable money';
-
-    // Same describe engine as the stacked WealthChart, scoped to this view.
+    const omitCards = history.length > 0 && historyOmitsCards;
     const description = useMemo(() => {
-        const points = displayData.map((m) => ({ month: m.yearMonth, netWorth: computeScopedNetWorth(m, scope) }));
-        const latest = displayData[0];
-        const components = latest
-            ? wealthCategoriesForScope(scope).map((c) => ({
-                  label: c.label,
-                  value: Math.abs(c.value(latest)),
-                  kind: c.stack === 'assets' ? ('asset' as const) : ('liability' as const),
-              }))
-            : [];
         const fmt = (n: number) => formatCurrency(n, currency);
         const past = history.map((m) => ({ month: m.yearMonth, netWorth: computeScopedNetWorth(m, scope) }));
-        return [...describeWealthHistory(past, scopeLabel, fmt), ...describeWealth(points, components, scopeLabel, fmt)];
+        return [
+            ...(omitCards ? [CARD_HISTORY_NOTE] : []),
+            ...(history.some((m) => m.estimated) ? ['Some past balances are estimates.'] : []),
+            ...describeWealthHistory(past, scope === 'total' ? 'net worth' : 'liquid net worth', fmt),
+            ...describeWealthForecast(displayData, scope, fmt),
+        ];
         // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
-    }, [displayData, history, scope, scopeLabel, currency, demoMasked]);
+    }, [displayData, history, scope, currency, demoMasked, omitCards]);
 
     const howToRead: ReadCue[] = [
         ...(history.length > 0
-            ? [{ shape: 'line' as const, color: rgb('netWorth'), text: 'Solid is what really happened, month by month. Dashed is the forecast.' }]
+            ? [{ shape: 'line' as const, color: rgb('netWorth'), text: 'The solid line shows past month ends. The dashed line shows the forecast.' }]
             : []),
-        { shape: 'line', color: rgb('netWorth'), text: 'The line is your net worth: everything you own minus what you owe.' },
+        { shape: 'line', color: rgb('netWorth'), text: WEALTH_SCOPE_TEXT[scope] },
         { shape: 'line', color: 'rgba(239, 68, 68, 0.8)', dashed: true, text: "The dashed red line is zero — above it you're ahead, below it behind." },
         { shape: 'band', color: rgba('netWorth', 0.3), text: 'The line rising means you\'re growing your wealth; falling means it\'s shrinking.' },
     ];
@@ -145,7 +138,7 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60, history =
                         const month = allMonths[context.dataIndex];
                         const isPast = context.dataIndex < history.length;
                         const lines = [
-                            ...(isPast ? [history[context.dataIndex].estimated ? 'Estimated: no balance was saved' : 'What really happened'] : ['Forecast']),
+                            ...(isPast ? [history[context.dataIndex].estimated ? 'Estimated month end' : 'Past month end'] : ['Forecast']),
                             `${netWorthLabel}: ${formatCurrency(context.raw, currency)}`,
                             `---`,
                         ];
@@ -190,7 +183,7 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60, history =
 
     return (
         <ChartExplain
-            chartLabel={scope === 'total' ? 'Net worth over time' : 'Spendable money over time'}
+            chartLabel={scope === 'total' ? 'Net worth over time' : 'Liquid net worth over time'}
             howToRead={howToRead}
             description={description}
             plainWordsLabel="In plain words"
@@ -198,9 +191,9 @@ export function NetWorthChart({ data, currency, scope, maxMonths = 60, history =
             <div className="h-72 lg:h-96">
                 <Chart type="line" data={chartData} options={chartOptions} className="!h-full" />
             </div>
-            {history.length > 0 && historyOmitsCards && scope === 'total' && (
+            {omitCards && (
                 <p className="mt-2 text-xs text-muted-foreground">
-                    Past months don&apos;t include credit-card debt, which wasn&apos;t saved at the time.
+                    {CARD_HISTORY_NOTE}
                 </p>
             )}
         </ChartExplain>

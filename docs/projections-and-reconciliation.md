@@ -30,6 +30,14 @@ entities + child rows, one `cachedGetLatestSnapshotsByEntity` read, per-account
 `assembleWealthProjection` (`src/lib/wealth-assembly.ts`, pure, client-safe), which
 Overview and net-worth goals share.
 
+`gatherWealthWithHistory` also builds up to 24 prior month ends for Overview and the
+monthly recap via `computeWealthHistory`. A history read failure leaves current inputs
+intact and returns no history. `gatherSplitHistory` works back from each member group's
+all-time balance in cents, including archived groups. It reads only chunks after the
+oldest displayed month and backs out later entries, including future-dated ones, before
+returning each signed month-end balance. History and forecast rows expose the signed
+`splitNetTotal` in currency units. See [known-gaps.md](known-gaps.md) item 26 for limits.
+
 **Reconciliation is the anchoring backbone.** Every engine re-bases on the latest
 `BalanceSnapshot` per entity via `resolveAnchor` (`src/lib/projection.ts`), so a monthly
 check-in — or a bank sync — moves every forecast to reality without editing any entity's

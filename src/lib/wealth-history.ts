@@ -171,6 +171,7 @@ export function computeWealthHistory(
     const receivablesTotal = receivablesBreakdown.reduce((sum, r) => sum + r.balance, 0);
     const debtsTotal = debtsBreakdown.reduce((sum, r) => sum + r.principal, 0);
     const mortgageEquityTotal = mortgagesBreakdown.reduce((sum, r) => sum + r.equity, 0);
+    const splitNetTotal = inputs.splitNetByMonth[month] ?? 0;
     const [year, monthNumber] = month.split('-').map(Number);
     out.push({
       yearMonth: month,
@@ -188,9 +189,10 @@ export function computeWealthHistory(
       mortgageLiabilityTotal: mortgagesBreakdown.reduce((sum, r) => sum + r.liability, 0),
       mortgageStakeTotal: mortgagesBreakdown.reduce((sum, r) => sum + r.stake, 0),
       mortgagesBreakdown,
+      splitNetTotal,
       netWorth:
         cashAccountsTotal + investmentsTotal + receivablesTotal - debtsTotal +
-        mortgageEquityTotal + (inputs.splitNetByMonth[month] ?? 0),
+        mortgageEquityTotal + splitNetTotal,
       estimated,
     });
   }

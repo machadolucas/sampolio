@@ -70,7 +70,7 @@ describe('computeWealthHistory', () => {
       }],
     });
     const [may] = computeWealthHistory(inputs, CURRENT);
-    expect(may).toMatchObject({ netWorth: 570, mortgageEquityTotal: 500, mortgageStakeTotal: 900, mortgageLiabilityTotal: 400 });
+    expect(may).toMatchObject({ netWorth: 570, splitNetTotal: -30, mortgageEquityTotal: 500, mortgageStakeTotal: 900, mortgageLiabilityTotal: 400 });
   });
 
   it('is limited to the requested window and empty without any cash record', () => {

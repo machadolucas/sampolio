@@ -5,42 +5,29 @@ import { Chart } from '@/components/ui/chart';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { useAppContext } from '@/components/layout/app-layout';
 import { ChartExplain, type ReadCue } from '@/components/ui/chart-explain';
-import { describeWealth } from '@/lib/chart-descriptions';
+import { describeWealthForecast } from '@/lib/chart-descriptions';
 import type { WealthProjectionMonth, Currency } from '@/types';
 
-import { rgb, rgba, computeScopedNetWorth, wealthCategoriesForScope, type WealthScope } from '@/lib/wealth-chart-style';
+import { rgb, rgba, computeScopedNetWorth, wealthCategoriesForScope, WEALTH_SCOPE_TEXT, type WealthScope } from '@/lib/wealth-chart-style';
 
 interface WealthChartProps {
     data: WealthProjectionMonth[];
     currency: Currency;
     scope: WealthScope;
-    maxMonths?: number;
 }
 
-export function WealthChart({ data, currency, scope, maxMonths = 60 }: WealthChartProps) {
+export function WealthChart({ data: displayData, currency, scope }: WealthChartProps) {
     const { demoMasked } = useAppContext() ?? {};
-    const displayData = data.slice(0, Math.min(maxMonths, data.length));
-    const scopeLabel = scope === 'total' ? 'net worth' : 'spendable money';
-
-    // Plain-words description (money formatted at call time, so demo-mask aware).
-    const description = useMemo(() => {
-        const points = displayData.map((m) => ({ month: m.yearMonth, netWorth: computeScopedNetWorth(m, scope) }));
-        const latest = displayData[0];
-        const components = latest
-            ? wealthCategoriesForScope(scope).map((c) => ({
-                  label: c.label,
-                  value: Math.abs(c.value(latest)),
-                  kind: c.stack === 'assets' ? ('asset' as const) : ('liability' as const),
-              }))
-            : [];
-        return describeWealth(points, components, scopeLabel, (n) => formatCurrency(n, currency));
+    const description = useMemo(
+        () => describeWealthForecast(displayData, scope, (n) => formatCurrency(n, currency)),
         // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
-    }, [displayData, scope, scopeLabel, currency, demoMasked]);
+        [displayData, scope, currency, demoMasked],
+    );
 
     const howToRead: ReadCue[] = [
-        { shape: 'band', color: rgb('cash'), text: 'Bars above the line are what you own — cash, investments, your home.' },
-        { shape: 'band', color: rgb('debts'), text: 'Bars below the line are what you owe — loans and cards.' },
-        { shape: 'line', color: rgb('netWorth'), text: 'The blue line is your net worth: what you own minus what you owe.' },
+        { shape: 'band', color: rgb('cash'), text: 'Bars above zero add to your balance.' },
+        { shape: 'band', color: rgb('debts'), text: 'Bars below zero reduce your balance.' },
+        { shape: 'line', color: rgb('netWorth'), text: WEALTH_SCOPE_TEXT[scope] },
     ];
 
     if (displayData.length === 0) {
@@ -71,12 +58,14 @@ export function WealthChart({ data, currency, scope, maxMonths = 60 }: WealthCha
                 backgroundColor: rgba(s.key, 0.7),
                 borderColor: rgb(s.key),
                 borderWidth: 1,
-                stack: s.stack,
+                // Chart.js separates positive and negative values on this stack.
+                stack: 'balance',
+                order: 1,
             })),
-            // Net worth overlay, drawn last so it renders on top of the stacked
-            // bars. No `stack` key, so it plots its own (unstacked) value.
+            // Chart.js draws lower orders on top. Keep the line off the bar stack.
             {
                 type: 'line' as const,
+                order: 0,
                 label: netWorthLabel,
                 data: netWorthValues,
                 borderColor: rgb('netWorth'),
@@ -113,8 +102,8 @@ export function WealthChart({ data, currency, scope, maxMonths = 60 }: WealthCha
                     label: function (context: { dataset: { label: string }, raw: number }) {
                         // The net worth line already gets its own footer line below.
                         if (context.dataset.label === netWorthLabel) return null;
-                        const value = Math.abs(context.raw);
-                        return `${context.dataset.label}: ${formatCurrency(value, currency)}`;
+                        if (context.raw === 0) return null;
+                        return `${context.dataset.label}: ${formatCurrency(context.raw, currency)}`;
                     },
                     footer: function (context: { dataIndex: number }[]) {
                         const month = displayData[context[0].dataIndex];
@@ -154,7 +143,7 @@ export function WealthChart({ data, currency, scope, maxMonths = 60 }: WealthCha
 
     return (
         <ChartExplain
-            chartLabel={scope === 'total' ? 'Net worth projection' : 'Spendable money projection'}
+            chartLabel={scope === 'total' ? 'Net worth projection' : 'Liquid net worth projection'}
             howToRead={howToRead}
             description={description}
             plainWordsLabel="In plain words"

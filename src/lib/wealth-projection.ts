@@ -611,6 +611,7 @@ export function calculateWealthProjection(
       mortgagesBreakdown,
       cardLiabilitiesTotal,
       cardLiabilitiesBreakdown,
+      splitNetTotal: data.splitNetTotal,
       netWorth,
     });
 

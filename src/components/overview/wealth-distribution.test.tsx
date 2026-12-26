@@ -128,6 +128,22 @@ describe('WealthDistribution', () => {
     ).toBeInTheDocument();
   });
 
+  it('deducts negative cash and home equity along with existing liabilities', () => {
+    renderBar({
+      cashTotal: -200,
+      investmentsTotal: 1000,
+      mortgageEquity: -100,
+      splitNetTotal: -50,
+      debtsTotal: 100,
+      netWorth: 550,
+    });
+
+    expect(barLabel()).toBe('Wealth distribution: Investments 100%.');
+    expect(screen.getByText(
+      `After ${eur(450)} of debts, cash shortfall, negative home equity and shared expenses, your net worth is ${eur(550)}.`,
+    )).toBeInTheDocument();
+  });
+
   it('shows the split segment only when the balance is owed to the user', () => {
     renderBar({ cashTotal: 1000, splitNetTotal: 1000, netWorth: 2000 });
     expect(barLabel()).toContain('Split balance 50%');

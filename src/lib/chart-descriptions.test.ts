@@ -5,6 +5,7 @@ import {
     describeExpenseBreakdown,
     describeWaterfall,
     describeWealth,
+    describeWealthForecast,
     describeWealthHistory,
     describeScenario,
     describeSplitSpend,
@@ -232,7 +233,7 @@ describe('describeWaterfall', () => {
 });
 
 describe('describeWealth', () => {
-    it('summarises current worth, its makeup and where it heads', () => {
+    it('starts at the first forecast month end and explains the projected change', () => {
         const points = [
             { month: '2026-07', netWorth: 100000 },
             { month: '2031-07', netWorth: 150000 },
@@ -243,10 +244,28 @@ describe('describeWealth', () => {
             { label: 'Mortgage', value: 20000, kind: 'liability' as const },
         ];
         const text = describeWealth(points, components, 'net worth', fmt).join(' ');
-        expect(text).toContain('net worth is about €100000');
+        expect(text).toContain('At the end of July 2026, your projected net worth is about €100000');
         expect(text).toContain('Investments'); // largest asset listed first
         expect(text).toContain('you owe');
         expect(text).toContain('grows to about €150000');
+    });
+
+    it('describes overdrafts and amounts owed in Split as deductions and excludes Split in Liquid mode', () => {
+        const month = {
+            yearMonth: '2026-07', year: 2026, month: 7,
+            cashAccountsTotal: -200, cashAccountsBreakdown: [],
+            investmentsTotal: 1000, investmentsBreakdown: [],
+            receivablesTotal: 0, receivablesBreakdown: [],
+            debtsTotal: 0, debtsBreakdown: [],
+            splitNetTotal: -120, netWorth: 680,
+        };
+        const full = describeWealthForecast([month], 'total', fmt);
+        expect(full.join(' ')).toContain('net worth is about €680');
+        expect(full.find((line) => line.includes('you owe') && line.includes('Cash'))).toContain('Split balance');
+        const liquid = describeWealthForecast([month], 'liquid', fmt).join(' ');
+        expect(liquid).toContain('liquid net worth is about €800');
+        expect(liquid).toContain('minus debts and credit cards');
+        expect(liquid).not.toContain('Split');
     });
 
     it('notes a decline when the end is lower', () => {

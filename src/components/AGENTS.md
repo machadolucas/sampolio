@@ -20,8 +20,7 @@ App-owned shadcn/ui components use **Base UI** behavior primitives and Tailwind 
 
 ### `charts/`
 Data visualization components:
-- `net-worth-chart.tsx` — Chart.js (`ui/chart.tsx`) line/area chart for net worth over time; a Total assets/Liquid scope toggle and net-worth-only/breakdown toggle; reuses `src/lib/wealth-chart-style.ts`'s `WEALTH_COLORS`/`wealthCategoriesForScope()`/`computeScopedNetWorth()` so its tooltip enumerates every in-scope non-zero category.
-- `wealth-chart.tsx` — Chart.js stacked-band chart of wealth composition, scoped `total` (Cash, Investments, Receivables, Home value / Debts, Credit cards, Mortgage) or `liquid` (Cash, Investments, Debts, Credit cards), plus a Net worth line overlay; all-zero series omitted. Shares the pure `src/lib/wealth-chart-style.ts` color/scope helpers with `net-worth-chart.tsx`. Its Chart.js legend is the only legend (no separate HTML legend).
+- `net-worth-chart.tsx` and `wealth-chart.tsx` — Chart.js history/forecast line and signed stacked breakdown with a net line on top. Both use the caller's full forecast range, `wealthCategoriesForScope` / `computeScopedNetWorth` (`src/lib/wealth-chart-style.ts`) and `describeWealthForecast`. Total includes signed Split balances. Liquid is cash plus investments less debts and cards.
 - `monthly-flow-chart.tsx` — ECharts Sankey diagram for income → expenses flow (gross salary **and** gross taxed income split into deduction outflows via `isGrossSource`)
 - `cashflow-waterfall-chart.tsx` — ECharts waterfall chart for balance progression
 - `expense-treemap-chart.tsx` — ECharts treemap for expense proportions
@@ -116,7 +115,7 @@ Shared UI components:
 - `avatar-editor-dialog.tsx` — `AvatarEditorDialog`: drop/paste/browse → EXIF-normalized ≤2048px source → `react-easy-crop` round crop + zoom (lazy-loaded dependency) → 256×256 WebP q0.85 (JPEG fallback), saved via `updateMyAvatar` / admin `updateUser`.
 - `entity-list-drawer.tsx` — Slide-in drawer showing lists of entities by type (cash, investments, receivables, debts) with inline create/edit/archive forms
 - `entity-modal-router.tsx` — Routes entity types to the correct create/edit form
-- `kpi-tile.tsx` — `KpiTile`: the shared KPI card (title/value/change badge/subline/progress bar); zero-delta changes render as muted "unchanged" text instead of a "+€0,00" badge; optional `help` prop renders a `HelpHint`
+- `kpi-tile.tsx` — `KpiTile`: the shared KPI card with an optional `HelpHint`. The amount scales to the card width using its formatted or masked text. `AmountGroups` keeps the sign with the first digits and permits breaks between thousands groups. Changes below one currency unit render as muted "unchanged" when a change label is present.
 - `alert-banner.tsx` — `AlertBanner`: shared reminder/attention banner (check-in, Euribor, bank consent, budget warnings) with optional action button and dismiss
 - `help-hint.tsx` — `HelpHint`: tap/hover "?" affordance showing plain-language help text (`src/lib/plain-language.ts`). A `::before` pseudo-element grows the hit area around the 16px glyph without changing layout — 44px on coarse pointers (`pointer-coarse:`), 24px for mouse so it never covers neighboring labels/inputs (tight callers add spacing on coarse pointers). The text is also rendered sr-only and linked via `aria-describedby`, because screen readers never announce the tooltip.
 - `load-error.tsx` — `LoadError`: "Couldn't load …" + Retry for a failed read (never the empty state); `stale` when older data stays on screen

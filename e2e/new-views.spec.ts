@@ -50,6 +50,60 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
+test('Overview keeps the mortgage sign attached and masks the entire balance in Demo', async ({ page }) => {
+  await page.goto('/overview');
+  const tile = page.locator('[data-slot="card"]').filter({
+    has: page.getByRole('button', { name: 'Mortgage (your share): view details', exact: true }),
+  });
+  const balance = tile.locator('[data-slot="kpi-value"]');
+  await expect(balance).toHaveText(/^−€[\d\s]+,\d{2}$/);
+  const original = await balance.textContent();
+  const fits = () => balance.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0);
+    return rects.length > 0 && rects.every((r) =>
+      Math.abs(r.top - rects[0].top) < 1 && r.left >= box.left - 1 && r.right <= box.right + 1);
+  });
+  await expect.poll(fits).toBe(true);
+  await page.evaluate(() => localStorage.setItem('demo-mode', '1'));
+  await page.reload();
+  await expect(balance).toHaveText('−€✱✱✱,✱✱');
+  await expect.poll(fits).toBe(true);
+  const projection = page.getByRole('img', { name: 'Net worth projection' });
+  await expect(projection).toHaveAccessibleDescription(/€✱✱✱,✱✱/);
+  await expect(projection).not.toHaveAccessibleDescription(/\d,\d{2}/);
+  await page.evaluate(() => localStorage.removeItem('demo-mode'));
+  await page.reload();
+  await expect(balance).toHaveText(original!);
+});
+
+test('Overview uses the same five-year endpoint and Liquid scope in both charts and the summary', async ({ page }) => {
+  await page.goto('/overview');
+  const end = await page.evaluate(() => {
+    const now = new Date();
+    return new Date(now.getFullYear() + 5, now.getMonth(), 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  });
+  await page.getByRole('button', { name: '5Y', exact: true }).click();
+  await expect(page.getByText(`End of ${end} (5Y)`)).toBeVisible();
+  const card = page.locator('[data-slot="card"]').filter({ has: page.getByText(`End of ${end} (5Y)`) });
+  const worth = card.locator('[data-slot="projected-worth"]');
+  const total = await worth.textContent();
+  await expect(page.getByRole('img', { name: 'Net worth projection' })).toHaveAccessibleDescription(new RegExp(end));
+  await page.getByRole('button', { name: 'Liquid', exact: true }).click();
+  await expect(card.getByRole('heading', { name: 'Projected Liquid Net Worth' })).toBeVisible();
+  await expect(worth).not.toHaveText(total!);
+  const liquid = await worth.textContent();
+  await expect(page.getByRole('img', { name: 'Liquid net worth projection' })).toHaveAccessibleDescription(new RegExp(end));
+  await page.getByRole('button', { name: 'Show net worth only' }).click();
+  await expect(page.getByRole('img', { name: 'Liquid net worth over time' })).toHaveAccessibleDescription(new RegExp(end));
+  await expect(worth).toHaveText(liquid!);
+  await check(page, 'liquid-projection');
+  await page.getByRole('button', { name: 'Total', exact: true }).click();
+  await expect(worth).toHaveText(total!);
+});
+
 test('Plan Check shows uncategorized bank spending without a positive verdict', async ({ page }) => {
   await page.goto('/overview');
   await expect(page.getByRole('heading', { name: /Plan vs reality/ })).toBeVisible();

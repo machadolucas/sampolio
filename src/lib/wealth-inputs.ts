@@ -22,14 +22,17 @@ import {
   cachedGetLatestSnapshotsByEntity,
   cachedGetMortgagesForUser,
   cachedGetMortgageProjectionData,
+  cachedGetSplitGroupsForUser,
+  cachedGetSplitGroupSummary,
+  cachedGetSplitExpensesForMonth,
 } from '@/lib/db/cached';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { getCardLiabilities } from '@/lib/actions/bank';
-import { getMySplitNetBalance, getSplitInsights } from '@/lib/actions/split-groups';
+import { getMySplitNetBalance } from '@/lib/actions/split-groups';
 import { calculateMortgageProjection } from '@/lib/mortgage-projection';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { computeWealthHistory, WEALTH_HISTORY_MONTHS, type WealthHistoryMonth } from '@/lib/wealth-history';
-import type { ApiResponse } from '@/types';
+import type { ApiResponse, YearMonth } from '@/types';
 import type { CashProjectionSlice, WealthInputs, WealthMortgageInput } from '@/lib/wealth-assembly';
 
 /** A required wealth input could not be read; `part` is user-presentable. */
@@ -132,11 +135,10 @@ export async function gatherWealthWithHistory(
   let history: WealthHistoryMonth[] = [];
   try {
     const current = getCurrentYearMonth();
-    const [snapshots, split] = await Promise.all([
+    const [snapshots, splitNetByMonth] = await Promise.all([
       cachedGetBalanceSnapshots(userId),
-      getSplitInsights(WEALTH_HISTORY_MONTHS + 1),
+      gatherSplitHistory(userId, current),
     ]);
-    const netByMonth = unwrapPart('split history', split).viewerNetByMonth;
     history = computeWealthHistory(
       {
         accounts: wealth.accounts,
@@ -151,7 +153,7 @@ export async function gatherWealthWithHistory(
           name,
           months: calculateMortgageProjection(inputs, addMonths(current, -1)),
         })),
-        splitNetByMonth: Object.fromEntries(Object.entries(netByMonth).map(([month, cents]) => [month, cents / 100])),
+        splitNetByMonth,
         userId,
       },
       current
@@ -172,6 +174,41 @@ export async function gatherWealthWithHistory(
     },
     history,
   };
+}
+
+/** Rewind all-time Split balances to each past month end, including archived groups. */
+async function gatherSplitHistory(
+  userId: string,
+  current: YearMonth
+): Promise<Record<YearMonth, number>> {
+  const first = addMonths(current, -WEALTH_HISTORY_MONTHS);
+  const deltaByMonth = new Map<YearMonth, number>();
+  let netCents = 0;
+  for (const group of await cachedGetSplitGroupsForUser(userId)) {
+    if (!group.members.some((member) => member.userId === userId)) continue;
+    const summary = await cachedGetSplitGroupSummary(group.id);
+    netCents += summary.netByUserId[userId] ?? 0;
+
+    // The summary already contains everything through the first month end.
+    // Only later chunks need to be read, including current and future months.
+    const months = summary.monthsWithData.filter((month) => month > first);
+    const deltas = await Promise.all(months.map(async (month) => {
+      const rows = await cachedGetSplitExpensesForMonth(group.id, month);
+      return rows.reduce((sum, row) => sum + (row.netByUserId[userId] ?? 0), 0);
+    }));
+    months.forEach((month, index) => {
+      const delta = deltas[index];
+      if (month >= current) netCents -= delta;
+      else deltaByMonth.set(month, (deltaByMonth.get(month) ?? 0) + delta);
+    });
+  }
+
+  const history: Record<YearMonth, number> = {};
+  for (let month = addMonths(current, -1); month >= first; month = addMonths(month, -1)) {
+    history[month] = netCents / 100;
+    netCents -= deltaByMonth.get(month) ?? 0;
+  }
+  return history;
 }
 
 function omit<T extends object, K extends keyof T>(obj: T, ...keys: K[]): Omit<T, K> {

@@ -49,12 +49,12 @@ which Simple mode hides). A dumb display component: it takes the page's `kpiValu
 (already in the display currency), `displayCurrency`, `isMixedCurrency` and `isSimple` —
 nothing is fetched or converted.
 
-- Categories with a value ≤ €0.005 are dropped; the card renders `null` only when **no**
+- Only categories above €0.005 form segments. The card renders `null` only when **no**
   asset is positive. A single positive category still renders (a 100% bar is a real
   answer, and hiding it would make the card appear only once a second asset exists).
 - Colors come from the shared `WEALTH_COLORS` map in `src/lib/wealth-chart-style.ts` (via
-  `rgb(key)`), so a category reads the same here as in the breakdown chart; the split
-  category uses the `split` indigo entry, added there for this card.
+  `rgb(key)`), so a category reads the same here as in the breakdown chart; the Split
+  balance uses the `split` indigo entry.
 - Not a canvas chart, so it deliberately has **no** `ChartExplain` integration — the bar
   is `role="img"` with a generated `aria-label` ("Wealth distribution: Cash 60%,
   Investments 40%."), and the legend + footer carry the same information as text. Tiny
@@ -62,19 +62,16 @@ nothing is fetched or converted.
 - Title/labels via `plainTerm`/`helpText` (`wealthMix`, plus `receivables`,
   `homeEquity`, `investments`, `splitBalance`), with a `HelpHint` next to the title and
   the page's "(mixed currencies)" note when accounts span currencies.
-- Footer sentence (only when something is owed): "After €X of debts and credit cards,
-  your net worth is €Y." An **owed** split balance counts there, never as a segment;
-  mortgage liability is deliberately excluded because `mortgageEquity` is already net of
-  the loan share — so assets − footer total ≡ the Net Worth KPI.
+- The footer deducts debts, credit cards and any negative categories (including cash,
+  Split or home equity) from the sum of positive segments to reach the Net Worth KPI.
+  Home equity already includes the mortgage liability.
 
 Tested in `src/components/overview/wealth-distribution.test.tsx` (jsdom).
 
 ### Net Worth Projection Chart
-Chart.js line/area chart (`src/components/charts/net-worth-chart.tsx`, via `src/components/ui/chart.tsx` / `react-chartjs-2`) showing projected net worth over time:
-- A **Total assets / Liquid** scope toggle (`wealthScope`, default `total`), plus a toggle between "Net Worth Only" and "Breakdown" (its `aria-label` names the action: "Show breakdown" / "Show net worth only")
-- Breakdown mode renders **stacked bands** (`WealthChart`, `src/components/charts/wealth-chart.tsx`): total scope = Cash, Investments, Receivables, Home value / Debts, Credit cards, Mortgage; liquid scope = Cash, Investments, Debts, Credit cards — plus a Net worth line overlay; all-zero series are omitted. Chart.js's own legend is the chart's only legend.
-- Time horizon selector: 6M, 1Y, 3Y, 5Y
-- Displays projected net worth at horizon end with absolute and percentage change; the tooltip enumerates every in-scope non-zero category
+`WealthChart` shows forecast bars with the net line drawn above them. **Show net worth only** switches to `NetWorthChart` with solid past months and a dashed forecast when history is available. The Total / Liquid controls apply to both charts, their descriptions, the projected figure and its change from today. See `src/lib/wealth-chart-style.ts` for signed categories. The Liquid Assets KPI remains gross.
+
+`HORIZON_MONTHS` selects 6M, 1Y, 3Y or 5Y. Both charts and the summary use the same end month, counting from this month (61 forecast points at 5Y). The line can also show up to 24 earlier month ends, with the historical card omission disclosed in both scopes when there is current card debt.
 
 ### Plan Check Card ("Plan vs reality")
 `PlanCheckCard` (`src/components/overview/forecast-vs-actual-card.tsx`) — purely presentational; the page passes the primary active account's `{ monthly, retrospective }` from the aggregate's `wealth.cashProjections` (`getOverviewData` requests the retrospective for that account only — no second fetch). Two views behind a segmented month toggle, default chosen by `pickDefaultView` (this-month when actualized and the month is under way, else last closed month):
@@ -101,7 +98,7 @@ When a bank connection's consent is approaching expiry (`getBankConnectionsNeedi
 
 ## Data Flow
 
-1. `fetchData` calls **one** server action, `getOverviewData()` (`src/lib/actions/dashboard-data.ts`): the required wealth inputs (`gatherWealthInputs` in `src/lib/wealth-inputs.ts` — accounts, investments/receivables/debts + child rows, latest snapshot per entity, per-account projections, mortgages, card liabilities, split net) plus non-critical reminder inputs (last completed check-in, budgets, check-in-reminder preference, bank attention) that fall back instead of failing.
+1. `fetchData` calls **one** server action, `getOverviewData()` (`src/lib/actions/dashboard-data.ts`): the required wealth inputs and optional history (`gatherWealthWithHistory` in `src/lib/wealth-inputs.ts` — accounts, investments/receivables/debts + child rows, latest snapshot per entity, per-account projections, mortgages, card liabilities, split net) plus non-critical reminder inputs (last completed check-in, budgets, check-in-reminder preference, bank attention) that fall back instead of failing.
 2. The browser runs `assembleWealthProjection` (`src/lib/wealth-assembly.ts`, pure; 60 months from the current month) and keeps `{ data, assembly }` as the **last successful snapshot**; every tile, chart and card derives from it.
 3. On failure an error `AlertBanner` with **Retry** appears. After an earlier success the last good numbers stay on screen ("Showing the balances from the last successful load"); on a first-load failure the page renders only the heading and the banner — never totals computed from missing data. A failed wealth part names itself (`WealthInputError.part`, e.g. "Couldn't load your shared mortgages").
 4. User interactions (create/edit) happen via modals/drawers that call server actions. The entity drawer refreshes through `appContext.refreshData` → `notifyDataChanged()`, which refetches AppLayout's shared account list and the page's `fetchData` (subscribed with `useDataRefresh`).

@@ -17,7 +17,7 @@ export const WEALTH_COLORS = {
   debts: '239, 68, 68', // red
   cards: '244, 63, 94', // rose
   mortgage: '120, 53, 15', // deep brown — distinct from debts red
-  split: '99, 102, 241', // indigo — split balances (distribution card only)
+  split: '99, 102, 241', // indigo — signed Split balance
 } as const;
 
 export function rgb(key: keyof typeof WEALTH_COLORS): string {
@@ -31,83 +31,28 @@ export function rgba(key: keyof typeof WEALTH_COLORS, alpha: number): string {
 interface WealthCategory {
   key: keyof typeof WEALTH_COLORS;
   label: string;
-  stack: 'assets' | 'liabilities';
+  liquid: boolean;
   value: (m: WealthProjectionMonth) => number;
 }
 
-// Total-scope categories: every asset/liability that folds into full net worth.
+// All values are signed. Even cash and Split can move below zero.
 const TOTAL_CATEGORIES: WealthCategory[] = [
-  {
-    key: 'cash',
-    label: 'Cash',
-    stack: 'assets',
-    value: (m) => m.cashAccountsTotal,
-  },
-  {
-    key: 'investments',
-    label: 'Investments',
-    stack: 'assets',
-    value: (m) => m.investmentsTotal,
-  },
-  {
-    key: 'receivables',
-    label: 'Receivables',
-    stack: 'assets',
-    value: (m) => m.receivablesTotal,
-  },
-  {
-    key: 'homeValue',
-    label: 'Home value',
-    stack: 'assets',
-    value: (m) => m.mortgageStakeTotal ?? 0,
-  },
-  {
-    key: 'debts',
-    label: 'Debts',
-    stack: 'liabilities',
-    value: (m) => -m.debtsTotal,
-  },
-  {
-    key: 'cards',
-    label: 'Credit cards',
-    stack: 'liabilities',
-    value: (m) => -(m.cardLiabilitiesTotal ?? 0),
-  },
-  {
-    key: 'mortgage',
-    label: 'Mortgage',
-    stack: 'liabilities',
-    value: (m) => -(m.mortgageLiabilityTotal ?? 0),
-  },
+  { key: 'cash', label: 'Cash', liquid: true, value: (m) => m.cashAccountsTotal },
+  { key: 'investments', label: 'Investments', liquid: true, value: (m) => m.investmentsTotal },
+  { key: 'receivables', label: 'Receivables', liquid: false, value: (m) => m.receivablesTotal },
+  { key: 'homeValue', label: 'Home value', liquid: false, value: (m) => m.mortgageStakeTotal ?? 0 },
+  { key: 'split', label: 'Split balance', liquid: false, value: (m) => m.splitNetTotal ?? 0 },
+  { key: 'debts', label: 'Debts', liquid: true, value: (m) => -m.debtsTotal },
+  { key: 'cards', label: 'Credit cards', liquid: true, value: (m) => -(m.cardLiabilitiesTotal ?? 0) },
+  { key: 'mortgage', label: 'Mortgage', liquid: false, value: (m) => -(m.mortgageLiabilityTotal ?? 0) },
 ];
 
-// Liquid-scope categories: cash + investments net of debts and card liabilities.
-const LIQUID_CATEGORIES: WealthCategory[] = [
-  {
-    key: 'cash',
-    label: 'Cash',
-    stack: 'assets',
-    value: (m) => m.cashAccountsTotal,
-  },
-  {
-    key: 'investments',
-    label: 'Investments',
-    stack: 'assets',
-    value: (m) => m.investmentsTotal,
-  },
-  {
-    key: 'debts',
-    label: 'Debts',
-    stack: 'liabilities',
-    value: (m) => -m.debtsTotal,
-  },
-  {
-    key: 'cards',
-    label: 'Credit cards',
-    stack: 'liabilities',
-    value: (m) => -(m.cardLiabilitiesTotal ?? 0),
-  },
-];
+const LIQUID_CATEGORIES = TOTAL_CATEGORIES.filter((category) => category.liquid);
+
+export const WEALTH_SCOPE_TEXT = {
+  total: 'Net worth includes everything you own minus what you owe, including your Split balance.',
+  liquid: 'Liquid net worth is cash and investments minus debts and credit cards.',
+} as const;
 
 /** The breakdown categories for a scope, shared by WealthChart's stacked bars
  *  and NetWorthChart's tooltip breakdown. */
@@ -120,7 +65,7 @@ export function wealthCategoriesForScope(scope: WealthScope): WealthCategory[] {
  *  investments net of debts and card liabilities. Shared with NetWorthChart
  *  so both views always agree on the number. */
 export function computeScopedNetWorth(
-  m: WealthProjectionMonth,
+  m: Pick<WealthProjectionMonth, 'netWorth' | 'cashAccountsTotal' | 'investmentsTotal' | 'debtsTotal' | 'cardLiabilitiesTotal'>,
   scope: WealthScope,
 ): number {
   if (scope === 'total') return m.netWorth;

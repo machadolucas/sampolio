@@ -15,7 +15,6 @@
  * currency (the page's `kpiValues`); nothing is fetched or converted here.
  */
 
-import { useMemo } from "react";
 import { Card } from "@/components/ui/card";
 import { HelpHint } from "@/components/ui/help-hint";
 import { rgb } from "@/lib/wealth-chart-style";
@@ -67,82 +66,55 @@ export function WealthDistribution({
   isMixedCurrency,
   isSimple,
 }: WealthDistributionProps) {
-  const {
-    cashTotal,
-    investmentsTotal,
-    receivablesTotal,
-    mortgageEquity,
-    splitNetTotal,
-  } = values;
-  const { debtsTotal, cardLiabilitiesTotal, netWorth } = values;
-
-  // Numbers only — money strings must be formatted during render so the
-  // demo-mask flag (read inside formatCurrency) is always current.
-  const { segments, assetTotal } = useMemo(() => {
-    const candidates: Array<{
-      key: WealthColorKey;
-      label: string;
-      value: number;
-    }> = [
-      { key: "cash", label: "Cash", value: cashTotal },
-      {
-        key: "investments",
-        label: plainTerm("investments", isSimple),
-        value: investmentsTotal,
-      },
-      {
-        key: "receivables",
-        label: plainTerm("receivables", isSimple),
-        value: receivablesTotal,
-      },
-      {
-        key: "homeValue",
-        label: plainTerm("homeEquity", isSimple),
-        value: mortgageEquity,
-      },
-      // Only a positive split net is an asset; owing shows up in the footer.
-      {
-        key: "split",
-        label: plainTerm("splitBalance", isSimple),
-        value: splitNetTotal,
-      },
-    ];
-    const present = candidates.filter((c) => c.value > EPSILON);
-    const total = present.reduce((sum, c) => sum + c.value, 0);
-    return {
-      assetTotal: total,
-      segments:
-        total > EPSILON
-          ? present.map<Segment>((c) => ({ ...c, share: c.value / total }))
-          : [],
-    };
-  }, [
-    cashTotal,
-    investmentsTotal,
-    receivablesTotal,
-    mortgageEquity,
-    splitNetTotal,
-    isSimple,
-  ]);
+  const categories: Array<Omit<Segment, "share"> & { deductionLabel: string }> = [
+    { key: "cash", label: "Cash", value: values.cashTotal, deductionLabel: "cash shortfall" },
+    {
+      key: "investments",
+      label: plainTerm("investments", isSimple),
+      value: values.investmentsTotal,
+      deductionLabel: "negative investment balances",
+    },
+    {
+      key: "receivables",
+      label: plainTerm("receivables", isSimple),
+      value: values.receivablesTotal,
+      deductionLabel: "negative receivables",
+    },
+    {
+      key: "homeValue",
+      label: plainTerm("homeEquity", isSimple),
+      value: values.mortgageEquity,
+      deductionLabel: "negative home equity",
+    },
+    {
+      key: "split",
+      label: plainTerm("splitBalance", isSimple),
+      value: values.splitNetTotal,
+      deductionLabel: "shared expenses",
+    },
+  ];
+  const assets = categories.filter((category) => category.value > EPSILON);
+  const assetTotal = assets.reduce((sum, category) => sum + category.value, 0);
 
   // Nothing owned yet (a brand-new account) — a bar of nothing says nothing.
   // A single segment DOES render: "all of it is cash" is a real answer, and
   // hiding it would make the card appear only once a second asset exists.
-  if (segments.length === 0) return null;
+  if (assets.length === 0) return null;
 
+  const segments = assets.map<Segment>((asset) => ({ ...asset, share: asset.value / assetTotal }));
   const title = plainTerm("wealthMix", isSimple);
   const barLabel = `${title}: ${segments
     .map((s) => `${s.label} ${Math.round(s.share * 100)}%`)
     .join(", ")}.`;
 
-  // What has to come off the assets to reach net worth. Mortgage liability is
-  // deliberately absent — `mortgageEquity` is already net of the loan share.
-  const owedParts: string[] = [];
-  if (debtsTotal > EPSILON) owedParts.push("debts");
-  if (cardLiabilitiesTotal > EPSILON) owedParts.push("credit cards");
-  if (splitNetTotal < -EPSILON) owedParts.push("shared expenses");
-  const owedTotal =
-    debtsTotal + cardLiabilitiesTotal + Math.max(0, -splitNetTotal);
+  // Home equity already includes the loan share. Deduct negative equity once,
+  // along with other negative categories excluded from the positive asset bar.
+  const deductions = [
+    { label: "debts", amount: values.debtsTotal },
+    { label: "credit cards", amount: values.cardLiabilitiesTotal },
+    ...categories.map(({ deductionLabel, value }) => ({ label: deductionLabel, amount: -value })),
+  ].filter(({ amount }) => amount > EPSILON);
+  const deductionTotal = deductions.reduce((sum, { amount }) => sum + amount, 0);
 
   return (
     <Card>
@@ -151,7 +123,7 @@ export function WealthDistribution({
           {title}
           <HelpHint text={helpText("wealthMix")} />
         </h2>
-        <span className="text-sm text-muted-foreground">
+        <span className="min-w-0 wrap-anywhere text-sm text-muted-foreground">
           Assets{" "}
           <span className="tabular-nums font-medium text-foreground">
             {formatCurrency(assetTotal, currency)}
@@ -195,10 +167,10 @@ export function WealthDistribution({
               className="w-2.5 h-2.5 rounded-sm shrink-0"
               style={{ background: rgb(s.key) }}
             />
-            <span className="text-sm text-foreground truncate">
+            <span className="min-w-0 wrap-anywhere text-sm text-foreground">
               {s.label}
             </span>
-            <span className="text-sm tabular-nums font-medium text-foreground">
+            <span className="min-w-0 wrap-anywhere text-sm tabular-nums font-medium text-foreground">
               {formatCurrency(s.value, currency)}
             </span>
             <span className="text-xs tabular-nums text-muted-foreground">
@@ -208,10 +180,10 @@ export function WealthDistribution({
         ))}
       </div>
 
-      {owedTotal > EPSILON && (
-        <p className="mt-3 text-xs text-muted-foreground">
-          After {formatCurrency(owedTotal, currency)} of {joinWords(owedParts)},
-          your net worth is {formatCurrency(netWorth, currency)}.
+      {deductionTotal > EPSILON && (
+        <p className="mt-3 wrap-anywhere text-xs text-muted-foreground">
+          After {formatCurrency(deductionTotal, currency)} of {joinWords(deductions.map(({ label }) => label))},
+          your net worth is {formatCurrency(values.netWorth, currency)}.
         </p>
       )}
     </Card>

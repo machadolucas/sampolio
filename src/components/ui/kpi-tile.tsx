@@ -31,6 +31,17 @@ interface KpiTileProps {
   progressSeverity?: 'info' | 'success' | 'warning' | 'danger';
 }
 
+function AmountGroups({ amount }: { amount: string }) {
+  // Keep the sign and symbol with the first digits. Only offer line breaks
+  // at the formatter's thousands separators, preserving the original text.
+  return amount.split(/(?<=[\u00a0\u202f])/u).map((group, index) => (
+    <React.Fragment key={index}>
+      {index > 0 && <wbr />}
+      <span className="whitespace-nowrap">{group}</span>
+    </React.Fragment>
+  ));
+}
+
 export function KpiTile({
   title,
   help,
@@ -63,6 +74,11 @@ export function KpiTile({
 
   const showChange = change !== undefined && Math.abs(change) >= 1;
   const showUnchanged = change !== undefined && !showChange;
+  const amount = formatCurrency(value, currency);
+  // Estimate width from the visible characters, including the sign and any
+  // multi-letter currency symbol. Keep long amounts readable by wrapping at
+  // digit groups if the minimum font size still needs more room.
+  const amountSize = `clamp(1rem, ${100 / (amount.length * 0.72)}cqi, 1.5rem)`;
 
   return (
     <Card
@@ -73,10 +89,7 @@ export function KpiTile({
       }
       onClick={onClick}
     >
-      {/* Title + icon share the header row; the value gets the FULL card
-                width below. Money strings use non-breaking spaces (one
-                unbreakable token), so a value beside the icon overflows under
-                it on narrow cards — never place them in the same row. */}
+      {/* Give the amount below the header the full card width. */}
       <div className="flex items-start justify-between gap-2">
         <p
           className="flex min-h-11 min-w-0 items-center text-sm font-medium text-muted-foreground"
@@ -104,15 +117,17 @@ export function KpiTile({
           {icon}
         </div>
       </div>
-      <div className="-mt-1">
+      <div className="@container -mt-1">
         <p
-          className="text-2xl font-bold tabular-nums text-foreground"
+          data-slot="kpi-value"
+          className="text-2xl leading-[1.333] font-bold tabular-nums text-foreground"
+          style={{ fontSize: amountSize }}
         >
-          {formatCurrency(value, currency)}
+          <AmountGroups amount={amount} />
         </p>
         {subline && (
           <p
-            className="text-xs mt-1 text-muted-foreground"
+            className="text-xs mt-1 wrap-anywhere text-muted-foreground"
           >
             {subline}
           </p>
@@ -130,9 +145,13 @@ export function KpiTile({
           </div>
         )}
         {showChange && (
-          <div className="flex items-center gap-2 mt-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-2">
             <Tag
-              value={`${change >= 0 ? '+' : ''}${formatCurrency(change, currency)}`}
+              value={
+                <span>
+                  <AmountGroups amount={`${change >= 0 ? '+' : ''}${formatCurrency(change, currency)}`} />
+                </span>
+              }
               severity={change >= 0 ? 'success' : 'danger'}
             />
             {changeLabel && (

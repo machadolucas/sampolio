@@ -2,7 +2,7 @@
 
 import { PageHeader, ControlGroup, MaterialToolbar } from '@/components/ui/page-header';
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { useSession } from '@/lib/auth-client';
@@ -21,7 +21,8 @@ import {
     summarizeCardCredit,
     type WealthAssembly,
 } from '@/lib/wealth-assembly';
-import { deriveHeroSummary } from '@/lib/overview-hero';
+import { deriveHeroSummary, isZeroMoney } from '@/lib/overview-hero';
+import { computeScopedNetWorth, WEALTH_SCOPE_TEXT } from '@/lib/wealth-chart-style';
 import { netWorthChangeSinceLastMonth } from '@/lib/wealth-history';
 import type { FinancialAccount, TimeHorizon, Currency } from '@/types';
 import { StatusHeroCard } from '@/components/ui/status-hero-card';
@@ -69,7 +70,9 @@ function hasMixedCurrencies(accounts: FinancialAccount[]): boolean {
     return currencies.size > 1;
 }
 
-const parseHorizon = oneOf<TimeHorizon>('6m', '1y', '3y', '5y', 'custom');
+type OverviewHorizon = Exclude<TimeHorizon, 'custom'>;
+const HORIZON_MONTHS = { '6m': 6, '1y': 12, '3y': 36, '5y': 60 } as const;
+const parseHorizon = oneOf<OverviewHorizon>('6m', '1y', '3y', '5y');
 const parseScope = oneOf<'liquid' | 'total'>('liquid', 'total');
 const HORIZON_OPTIONS = [
     { label: '6M', value: '6m' },
@@ -79,7 +82,7 @@ const HORIZON_OPTIONS = [
 ];
 
 const SCOPE_OPTIONS = [
-    { label: 'Total assets', value: 'total' },
+    { label: 'Total', value: 'total' },
     { label: 'Liquid', value: 'liquid' },
 ];
 
@@ -88,10 +91,9 @@ export default function OverviewPage() {
     const { data: session } = useSession();
     const appContext = useAppContext();
 
-    const [isLoading, setIsLoading] = useState(true);
-    const [horizon, setHorizon] = useUrlParam<TimeHorizon>('range', parseHorizon, '1y');
+    const [horizon, setHorizon] = useUrlParam<OverviewHorizon>('range', parseHorizon, '1y');
     const [showBreakdown, setShowBreakdown] = useState(true);
-    // 'total' folds in mortgage equity/split balance; 'liquid' is cash + investments only.
+    // Liquid net worth includes debts and credit cards, unlike the gross Liquid Assets tile.
     const [wealthScope, setWealthScope] = useUrlParam<'liquid' | 'total'>('scope', parseScope, 'total');
     // Simple mode: the grouped KPI grid stays collapsed behind "See all balances".
     const [showAllKpis, setShowAllKpis] = useState(false);
@@ -111,12 +113,7 @@ export default function OverviewPage() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [retrying, setRetrying] = useState(false);
 
-    const hasLoadedOnce = useRef(false);
-
     const fetchData = useCallback(async () => {
-        if (!hasLoadedOnce.current) {
-            setIsLoading(true);
-        }
         try {
             // One aggregate read (one round trip) instead of ~30 serial actions.
             const res = await getOverviewData();
@@ -132,16 +129,15 @@ export default function OverviewPage() {
         } catch (err) {
             console.error('Failed to fetch data:', err);
             setLoadError("Couldn't load the overview. Check your connection and try again.");
-        } finally {
-            if (!hasLoadedOnce.current) {
-                hasLoadedOnce.current = true;
-                setIsLoading(false);
-            }
         }
     }, []);
 
     useEffect(() => {
-        fetchData();
+        // A mount immediately cleaned up by React should not queue a second
+        // expensive Overview read ahead of the live mount's request.
+        let active = true;
+        queueMicrotask(() => { if (active) void fetchData(); });
+        return () => { active = false; };
     }, [fetchData]);
 
     useDataRefresh(fetchData);
@@ -199,42 +195,19 @@ export default function OverviewPage() {
     // point — the header button hides to avoid duplicate affordances.
     const checkInBannerVisible = isCheckInBannerVisible(checkInRemindersEnabled, lastReconciled, currentYearMonth);
 
-    // Filter projection based on horizon
-    const filteredProjection = useMemo(() => {
-        const now = new Date();
-        let endDate: Date;
-
-        switch (horizon) {
-            case '6m':
-                endDate = new Date(now.getFullYear(), now.getMonth() + 6, 1);
-                break;
-            case '1y':
-                endDate = new Date(now.getFullYear() + 1, now.getMonth(), 1);
-                break;
-            case '3y':
-                endDate = new Date(now.getFullYear() + 3, now.getMonth(), 1);
-                break;
-            case '5y':
-                endDate = new Date(now.getFullYear() + 5, now.getMonth(), 1);
-                break;
-            default:
-                endDate = new Date(now.getFullYear() + 1, now.getMonth(), 1);
-        }
-
-        const endYearMonth = `${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}`;
-        return projection.filter(p => p.yearMonth <= endYearMonth);
-    }, [projection, horizon]);
-
-    // As much past as future, so the line keeps today near the middle.
+    // The series starts this month. Both charts and the summary include the
+    // selected end month (e.g. this month plus 60 future months for 5Y).
+    const filteredProjection = useMemo(
+        () => projection.slice(0, HORIZON_MONTHS[horizon] + 1),
+        [projection, horizon]
+    );
     const visibleHistory = useMemo(
-        () => history.slice(-({ '6m': 6, '1y': 12, '3y': 24, '5y': 24 }[horizon as string] ?? 12)),
+        () => history.slice(-HORIZON_MONTHS[horizon]),
         [history, horizon]
     );
 
     // Calculate KPI values
     const kpiValues = useMemo(() => {
-        const endMonth = filteredProjection[filteredProjection.length - 1];
-
         // Prefer the latest real balance (bank sync / reconciliation) over the
         // manually-entered starting value, so the bank value is the source of truth.
         const cashTotal = accounts.reduce((sum, a) => sum + (cashCurrentBalances.get(a.id) ?? a.startingBalance), 0);
@@ -250,7 +223,6 @@ export default function OverviewPage() {
         // Linked credit-card outstanding is a real liability (read live from the bank).
         // Split balance (Splitwise replacement) adds when owed, subtracts when owing.
         const netWorth = cashTotal + investmentsTotal + receivablesTotal - debtsTotal - cardLiabilitiesTotal + mortgageEquity + splitNetTotal;
-        const projectedNetWorth = endMonth?.netWorth ?? netWorth;
 
         const liquidAssets = cashTotal + investmentsTotal;
 
@@ -258,7 +230,6 @@ export default function OverviewPage() {
             netWorth,
             // undefined (badge hidden) unless last month's balances are fully known.
             netWorthChange: netWorthChangeSinceLastMonth(history, currentYearMonth, netWorth + cardLiabilitiesTotal),
-            projectedNetWorth,
             cashTotal,
             investmentsTotal,
             liquidAssets,
@@ -269,7 +240,13 @@ export default function OverviewPage() {
             mortgageEquity,
             mortgageLiability,
         };
-    }, [accounts, investments, receivables, debts, history, currentYearMonth, filteredProjection, mortgageSummary, cardLiabilitiesTotal, splitNetTotal, cashCurrentBalances]);
+    }, [accounts, investments, receivables, debts, history, currentYearMonth, mortgageSummary, cardLiabilitiesTotal, splitNetTotal, cashCurrentBalances]);
+
+    const endMonth = filteredProjection.at(-1);
+    const currentWorth = computeScopedNetWorth({ ...kpiValues, cashAccountsTotal: kpiValues.cashTotal }, wealthScope);
+    const projectedWorth = endMonth && computeScopedNetWorth(endMonth, wealthScope);
+    const projectedChange = (projectedWorth ?? currentWorth) - currentWorth;
+    const worthLabel = wealthScope === 'total' ? 'Net Worth' : 'Liquid Net Worth';
 
     // Hero card: this month's real cash numbers from the per-account forecasts
     // (the wealth projection starts at the current month, so it has no
@@ -288,7 +265,7 @@ export default function OverviewPage() {
     // color (green/yellow/red) independently of the tile's own `severity`.
     const cardUtilization = cardCredit ? (cardCredit.limit - cardCredit.available) / cardCredit.limit : null;
 
-    if (isLoading) {
+    if (!snapshot && loadError === null) {
         return <div className="space-y-4 max-w-360 mx-auto py-4 lg:py-8">
             <PageHeader title="Overview" description="Your balances and long-term picture." />
             <KpiGridSkeleton showTitle={false} />
@@ -518,7 +495,7 @@ export default function OverviewPage() {
                         <div className="flex flex-col gap-3 mb-4">
                             <div className="flex items-center justify-between gap-2">
                                 <h2 className="text-lg font-semibold text-foreground">
-                                    {history.length > 0 ? 'Net Worth' : 'Net Worth Projection'}
+                                    {worthLabel}{showBreakdown || !visibleHistory.length ? ' Projection' : ''}
                                 </h2>
                                 <Button
                                     icon={showBreakdown ? <MdShowChart /> : <MdBarChart />}
@@ -548,6 +525,9 @@ export default function OverviewPage() {
                             </ControlGroup>
                         </div>
 
+                        {wealthScope === 'liquid' && (
+                            <p className="mb-1 text-sm text-muted-foreground">{WEALTH_SCOPE_TEXT.liquid}</p>
+                        )}
                         {showBreakdown ? (
                             <WealthChart data={filteredProjection} currency={displayCurrency} scope={wealthScope} />
                         ) : (
@@ -582,29 +562,37 @@ export default function OverviewPage() {
                 </div>
             </div>}
 
-            {/* Projected Net Worth at Horizon */}
-            <Card className={isSimple ? 'hidden' : ''}>
-                <div className="flex items-center justify-between">
-                    <div>
-                        <h2 className="text-lg font-semibold text-foreground">
-                            Projected Net Worth
-                        </h2>
-                        <p className="text-sm text-muted-foreground">
-                            At end of selected horizon ({horizon.toUpperCase()})
-                        </p>
+            {!isSimple && endMonth && projectedWorth !== undefined && (
+                <Card>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h2 className="text-lg font-semibold text-foreground">
+                                Projected {worthLabel}
+                            </h2>
+                            <p className="text-sm text-muted-foreground">
+                                End of {formatYearMonth(endMonth.yearMonth)} ({horizon.toUpperCase()})
+                            </p>
+                        </div>
+                        <div className="min-w-0 text-left sm:text-right">
+                            <p data-slot="projected-worth" className="text-2xl sm:text-3xl font-bold tabular-nums wrap-anywhere text-foreground">
+                                {formatCurrency(projectedWorth, displayCurrency)}
+                                {isMixedCurrency && <span className="text-sm font-normal ml-2 text-muted-foreground">(mixed currencies)</span>}
+                            </p>
+                            {isZeroMoney(projectedChange) ? (
+                                <span className="text-sm text-muted-foreground">Unchanged from today</span>
+                            ) : (
+                                <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+                                    <Tag
+                                        value={`${projectedChange > 0 ? '+' : ''}${formatCurrency(projectedChange, displayCurrency)}`}
+                                        severity={projectedChange > 0 ? 'success' : 'danger'}
+                                    />
+                                    <span className="text-xs text-muted-foreground">from today</span>
+                                </div>
+                            )}
+                        </div>
                     </div>
-                    <div className="text-right">
-                        <p className="text-3xl font-bold text-foreground">
-                            {formatCurrency(kpiValues.projectedNetWorth, displayCurrency)}
-                            {isMixedCurrency && <span className="text-sm font-normal ml-2 text-muted-foreground">(mixed currencies)</span>}
-                        </p>
-                        <Tag
-                            value={`${kpiValues.projectedNetWorth >= kpiValues.netWorth ? '+' : ''}${formatCurrency(kpiValues.projectedNetWorth - kpiValues.netWorth, displayCurrency)}`}
-                            severity={kpiValues.projectedNetWorth >= kpiValues.netWorth ? 'success' : 'danger'}
-                        />
-                    </div>
-                </div>
-            </Card>
+                </Card>
+            )}
 
             {/* Quick Actions */}
             <MaterialToolbar aria-label="Quick actions" className="grid grid-cols-2 md:grid-cols-4 gap-3">

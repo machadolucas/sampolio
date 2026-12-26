@@ -307,6 +307,13 @@ describe('calculateWealthProjection', () => {
   });
 
   describe('net worth aggregation', () => {
+    it.each([-120, 120])('retains the signed Split contribution of %i for the chart', (splitNetTotal) => {
+      const months = calculateWealthProjection(buildWealthData({ splitNetTotal }), '2026-01', '2026-02');
+      expect(months.map((m) => [m.splitNetTotal, m.netWorth])).toEqual([
+        [splitNetTotal, splitNetTotal], [splitNetTotal, splitNetTotal],
+      ]);
+    });
+
     it('calculates net worth = assets - liabilities', () => {
       const account = createMockAccount({
         startingBalance: 10000,

@@ -15,7 +15,8 @@
  */
 
 import { formatYearMonth } from '@/lib/constants';
-import type { MonthFlowData, ProjectionLineItem } from '@/types';
+import { computeScopedNetWorth, wealthCategoriesForScope, WEALTH_SCOPE_TEXT, type WealthScope } from '@/lib/wealth-chart-style';
+import type { MonthFlowData, ProjectionLineItem, WealthProjectionMonth } from '@/types';
 import type { GroupPeriodInsights, SplitInsights } from '@/lib/split-insights';
 
 /** Formats a money amount to a display string (demo-mask aware at call time). */
@@ -233,7 +234,19 @@ export interface WealthNetPoint {
     netWorth: number;
 }
 
-/** One asset or liability slice at the latest month (magnitude, not signed). */
+/** Same dates, signed components and scope as both wealth charts. */
+export function describeWealthForecast(months: WealthProjectionMonth[], scope: WealthScope, fmt: MoneyFn): string[] {
+    const points = months.map((m) => ({ month: m.yearMonth, netWorth: computeScopedNetWorth(m, scope) }));
+    const first = months[0];
+    const components = first ? wealthCategoriesForScope(scope).map<WealthComponentLike>((category) => {
+        const value = category.value(first);
+        return { label: category.label, value: Math.abs(value), kind: value < 0 ? 'liability' : 'asset' };
+    }) : [];
+    const label = scope === 'total' ? 'net worth' : 'liquid net worth';
+    return [WEALTH_SCOPE_TEXT[scope], ...describeWealth(points, components, label, fmt)];
+}
+
+/** One asset or liability slice at the first forecast month (positive magnitude). */
 export interface WealthComponentLike {
     label: string;
     /** Positive magnitude. */
@@ -242,9 +255,9 @@ export interface WealthComponentLike {
 }
 
 /**
- * Wealth / Net worth chart: what you're worth now, what it's made of, and where
+ * Wealth / Net worth chart: the first projected month end, what it's made of, and where
  * it heads by the end of the visible range. `scopeLabel` is the everyday name of
- * the number being described ("net worth" vs "spendable money"), so the same
+ * the number being described ("net worth" vs "liquid net worth"), so the same
  * function serves both the stacked WealthChart and the plain NetWorthChart.
  */
 export function describeWealth(
@@ -259,7 +272,7 @@ export function describeWealth(
 
     const now = points[0];
     const end = points[points.length - 1];
-    const sentences: string[] = [`Right now your ${scopeLabel} is about ${fmt(now.netWorth)}.`];
+    const sentences: string[] = [`At the end of ${formatYearMonth(now.month)}, your projected ${scopeLabel} is about ${fmt(now.netWorth)}.`];
 
     const assets = components
         .filter((c) => c.kind === 'asset' && c.value > 0.005)
@@ -270,7 +283,7 @@ export function describeWealth(
 
     if (assets.length > 0) {
         const top = assets.slice(0, 2).map((a) => ({ category: a.label, total: a.value }));
-        sentences.push(`Most of what you own is ${listCategories(top, fmt)}.`);
+        sentences.push(`Your largest assets include ${listCategories(top, fmt)}.`);
     }
     if (debts.length > 0) {
         const top = debts.slice(0, 2).map((d) => ({ category: d.label, total: d.value }));

@@ -1024,7 +1024,7 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
   Investments, Receivables, Home equity and a positive Split balance — colored from the
   shared pure `WEALTH_COLORS` map (`src/lib/wealth-chart-style.ts`), `role="img"` with a generated `aria-label` (no
   `ChartExplain`, since it is not a canvas chart), shown in **both** display modes, with
-  a footer sentence reconciling assets minus debts/cards/owed-split to the Net Worth KPI.
+  a footer deducting debts, cards and negative balances from positive segments to reach the Net Worth KPI.
 - **Banners** (all via the shared `AlertBanner` in `BannerStack`,
   `src/components/overview/banner-stack.tsx`): monthly **check-in due** (no snapshot
   for the current month, or months behind the last one — opens the reconciliation
@@ -1037,18 +1037,12 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
   the check-in reminder banner shows** (`isCheckInBannerVisible`) so there is a single
   entry point; it is deliberately **not** in the sidebar/top-bar chrome (still
   reachable via ⌘M and the command palette).
-- **Net-worth projection chart**: a **Total assets / Liquid** `SelectButton`
-  (`wealthScope`, default `total`) plus a toggle between net-worth-only and
-  breakdown series, horizon selector `6M / 1Y / 3Y / 5Y` (default `1y`).
-  `WealthChart` (`src/components/charts/wealth-chart.tsx`) draws **stacked bands**
-  per scope — total: Cash, Investments, Receivables, Home value (assets) /
-  Debts, Credit cards, Mortgage (liabilities); liquid: Cash, Investments, Debts,
-  Credit cards — plus a **Net worth line overlay** (Chart.js's legend is the
-  chart's only legend, shown in both modes; there is no separate hard-coded HTML
-  legend), omitting any all-zero series. `net-worth-chart.tsx` reuses the shared
-  `WEALTH_COLORS` / `wealthCategoriesForScope()` / `computeScopedNetWorth()`
-  exports from `src/lib/wealth-chart-style.ts`; its tooltip enumerates every in-scope
-  non-zero category.
+- **Net-worth projection chart** — Overview offers a forecast breakdown and a line
+  with past month ends. Both charts and the projected balance use the same selected
+  horizon and scope. Total includes the signed Split balance and mortgage equity.
+  Liquid subtracts debts and credit cards from cash and investments. The separate
+  Liquid Assets tile shows the gross amount. See `src/app/(dashboard)/overview/AGENTS.md`
+  for controls and `src/lib/wealth-chart-style.ts` for the shared calculations.
 - **This-month impact panel**: top income/expense lines for the current month; account
   balance lines use the same `currentCashBalances` values as the Cash KPI.
 - Mortgage equity/liability come from running `calculateMortgageProjection` for the
