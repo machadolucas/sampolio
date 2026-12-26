@@ -130,7 +130,9 @@ The dashboard group already wraps/authenticates pages; `/` is Home and
 [`docs/projections-and-reconciliation.md`](docs/projections-and-reconciliation.md).
 Taxed income projects at frozen `netAmount`; snapshots are last-write-wins per
 entity/month (a manual one is the month's opening balance, a bank-sync one a live
-balance carrying its stored `monthStartBalance`); occurrence overrides replace that occurrence; card-paid expenses
+balance carrying its stored `monthStartBalance`). Monthly check-in saves all
+confirmed rows and completion in one transaction. Occurrence overrides replace
+that occurrence. Card-paid expenses
 enter the card bill once; injected mortgage/budget/card/goal/trip lines are
 read-only. Scenarios reuse the same gathered inputs and are never persisted.
 

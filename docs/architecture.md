@@ -111,7 +111,7 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `account.ts` | `changeMyPassword` (Better Auth `changePassword`, revokes other sessions), `listMyPasskeys`, `getAccountDeletionPreflight`, `deleteMyAccount`, `resetMyData`, `updateMyAvatar` (self-service; Settings → Account) |
 | `bank-page.ts` | `getBankPageData`, `getBankLedger` (one account, or `all`) |
 | `cashflow-page.ts` | `getCashflowPage`, `getCashflowItems` |
-| `check-in.ts` | `getCheckInEntities`, `getCheckInExpected` |
+| `check-in.ts` | `getCheckInEntities`, `getCheckInExpected`, `saveMonthlyCheckIn` |
 | `onboarding.ts` | `getOnboardingBank` |
 | `recap.ts` | `getRecapData` |
 | `search.ts` | `searchEverything` ([spending.md](spending.md) §3) |
@@ -134,7 +134,7 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `planned.ts` | `getPlannedItems`, `getPlannedItemById`, `createPlannedItem`, `updatePlannedItem`, `deletePlannedItem`, `upsertRecurringItemOccurrenceOverride`, `deleteRecurringItemOccurrenceOverride`, `cleanupExpiredOverrides` |
 | `projection.ts` | `getProjection` (Zod-validated id + filters; logic in `computeAccountProjection`, `src/lib/account-projection.ts`) |
 | `receivables.ts` | `getReceivables`, `getReceivableById`, `createReceivable`, `updateReceivable`, `deleteReceivable`, `getRepayments`, `createRepayment`, `deleteRepayment` |
-| `reconciliation.ts` | `getBalanceSnapshots`, `getSnapshotsForEntity`, `getSnapshotsForMonth`, `getLatestSnapshot`, `createBalanceSnapshot`, `deleteBalanceSnapshot`, `getAdjustmentsForSnapshot`, `createAdjustment`, `deleteAdjustment`, `getReconciliationSessions`, `getSessionForMonth`, `getLatestCompletedSession`, `startReconciliationSession`, `completeReconciliationSession`, `updateSessionSnapshots`, `getReconciliationSummary`, `applyReconciliationBalances` |
+| `reconciliation.ts` | `getBalanceSnapshots`, `getSnapshotsForEntity`, `getSnapshotsForMonth`, `getLatestSnapshot`, `deleteBalanceSnapshot`, `getAdjustmentsForSnapshot`, `createAdjustment`, `deleteAdjustment`, `getReconciliationSessions`, `getSessionForMonth`, `getLatestCompletedSession`, `updateSessionSnapshots`, `getReconciliationSummary` |
 | `recurring.ts` | `getRecurringItems`, `getRecurringItemById`, `createRecurringItem`, `updateRecurringItem`, `deleteRecurringItem` |
 | `salary.ts` | `getSalaryConfigs`, `getSalaryConfigById`, `createSalaryConfig`, `updateSalaryConfig`, `deleteSalaryConfig` |
 | `scenario.ts` | `runScenarioProjection`, `getScenarioItems` |

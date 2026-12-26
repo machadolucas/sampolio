@@ -36,7 +36,7 @@ export const PLAIN_TERMS = {
     reconcile: {
         term: 'Monthly check-in',
         plain: 'Monthly check-in',
-        help: 'A quick confirmation of your real account balances so forecasts stay accurate. Nothing is deleted or changed elsewhere.',
+        help: 'Confirm opening balances before the first transaction of the month. These balances guide your forecasts.',
     },
     euriborDue: {
         term: 'Euribor update due',

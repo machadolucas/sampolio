@@ -108,7 +108,7 @@ describe('expectedDebtState', () => {
     const before = calculateDebtAmortization(debt, [], [], '2026-09', '2028-09', null);
     const state = expectedDebtState(debt, [], [], null, '2026-09');
     const snap = createMockSnapshot({ entityType: 'debt', entityId: debt.id, yearMonth: '2026-09', actualBalance: -state.principal });
-    // applyReconciliationBalances also rewrites initialPrincipal on check-in.
+    // saveMonthlyCheckIn also rewrites initialPrincipal on check-in.
     const after = calculateDebtAmortization({ ...debt, initialPrincipal: state.principal }, [], [], '2026-09', '2028-09', snap);
     expect(after.map(r => r.endingPrincipal)).toEqual(before.map(r => r.endingPrincipal));
   });

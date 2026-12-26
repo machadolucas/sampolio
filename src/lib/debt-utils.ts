@@ -24,7 +24,7 @@ export interface DebtPayoffOptions {
 /**
  * Best available estimate of a debt's original principal. `Debt.initialPrincipal`
  * is overwritten with the confirmed balance by every monthly check-in
- * (applyReconciliationBalances), so it is only a lower bound once a debt has
+ * (saveMonthlyCheckIn), so it is only a lower bound once a debt has
  * been reconciled; `Debt.originalPrincipal` keeps the value from before the
  * first check-in. For debts reconciled before that field existed, the largest
  * balance recorded in their snapshots (early check-ins prefilled the expected

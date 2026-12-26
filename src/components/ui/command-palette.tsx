@@ -135,7 +135,7 @@ const ACTION_COMMANDS: Command[] = [
     {
         id: 'action-reconcile',
         label: 'Monthly Check-in',
-        description: 'Verify your actual balances for this month',
+        description: 'Check balances at the start of the month',
         type: 'reconcile',
         icon: <MdSync />,
         shortcut: '⌘M',

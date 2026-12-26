@@ -1,15 +1,21 @@
 'use server';
 
-/** Reads for the monthly check-in, one request per step (see dashboard-data.ts for why). */
+/** Monthly check-in. Opening and reviewing a month are read-only. */
 
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { computeAccountProjection } from '@/lib/account-projection';
-import { cachedGetAccounts, cachedGetLatestSnapshotsByEntity, cachedGetWealthData } from '@/lib/db/cached';
+import { cachedGetAccounts, cachedGetBalanceSnapshots, cachedGetWealthData } from '@/lib/db/cached';
 import {
   expectedCashBalance, expectedDebtState, expectedInvestmentBalance, expectedReceivableBalance,
 } from '@/lib/reconcile-prefill';
-import { yearMonthSchema } from '@/lib/schemas/id.schema';
-import type { ApiResponse, Debt, FinancialAccount, InvestmentAccount, Receivable, YearMonth } from '@/types';
+import { updateTag } from '@/lib/cache-tags';
+import { CURRENCY_VALUES } from '@/lib/constants';
+import { CheckInConflictError, saveMonthlyCheckIn as saveCheckIn } from '@/lib/db/reconciliation';
+import { latestSnapshotsByEntity, snapshotEntityKey } from '@/lib/latest-snapshots';
+import { getCurrentYearMonth } from '@/lib/projection';
+import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
+import type { ApiResponse, BalanceSnapshot, CheckInEntry, Debt, FinancialAccount, InvestmentAccount, Receivable, YearMonth } from '@/types';
 
 export interface CheckInEntities {
   accounts: FinancialAccount[];
@@ -41,46 +47,61 @@ export async function getCheckInEntities(): Promise<ApiResponse<CheckInEntities>
 }
 
 export interface ExpectedBalance {
-  expected: number;
+  expected: number | null;
   remainingInstallments?: number;
+  historyOnly?: boolean;
 }
 
 /**
- * What the forecasts hold for the START of `yearMonth`, per entity id. An
- * entity whose value can't be worked out is left out, and keeps its stored one.
+ * Opening balances by type and id. A forecast cannot be run backwards from a
+ * later anchor. Use a recorded opening for that month or leave the field blank.
  */
 export async function getCheckInExpected(yearMonth: YearMonth): Promise<ApiResponse<Record<string, ExpectedBalance>>> {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    if (!yearMonthSchema.safeParse(yearMonth).success) return { success: false, error: 'Invalid month' };
+    if (!yearMonthSchema.safeParse(yearMonth).success || yearMonth > getCurrentYearMonth()) {
+      return { success: false, error: 'Choose the current month or an earlier month.' };
+    }
     const userId = session.user.id;
     const [accounts, wealth, snapshots] = await Promise.all([
-      cachedGetAccounts(userId), cachedGetWealthData(userId), cachedGetLatestSnapshotsByEntity(userId),
+      cachedGetAccounts(userId), cachedGetWealthData(userId), cachedGetBalanceSnapshots(userId),
     ]);
+    const latest = latestSnapshotsByEntity(snapshots);
+    const recorded = new Map(snapshots.filter(s => s.yearMonth === yearMonth).map(s => [snapshotEntityKey(s.entityType, s.entityId), s]));
     const result: Record<string, ExpectedBalance> = {};
-    const work = async (id: string, compute: () => ExpectedBalance | null | Promise<ExpectedBalance | null>) => {
-      try {
-        const value = await compute();
-        if (value) result[id] = value;
-      } catch (error) {
-        console.error('Expected balance failed:', error);
+    const work = async (
+      key: string, start: YearMonth,
+      compute: (anchor: BalanceSnapshot | null) => ExpectedBalance | Promise<ExpectedBalance>,
+    ) => {
+      const anchor = latest[key] ?? null;
+      if (yearMonth < start || (anchor && yearMonth < anchor.yearMonth)) {
+        const saved = recorded.get(key);
+        const opening = saved?.source === 'bank-sync' ? saved.monthStartBalance : saved?.actualBalance;
+        result[key] = {
+          expected: opening == null ? null : saved?.entityType === 'debt' ? Math.abs(opening) : opening,
+          historyOnly: true,
+        };
+        return;
       }
+      result[key] = await compute(anchor);
     };
+
+    // A failed read must never silently turn a stored starting value into a
+    // confirmed opening. Missing forecast rows are safe to fill in manually.
     await Promise.all([
-      ...accounts.filter((a) => !a.isArchived).map((a) => work(a.id, async () => {
-        const projection = await computeAccountProjection(userId, a.id);
-        const expected = projection && expectedCashBalance(projection.monthly, yearMonth);
-        return expected === null ? null : { expected };
+      ...accounts.filter(a => !a.isArchived).map(a => work(snapshotEntityKey('cash-account', a.id), a.startingDate, async () => {
+        const projection = await computeAccountProjection(userId, a.id, { filters: { endDate: yearMonth } });
+        return { expected: projection && expectedCashBalance(projection.monthly, yearMonth) };
       })),
-      ...wealth.investments.map((i) => work(i.id, () => ({
-        expected: expectedInvestmentBalance(i, i.contributions, snapshots[`investment:${i.id}`] ?? null, yearMonth),
+      ...wealth.investments.filter(i => !i.isArchived).map(i => work(snapshotEntityKey('investment', i.id), i.valuationDate, anchor => ({
+        expected: expectedInvestmentBalance(i, i.contributions, anchor, yearMonth),
       }))),
-      ...wealth.receivables.map((r) => work(r.id, () => ({
-        expected: expectedReceivableBalance(r, r.repayments, snapshots[`receivable:${r.id}`] ?? null, yearMonth),
+      ...wealth.receivables.filter(r => !r.isArchived).map(r => work(snapshotEntityKey('receivable', r.id), r.startDate, anchor => ({
+        expected: expectedReceivableBalance(r, r.repayments, anchor, yearMonth),
       }))),
-      ...wealth.debts.map((d) => work(d.id, () => {
-        const state = expectedDebtState(d, d.referenceRates, d.extraPayments, snapshots[`debt:${d.id}`] ?? null, yearMonth);
+      ...wealth.debts.filter(d => !d.isArchived).map(d => work(snapshotEntityKey('debt', d.id), d.startDate, anchor => {
+        const state = expectedDebtState(d, d.referenceRates, d.extraPayments, anchor, yearMonth);
         return { expected: state.principal, remainingInstallments: state.remainingInstallments };
       })),
     ]);
@@ -88,5 +109,43 @@ export async function getCheckInExpected(yearMonth: YearMonth): Promise<ApiRespo
   } catch (error) {
     console.error('Get check-in balances error:', error);
     return { success: false, error: 'Failed to work out the expected balances' };
+  }
+}
+
+const entriesSchema = z.array(z.object({
+  entityType: z.enum(['cash-account', 'investment', 'receivable', 'debt']),
+  entityId: idSchema,
+  currency: z.enum(CURRENCY_VALUES),
+  expectedBalance: z.number(),
+  actualBalance: z.number(),
+  remainingInstallments: z.number().int().nonnegative().optional(),
+  installmentAmount: z.number().nonnegative().optional(),
+}).refine(entry => entry.entityType === 'debt'
+  ? entry.actualBalance >= 0 && entry.expectedBalance >= 0
+  : entry.remainingInstallments === undefined && entry.installmentAmount === undefined,
+)).min(1).refine(rows => new Set(rows.map(r => snapshotEntityKey(r.entityType, r.entityId))).size === rows.length);
+
+export async function saveMonthlyCheckIn(yearMonth: YearMonth, entries: CheckInEntry[]): Promise<ApiResponse<null>> {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
+    if (!yearMonthSchema.safeParse(yearMonth).success || yearMonth > getCurrentYearMonth()) {
+      return { success: false, error: 'Choose the current month or an earlier month.' };
+    }
+    const parsed = entriesSchema.safeParse(entries);
+    if (!parsed.success) return { success: false, error: 'Check the balances and installment details and try again.' };
+
+    const userId = session.user.id;
+    await saveCheckIn(userId, yearMonth, parsed.data);
+    const tags = { 'cash-account': 'accounts', investment: 'investments', receivable: 'receivables', debt: 'debts' };
+    updateTag(`user:${userId}:reconciliation`);
+    for (const tag of new Set(parsed.data.map(row => tags[row.entityType]))) updateTag(`user:${userId}:${tag}`);
+    return { success: true, data: null };
+  } catch (error) {
+    if (error instanceof CheckInConflictError) {
+      return { success: false, error: 'Your accounts changed. Reopen the check-in to refresh your balances.' };
+    }
+    console.error('Monthly check-in error:', error);
+    return { success: false, error: 'Could not save your check-in. Please try again.' };
   }
 }

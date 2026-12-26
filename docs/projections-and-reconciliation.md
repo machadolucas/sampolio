@@ -612,39 +612,44 @@ an estimate (`openingIsEstimate` from `bankSnapshotProvenance`: a historical
 available-type balance) is never written at all — the previous anchor stays (see
 [bank-sync.md](bank-sync.md)).
 
-### The 3-step wizard (`src/components/reconcile/reconcile-wizard.tsx`)
+### Monthly check-in (`src/components/reconcile/reconcile-wizard.tsx`)
 
-1. **Month** — pick `yearMonth`; `startReconciliationSession` upserts the session.
-2. **Balances** — all non-archived cash accounts, investments, receivables, and debts
-   are listed. `refineExpectedBalances` sets every row's expected value to the engine's
-   **start-of-month** value for the chosen month, matching the manual snapshot rule
-   (§3): cash via `expectedCashBalance` over the account's `getProjection` rows (an
-   actualized row's `openingBalance`, else its `startingBalance`); investments,
-   receivables and debts from the wealth sub-engines anchored on each entity's latest
-   snapshot (`expectedInvestmentBalance`, `expectedReceivableBalance` — projected from
-   the current month so expected repayments in between are kept — and
-   `expectedDebtState`, which also prefills remaining installments, all in
-   `src/lib/reconcile-prefill.ts`). A month before an entity's anchor keeps the stored
-   value. Actuals are prefilled to expected (zero variance until edited), so confirming
-   an untouched row re-anchors at the value the projection already had and nothing moves.
-   Debts are entered as positive values; their variance is computed inverted
-   (`expected − actual`, a decrease is good). Debts additionally expose **Remaining
-   Installments** and **Installment Amount** inputs (hidden in simple display mode).
-3. **Review & complete** — on confirm, for every entity with a non-null actual (changed
-   or not — confirming an unchanged balance still moves the anchor):
-   - `createBalanceSnapshot` (debt expected/actual negated on write), sequentially; if
-     any write fails the wizard stops before applying balances, names the failed rows,
-     and shows no "Check-in saved" toast;
-   - `applyReconciliationBalances` (`src/lib/actions/reconciliation.ts`) writes the
-     actuals into each entity's current-state field: cash `startingBalance`, investment
-     `currentValuation`, receivable `currentBalance`, debt
-     `initialPrincipal = Math.abs(actual)` plus `remainingInstallments` /
-     `installmentAmount` when entered; before the first overwrite of a debt's
-     `initialPrincipal` it stores the old value once as `Debt.originalPrincipal`, the
-     progress baseline read by `getDebtOriginalPrincipal` (`src/lib/debt-utils.ts`).
-     These current-state updates feed displays and genesis fallbacks; forecasts re-base
-     on the snapshot regardless — the account's `startingDate` is never touched;
-   - `completeReconciliationSession`.
+1. **Month.** Advanced mode offers the current month and past months in this and the
+   previous two calendar years. Simple mode opens the current month directly. Each
+   opening has its own draft and request identity. Going back to the same month keeps
+   edits. Switching months with edits asks before discarding them. Viewing a month
+   leaves session status and reminders unchanged.
+2. **Opening balances.** `getCheckInEntities` and `getCheckInExpected` in
+   `src/lib/actions/check-in.ts` load active entities and suggested openings, keyed by
+   type and id. Cash uses `expectedCashBalance` on a projection ending in the selected
+   month. An actualized row uses `openingBalance` because `startingBalance` already
+   includes booked transactions. Investments, receivables and debts use
+   `expectedInvestmentBalance`, `expectedReceivableBalance` and `expectedDebtState`
+   (`src/lib/reconcile-prefill.ts`). An unavailable opening stays blank. A failed
+   request offers retry. To confirm zero, enter zero. Clear a balance to skip that row.
+   - Before the entity's start or its latest snapshot, **History only** rows use a
+     recorded manual opening or a bank snapshot's `monthStartBalance` when available.
+     Saving a historical row preserves newer balances and loan terms.
+   - Debt principal is entered as positive. Its variance is expected minus actual.
+     Advanced mode also offers remaining installments and installment amount for
+     debt rows that can update the current terms.
+3. **Review and save.** Advanced mode groups differences by currency and lists edits
+   and omissions. Simple mode saves directly from the balances screen. Every nonblank
+   row is confirmed, even when unchanged. An entered balance without a forecast
+   supplies both the expected and the actual value, giving zero variance.
+   - The `saveMonthlyCheckIn` action validates the month and entries, then the DB
+     function of the same name (`src/lib/db/reconciliation.ts`) checks ownership,
+     active status and currency. One synchronous transaction upserts the manual
+     snapshots, patches applicable entity fields and marks the session complete.
+     A failure rolls back the batch. A correction reuses the month's session and
+     snapshot ids. Independent successful same-month writes still follow §3.
+   - The opening updates cash `startingBalance` (preserving `startingDate`),
+     investment `currentValuation`, receivable `currentBalance` and debt
+     `initialPrincipal` plus any supplied terms. Debt snapshots store negative
+     expected and actual values. `originalPrincipal` keeps the first pre-check-in
+     principal for `getDebtOriginalPrincipal` in `src/lib/debt-utils.ts`.
+     Receivable reads in `src/lib/db/receivables.ts` recompute the displayed balance
+     from original principal and repayments. Receivable forecasts use the snapshot.
 
 ### What a snapshot does to each projection
 

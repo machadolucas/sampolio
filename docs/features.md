@@ -1026,11 +1026,11 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
   `ChartExplain`, since it is not a canvas chart), shown in **both** display modes, with
   a footer deducting debts, cards and negative balances from positive segments to reach the Net Worth KPI.
 - **Banners** (all via the shared `AlertBanner` in `BannerStack`,
-  `src/components/overview/banner-stack.tsx`): monthly **check-in due** (no snapshot
-  for the current month, or months behind the last one — opens the reconciliation
-  wizard; can be turned off via `UserPreferences.checkInRemindersEnabled` in
+  `src/components/overview/banner-stack.tsx`): monthly **check-in due** (`isCheckInDue` checks
+  the latest completed session against the current month). The reminder opens the
+  wizard and can be turned off via `UserPreferences.checkInRemindersEnabled` in
   Settings → General → Reminders, for bank-synced users who rarely need manual
-  check-ins), **Euribor due** (`isEuriborUpdateDue`, see [mortgage.md](mortgage.md)),
+  check-ins. Other banners cover **Euribor due** (`isEuriborUpdateDue`, see [mortgage.md](mortgage.md)),
   and **bank consent renewal** (`getBankConnectionsNeedingAttention`, deep-links to
   `/settings?tab=banking` — see [bank-sync.md](bank-sync.md)). The Overview header's
   "Monthly check-in" button is the primary check-in affordance, but it **hides while
@@ -1244,7 +1244,7 @@ mode, read from `useAppContext().displayMode`. Conventions:
   ("Money in / Money out / Left over" banner with a sentiment sentence; charts + all-months table
   behind "Show details"), Mortgage (`MyMortgageSummaryCard` personal card; per-loan cards and
   advanced charts hidden), Settings (Data & Storage + Admin tabs hidden), and the reconcile wizard
-  (one-screen check-in: auto-starts on the current month, single "Save check-in" button).
+  (one screen with the current month’s opening balances and a single "Save check-in" button).
 - **Nav slimming**: nav entries carry `simpleModeVisible` in `nav-config.tsx`; every surface renders
   from `useVisibleNavItems()` (sidebar, drawer) or, for the bottom-nav, from
   `resolveBottomNavIds()` — whose per-mode defaults `DEFAULT_BOTTOM_NAV_IDS` /

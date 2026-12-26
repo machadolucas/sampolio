@@ -1,9 +1,15 @@
 import * as crypto from 'crypto';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { v4 as uuidv4 } from 'uuid';
+import { snapshotEntityKey } from '@/lib/latest-snapshots';
+import { isYearMonth } from '@/lib/safe-id';
 import { assertSafeId } from './encryption';
-import { deleteRows, inTx, listRows, nextSeq, putDoc } from './sqlite/docs';
-import { balanceSnapshot, reconciliationAdjustment, reconciliationSession } from './sqlite/schema';
-import type { BalanceSnapshot, ReconciliationAdjustment, ReconciliationSession, EntityType, AdjustmentCategory } from '@/types';
+import { deleteRows, getDoc, inTx, listRows, nextSeq, putDoc } from './sqlite/docs';
+import { balanceSnapshot, debt, finAccount, investment, receivable, reconciliationAdjustment, reconciliationSession } from './sqlite/schema';
+import type {
+  AdjustmentCategory, BalanceSnapshot, CheckInEntry, Debt, EntityType, FinancialAccount,
+  InvestmentAccount, Receivable, ReconciliationAdjustment, ReconciliationSession,
+} from '@/types';
 
 // Snapshots, adjustments and sessions are ordered per-user lists: one row per
 // element, `seq` keeping the order (an upsert keeps its position, a new row
@@ -109,31 +115,36 @@ export async function createBalanceSnapshot(
     // likewise overwrites the current bank value (until the next sync), letting
     // the user correct a mid-clearing or otherwise wrong bank balance.
 
-    const snapshot: BalanceSnapshot = {
-      id: existing ? existing.doc.id : crypto.randomUUID(),
-      userId,
+    const { balanceType, balanceAsOf, monthStartBalance } = bankProvenance ?? {};
+    return writeBalanceSnapshot(userId, {
       entityType,
       entityId,
       yearMonth,
       expectedBalance,
       actualBalance,
-      variance: actualBalance - expectedBalance,
       source,
       createdAt: new Date().toISOString(),
-    };
-    if (bankProvenance?.balanceType !== undefined) snapshot.balanceType = bankProvenance.balanceType;
-    if (bankProvenance?.balanceAsOf !== undefined) snapshot.balanceAsOf = bankProvenance.balanceAsOf;
-    if (bankProvenance?.monthStartBalance !== undefined) {
-      snapshot.monthStartBalance = bankProvenance.monthStartBalance;
-    }
-
-    if (existing) {
-      writeAt(balanceSnapshot, userId, existing.seq, snapshot);
-    } else {
-      append(balanceSnapshot, userId, snapshot);
-    }
-    return snapshot;
+      ...(balanceType === undefined ? {} : { balanceType }),
+      ...(balanceAsOf === undefined ? {} : { balanceAsOf }),
+      ...(monthStartBalance === undefined ? {} : { monthStartBalance }),
+    }, existing?.seq ?? nextSeq(balanceSnapshot, { userId }), existing?.doc.id);
   });
+}
+
+function writeBalanceSnapshot(
+  userId: string,
+  values: Omit<BalanceSnapshot, 'id' | 'userId' | 'variance'>,
+  seq: number,
+  id = uuidv4()
+): BalanceSnapshot {
+  const snapshot: BalanceSnapshot = {
+    ...values,
+    id,
+    userId,
+    variance: values.actualBalance - values.expectedBalance,
+  };
+  writeAt(balanceSnapshot, userId, seq, snapshot);
+  return snapshot;
 }
 
 export async function deleteBalanceSnapshot(userId: string, snapshotId: string): Promise<boolean> {
@@ -238,32 +249,123 @@ export async function createReconciliationSession(
   userId: string,
   yearMonth: string
 ): Promise<ReconciliationSession> {
+  return inTx(() => writeSessionForMonth(userId, yearMonth, 'in-progress', new Date().toISOString()));
+}
+
+function writeSessionForMonth(
+  userId: string,
+  yearMonth: string,
+  status: ReconciliationSession['status'],
+  now: string
+): ReconciliationSession {
+  const existing = readList<ReconciliationSession>(reconciliationSession, userId).find(
+    (row) => row.doc.yearMonth === yearMonth
+  );
+  const session: ReconciliationSession = {
+    id: existing?.doc.id ?? uuidv4(),
+    userId,
+    yearMonth,
+    status,
+    startedAt: status === 'completed' ? existing?.doc.startedAt ?? now : now,
+    ...(status === 'completed' ? { completedAt: now } : {}),
+    snapshots: existing?.doc.snapshots ?? [],
+    adjustments: existing?.doc.adjustments ?? [],
+  };
+  writeAt(reconciliationSession, userId, existing?.seq ?? nextSeq(reconciliationSession, { userId }), session);
+  return session;
+}
+
+export class CheckInConflictError extends Error {
+  override name = 'CheckInConflictError';
+}
+
+/** Record each opening balance and mark the month complete in the same commit. */
+export async function saveMonthlyCheckIn(
+  userId: string,
+  yearMonth: string,
+  entries: CheckInEntry[]
+): Promise<ReconciliationSession> {
+  const uid = assertSafeId(userId, 'userId');
+  if (!isYearMonth(yearMonth) || entries.length === 0) {
+    throw new CheckInConflictError('A valid month and at least one balance are required.');
+  }
+
   return inTx(() => {
-    // Check if session already exists for this month
-    const existing = readList<ReconciliationSession>(reconciliationSession, userId).find(
-      r => r.doc.yearMonth === yearMonth
-    );
-
-    const session: ReconciliationSession = {
-      id: existing ? existing.doc.id : crypto.randomUUID(),
-      userId,
-      yearMonth,
-      status: 'in-progress',
-      startedAt: new Date().toISOString(),
-      snapshots: [],
-      adjustments: [],
-    };
-
-    if (existing) {
-      // Update existing session but keep snapshots if any
-      session.snapshots = existing.doc.snapshots;
-      session.adjustments = existing.doc.adjustments;
-      writeAt(reconciliationSession, userId, existing.seq, session);
-    } else {
-      append(reconciliationSession, userId, session);
+    const existingSnapshots = readList<BalanceSnapshot>(balanceSnapshot, uid);
+    const sameMonth = new Map<string, Positioned<BalanceSnapshot>>();
+    const hasLaterSnapshot = new Set<string>();
+    let nextSnapshotSeq = (existingSnapshots.at(-1)?.seq ?? -1) + 1;
+    for (const row of existingSnapshots) {
+      const { entityType, entityId, yearMonth: snapshotMonth } = row.doc;
+      const key = snapshotEntityKey(entityType, entityId);
+      if (snapshotMonth === yearMonth && !sameMonth.has(key)) sameMonth.set(key, row);
+      if (snapshotMonth > yearMonth) hasLaterSnapshot.add(key);
     }
-    return session;
+
+    const now = new Date().toISOString();
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      const entityId = assertSafeId(entry.entityId, 'entityId');
+      const key = snapshotEntityKey(entry.entityType, entityId);
+      if (seen.has(key)) throw new CheckInConflictError('An entity appears more than once in this check-in.');
+      seen.add(key);
+
+      applyOpeningBalance({ userId: uid, id: entityId }, entry, yearMonth, hasLaterSnapshot.has(key), now);
+      const sign = entry.entityType === 'debt' ? -1 : 1;
+      const existing = sameMonth.get(key);
+      const seq = existing?.seq ?? nextSnapshotSeq++;
+      writeBalanceSnapshot(uid, {
+        entityType: entry.entityType,
+        entityId,
+        yearMonth,
+        expectedBalance: sign * entry.expectedBalance,
+        actualBalance: sign * entry.actualBalance,
+        source: 'manual',
+        createdAt: now,
+      }, seq, existing?.doc.id);
+    }
+
+    return writeSessionForMonth(uid, yearMonth, 'completed', now);
   });
+}
+
+function applyOpeningBalance(
+  key: { userId: string; id: string },
+  entry: CheckInEntry,
+  yearMonth: string,
+  hasLaterSnapshot: boolean,
+  updatedAt: string
+): void {
+  const { actualBalance, currency } = entry;
+  function update<T extends { currency: CheckInEntry['currency']; isArchived: boolean }>(
+    table: SQLiteTable,
+    startMonth: (entity: T) => string,
+    patch: (entity: T) => Partial<T>
+  ): void {
+    const entity = getDoc<T>(table, key);
+    if (!entity || entity.isArchived || entity.currency !== currency) {
+      throw new CheckInConflictError('One of your balances changed while you were checking in. Reopen the check-in and try again.');
+    }
+    // Keep an older check-in as history without editing the newer anchor's fields.
+    if (hasLaterSnapshot || yearMonth < startMonth(entity)) return;
+    putDoc(table, key, { ...entity, ...patch(entity), updatedAt });
+  }
+
+  switch (entry.entityType) {
+    case 'cash-account':
+      return update<FinancialAccount>(finAccount, (account) => account.startingDate, () => ({ startingBalance: actualBalance }));
+    case 'investment':
+      return update<InvestmentAccount>(investment, (account) => account.valuationDate, () => ({ currentValuation: actualBalance }));
+    case 'receivable':
+      return update<Receivable>(receivable, (item) => item.startDate, () => ({ currentBalance: actualBalance }));
+    case 'debt':
+      return update<Debt>(debt, (item) => item.startDate, (item) => ({
+        initialPrincipal: actualBalance,
+        originalPrincipal: item.originalPrincipal ?? item.initialPrincipal,
+        ...(entry.remainingInstallments === undefined ? {} : { remainingInstallments: entry.remainingInstallments }),
+        ...(entry.installmentAmount === undefined ? {} : { installmentAmount: entry.installmentAmount }),
+      }));
+  }
 }
 
 /** Read-modify-write one session in place (keeps its position). */

@@ -50,8 +50,8 @@ export function CheckinNotifier() {
         const title = 'Time for your monthly check-in';
         const options: NotificationOptions = {
           body: lastReconciled
-            ? `Your last check-in was ${lastReconciled}. Verify your balances for ${currentMonth} to keep projections accurate.`
-            : `Verify your balances for ${currentMonth} to keep projections accurate.`,
+            ? `Your last check-in was ${lastReconciled}. Verify your opening balances for ${currentMonth} to keep projections accurate.`
+            : `Verify your opening balances for ${currentMonth} to keep projections accurate.`,
           tag: `checkin-${currentMonth}`,
           icon: '/icons/icon-192.png',
         };

@@ -105,7 +105,7 @@ Pieces of the `/overview` wealth dashboard:
 - `forecast-vs-actual-card.tsx` — `PlanCheckCard`: "Plan vs reality" (pure engine in `src/lib/forecast-vs-actual.ts`)
 
 ### `reconcile/`
-- `reconcile-wizard.tsx` — Monthly check-in. Advanced mode: 3 steps (Select month → Enter actual balances for all entities → Review variances and confirm), with special handling for debt installments. **Simple mode**: one screen — auto-starts a session on the current month, shows the pre-filled balances list with reassurance copy, and a single "Save check-in" button. Expected/actual values prefill from the engines' start-of-month values (`src/lib/reconcile-prefill.ts`; `docs/projections-and-reconciliation.md` §9). The dialog has no `dismissableMask` (a stray outside click must not discard entered balances). Snapshots are written sequentially; any failure stops before balances are applied, names the failed rows in an error + toast, and never shows "Check-in saved".
+- `reconcile-wizard.tsx` — `CheckInForm` reads opening balances for each new dialog opening. Advanced mode offers Month → Balances → Review, with differences by currency. Simple mode goes straight to the current month. Clear a balance to skip it. The dialog guards unsaved balances and debt terms and blocks dismissal while saving. Only Save calls `saveMonthlyCheckIn` (see `docs/projections-and-reconciliation.md` §9).
 
 ### `ui/`
 Shared UI components:

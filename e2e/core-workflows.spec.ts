@@ -130,7 +130,9 @@ test('monthly check-in keeps typed balances after an outside press', async ({
   });
   await expect(continueButton).toBeEnabled();
   await continueButton.click();
-  const amount = dialog.getByLabel('Actual balance for Everyday account', {
+  await expect(dialog.getByRole('heading', { name: /Opening balances on 1\./ })).toBeVisible();
+  await expect(dialog).toContainText('a live balance can count them twice');
+  const amount = dialog.getByLabel('Opening balance for Everyday account', {
     exact: true,
   });
   await amount.fill('2500,50');
@@ -140,9 +142,21 @@ test('monthly check-in keeps typed balances after an outside press', async ({
   await expect(dialog).toBeVisible();
   await expect(amount).toHaveValue(/2.*500,50/);
   await expectAccessibleModal(page);
-  await dialog
-    .getByRole('button', { name: 'Close dialog', exact: true })
-    .click();
+  await dialog.getByRole('button', { name: 'Back' }).click();
+  await continueButton.click();
+  await expect(amount).toHaveValue(/2.*500,50/);
+  await continueButton.click();
+  await expect(dialog).toContainText('Your check-in for');
+  await expect(dialog).toContainText('Everyday account');
+  await expectAccessibleModal(page);
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  const discard = page.getByRole('alertdialog', { name: 'Discard your changes?' });
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await dialog.getByRole('button', { name: 'Back' }).click();
+  await expect(amount).toHaveValue(/2.*500,50/);
+  await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await discard.getByRole('button', { name: 'Discard', exact: true }).click();
   await expect(dialog).toBeHidden();
 });
 

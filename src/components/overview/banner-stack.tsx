@@ -62,10 +62,10 @@ export function BannerStack({
                     action={{ label: lastReconciled ? 'Check in now' : 'Start check-in', onClick: onStartCheckIn }}
                 >
                     {!lastReconciled
-                        ? <>You haven&apos;t done a check-in yet. Verify your balances for {formatYearMonth(currentYearMonth)} to keep projections accurate.</>
+                        ? <>You haven&apos;t done a check-in yet. Verify your opening balances for {formatYearMonth(currentYearMonth)} to keep projections accurate.</>
                         : monthsBehind === 1
-                            ? <>Your last check-in was {formatYearMonth(lastReconciled)}. Time to check in for {formatYearMonth(currentYearMonth)}.</>
-                            : <>It&apos;s been {monthsBehind} months since your last check-in ({formatYearMonth(lastReconciled)}). Check in for {formatYearMonth(currentYearMonth)} to keep your forecasts accurate.</>}
+                            ? <>Your last check-in was {formatYearMonth(lastReconciled)}. Check your opening balances for {formatYearMonth(currentYearMonth)}.</>
+                            : <>It&apos;s been {monthsBehind} months since your last check-in ({formatYearMonth(lastReconciled)}). Check the opening balances for {formatYearMonth(currentYearMonth)} to keep your forecasts accurate.</>}
                 </AlertBanner>
             )}
 

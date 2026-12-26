@@ -4,6 +4,7 @@ import { ControlGroup } from '@/components/ui/page-header';
 
 import { useState, useEffect, useCallback, useRef, useId } from 'react';
 import { MdAccountBalanceWallet, MdArrowBack, MdArrowForward, MdCheck, MdError } from 'react-icons/md';
+import { requestConfirmation } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Steps } from '@/components/ui/steps';
@@ -16,18 +17,14 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { LoadError } from '@/components/ui/load-error';
 import { useTheme } from '@/components/providers/theme-provider';
 import { useToast } from '@/components/providers/toast-provider';
-import { formatCurrency, formatYearMonth, MONTHS } from '@/lib/constants';
+import { formatCurrency, formatDate, formatYearMonth, MONTHS } from '@/lib/constants';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
-import { getCheckInEntities, getCheckInExpected } from '@/lib/actions/check-in';
-import {
-    startReconciliationSession,
-    createBalanceSnapshot,
-    completeReconciliationSession,
-    applyReconciliationBalances,
-  } from '@/lib/actions/reconciliation';
+import { getCheckInEntities, getCheckInExpected, saveMonthlyCheckIn, type CheckInEntities } from '@/lib/actions/check-in';
+import { isYearMonth } from '@/lib/safe-id';
+import { snapshotEntityKey } from '@/lib/latest-snapshots';
 import { useAppContext } from '@/components/layout/app-layout';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
-import type { EntityType, Currency } from '@/types';
+import type { CheckInEntry, EntityType, Currency } from '@/types';
 
 interface ReconcileWizardProps {
     visible: boolean;
@@ -41,7 +38,8 @@ interface EntityRow {
     entityId: string;
     name: string;
     currency: Currency;
-    expectedBalance: number;
+    expectedBalance: number | null;
+    historyOnly?: boolean;
     actualBalance: number | null;
     variance: number;
     // Debt-specific reconciliation fields
@@ -64,7 +62,35 @@ const ENTITY_KINDS: { type: EntityType; title: string; one: string; many: string
     { type: 'debt', title: 'Debts', one: 'debt', many: 'debts' },
 ];
 
-export function ReconcileWizard({
+// Keep the closing animation, but start each opening with its own month, requests and draft.
+export function ReconcileWizard(props: ReconcileWizardProps) {
+    const [wasVisible, setWasVisible] = useState(props.visible);
+    const [opening, setOpening] = useState(0);
+    if (wasVisible !== props.visible) {
+        setWasVisible(props.visible);
+        if (props.visible) setOpening(n => n + 1);
+    }
+    return <CheckInForm key={opening} {...props} />;
+}
+
+function emptyBalances(data: CheckInEntities): EntityRow[] {
+    const row = (entityType: EntityType, item: { id: string; name: string; currency: Currency }): EntityRow => ({
+        entityType, entityId: item.id, name: item.name, currency: item.currency,
+        expectedBalance: null, actualBalance: null, variance: 0,
+    });
+    return [
+        ...data.accounts.map(item => row('cash-account', item)),
+        ...data.investments.map(item => row('investment', item)),
+        ...data.receivables.map(item => row('receivable', item)),
+        ...data.debts.map(item => ({
+            ...row('debt', item),
+            remainingInstallments: item.remainingInstallments ?? null,
+            installmentAmount: item.installmentAmount ?? null,
+        })),
+    ];
+}
+
+function CheckInForm({
     visible,
     onHide,
     onComplete,
@@ -74,7 +100,10 @@ export function ReconcileWizard({
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const appContext = useAppContext();
-    const isSimple = appContext?.displayMode === 'simple';
+    const [isSimple] = useState(appContext?.displayMode === 'simple');
+    const [currentMonth] = useState(getCurrentYearMonth);
+    const [openingMonth] = useState(() => !isSimple && isYearMonth(initialYearMonth) && initialYearMonth <= currentMonth
+        ? initialYearMonth : currentMonth);
 
     const [activeStep, setActiveStep] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
@@ -82,311 +111,183 @@ export function ReconcileWizard({
     const [error, setError] = useState('');
     const [loadFailed, setLoadFailed] = useState(false);
 
-    // Step 1: Month selection
-    const [selectedYearMonth, setSelectedYearMonth] = useState(initialYearMonth || getCurrentYearMonth());
-    const [selectedYear, setSelectedYear] = useState(parseInt(selectedYearMonth.split('-')[0]));
-    const [selectedMonth, setSelectedMonth] = useState(parseInt(selectedYearMonth.split('-')[1]));
-
-    // Entity data
+    const [selectedYearMonth, setSelectedYearMonth] = useState(openingMonth);
+    const [selectedYear, selectedMonth] = selectedYearMonth.split('-').map(Number);
+    const [currentYear, currentMonthNumber] = currentMonth.split('-').map(Number);
+    const [draftMonth, setDraftMonth] = useState<string>();
+    const [rows, setRows] = useState<EntityRow[]>([]);
     const [entities, setEntities] = useState<EntityRow[]>([]);
-    const [sessionId, setSessionId] = useState<string | null>(null);
+    const [baseline, setBaseline] = useState<EntityRow[]>([]);
     const toast = useToast();
+    const request = useRef<symbol | null>(null);
+    const busy = useRef(false);
 
-    // Fetch all entities
-    const fetchEntities = useCallback(async () => {
+    const loadBalances = useCallback(async (items: EntityRow[], month: string) => {
+        const ticket = Symbol();
+        request.current = ticket;
+        busy.current = true;
         setIsLoading(true);
-        setLoadFailed(false);
         setError('');
-
-        try {
-            const res = await getCheckInEntities();
-            if (!res.success || !res.data) {
-                setLoadFailed(true);
-                return;
-            }
-            const { accounts, investments, receivables, debts } = res.data;
-            const rows: EntityRow[] = [];
-
-            // Cash accounts
-            for (const account of accounts) {
-                const balance = account.startingBalance;
-                rows.push({
-                    entityType: 'cash-account',
-                    entityId: account.id,
-                    name: account.name,
-                    currency: account.currency,
-                    expectedBalance: balance,
-                    actualBalance: balance,
-                    variance: 0,
-                });
-            }
-
-            // Investments
-            for (const investment of investments) {
-                const balance = investment.currentValuation ?? investment.startingValuation;
-                rows.push({
-                    entityType: 'investment',
-                    entityId: investment.id,
-                    name: investment.name,
-                    currency: investment.currency,
-                    expectedBalance: balance,
-                    actualBalance: balance,
-                    variance: 0,
-                });
-            }
-
-            // Receivables
-            for (const receivable of receivables) {
-                const balance = receivable.currentBalance;
-                rows.push({
-                    entityType: 'receivable',
-                    entityId: receivable.id,
-                    name: receivable.name,
-                    currency: receivable.currency,
-                    expectedBalance: balance,
-                    actualBalance: balance,
-                    variance: 0,
-                });
-            }
-
-            // Debts – stored and displayed as positive values;
-            // the system handles the negative wealth impact internally.
-            for (const debt of debts) {
-                rows.push({
-                    entityType: 'debt',
-                    entityId: debt.id,
-                    name: debt.name,
-                    currency: debt.currency,
-                    expectedBalance: debt.initialPrincipal,
-                    actualBalance: debt.initialPrincipal,
-                    variance: 0,
-                    remainingInstallments: debt.remainingInstallments ?? null,
-                    installmentAmount: debt.installmentAmount ?? null,
-                });
-            }
-
-            setEntities(rows);
-        } catch (err) {
-            setLoadFailed(true);
-            console.error(err);
-        } finally {
-            setIsLoading(false);
+        const res = await getCheckInExpected(month).catch(() => null);
+        if (request.current !== ticket) return;
+        busy.current = false;
+        setIsLoading(false);
+        if (!res?.success || !res.data) {
+            setError(res?.error || 'Could not load opening balances. Please try again.');
+            return;
         }
+        const expected = res.data;
+        const next = items.map(item => {
+            const estimate = expected[snapshotEntityKey(item.entityType, item.entityId)];
+            const amount = estimate?.expected ?? null;
+            return {
+                ...item, expectedBalance: amount, actualBalance: amount,
+                remainingInstallments: estimate?.remainingInstallments ?? item.remainingInstallments,
+                historyOnly: estimate?.historyOnly,
+            };
+        });
+        setEntities(next);
+        setBaseline(next);
+        setDraftMonth(month);
+        setActiveStep(1);
     }, []);
 
-    useEffect(() => {
-        if (visible) {
-            fetchEntities();
-            setActiveStep(0);
-            setSessionId(null);
-            autoStartedRef.current = false;
+    const fetchEntities = useCallback(async () => {
+        const ticket = Symbol();
+        request.current = ticket;
+        const res = await getCheckInEntities().catch(() => null);
+        if (request.current !== ticket) return;
+        if (!res?.success || !res.data) {
+            setLoadFailed(true);
+            setIsLoading(false);
+            return;
         }
+        const items = emptyBalances(res.data);
+        setRows(items);
+        if (isSimple && items.length) await loadBalances(items, openingMonth);
+        else setIsLoading(false);
+    }, [isSimple, loadBalances, openingMonth]);
+
+    useEffect(() => {
+        if (!visible) return;
+        // Avoid dispatching a second server read during Strict Mode's effect replay.
+        let cancelled = false;
+        queueMicrotask(() => { if (!cancelled) void fetchEntities(); });
+        return () => {
+            cancelled = true;
+            request.current = null;
+        };
     }, [visible, fetchEntities]);
 
-    // Update yearMonth when year/month changes
-    useEffect(() => {
-        setSelectedYearMonth(`${selectedYear}-${String(selectedMonth).padStart(2, '0')}`);
-    }, [selectedYear, selectedMonth]);
+    const hasEdits = entities.some((row, i) => row.actualBalance !== baseline[i].actualBalance
+        || row.remainingInstallments !== baseline[i].remainingInstallments
+        || row.installmentAmount !== baseline[i].installmentAmount);
 
-    const handleActualBalanceChange = (entityId: string, value: number | null) => {
-        setEntities(prev => prev.map(e => {
-            if (e.entityId === entityId) {
-                const actual = value ?? 0;
-                // For debts, a decrease is positive for wealth
-                const variance = e.entityType === 'debt'
-                    ? e.expectedBalance - actual
-                    : actual - e.expectedBalance;
-                return {
-                    ...e,
-                    actualBalance: value,
-                    variance,
-                };
-            }
-            return e;
-        }));
-    };
-
-    const handleDebtFieldChange = (entityId: string, field: 'remainingInstallments' | 'installmentAmount', value: number | null) => {
-        setEntities(prev => prev.map(e => {
-            if (e.entityId === entityId) {
-                return { ...e, [field]: value };
-            }
-            return e;
-        }));
-    };
-
-    // Refine every row's "expected" balance to the value the projection engines
-    // hold for the START of the chosen month — cash from the account projection,
-    // investments/receivables/debts from the same wealth engines the Overview
-    // uses, anchored on each entity's latest snapshot (src/lib/reconcile-prefill.ts).
-    // The actual is pre-filled to the same value, so confirming an untouched row
-    // re-anchors at exactly what the projection already had and nothing moves.
-    const refineExpectedBalances = useCallback(async () => {
-        const res = await getCheckInExpected(selectedYearMonth).catch(() => null);
-        const expectedById = res?.data;
-        if (!expectedById) return; // not fatal: the stored values stay
-
-        setEntities(prev => prev.map(e => {
-            const refined = expectedById[e.entityId];
-            if (!refined) return e;
-            // The user hasn't edited anything yet at this point, so pre-fill the
-            // actual to the projected value (zero variance until they change it).
-            return {
-                ...e,
-                expectedBalance: refined.expected,
-                actualBalance: refined.expected,
-                variance: 0,
-                ...(e.entityType === 'debt' && refined.remainingInstallments !== undefined
-                    ? { remainingInstallments: refined.remainingInstallments }
-                    : {}),
-            };
-        }));
-    }, [selectedYearMonth]);
-
-    const handleStartSession = async () => {
-        setError('');
-        const result = await startReconciliationSession(selectedYearMonth).catch(() => null);
-        if (result?.success && result.data) {
-            setSessionId(result.data.id);
-            await refineExpectedBalances();
+    const handleContinue = async () => {
+        if (busy.current || isLoading) return;
+        if (activeStep === 1) {
+            setActiveStep(2);
+            return;
+        }
+        if (draftMonth === selectedYearMonth) {
+            setError('');
             setActiveStep(1);
-        } else {
-            setError(result?.error || "Couldn't start the check-in. Check your connection and try again.");
+            return;
         }
+        if (hasEdits && draftMonth) {
+            const ticket = request.current;
+            const discard = await requestConfirmation({
+                header: 'Change check-in month?',
+                message: `This will discard your edits for ${formatYearMonth(draftMonth)}.`,
+                acceptLabel: 'Change month', rejectLabel: 'Keep editing', severity: 'danger',
+            });
+            if (request.current !== ticket) return;
+            if (!discard) {
+                setSelectedYearMonth(draftMonth);
+                setError('');
+                setActiveStep(1);
+                return;
+            }
+        }
+        await loadBalances(rows, selectedYearMonth);
     };
 
-    // Simple mode is a one-question check-in: skip the month step (current month)
-    // and start the session as soon as the entities are loaded. The ref guards
-    // against double-starting (React strict-mode re-runs effects in dev).
-    const autoStartedRef = useRef(false);
-    useEffect(() => {
-        if (visible && isSimple && !isLoading && entities.length > 0 && activeStep === 0 && !autoStartedRef.current) {
-            autoStartedRef.current = true;
-            handleStartSession();
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [visible, isSimple, isLoading, entities.length, activeStep]);
+    const handleActualBalanceChange = (entity: EntityRow, value: number | null) => {
+        setEntities(prev => prev.map(e => {
+            if (e.entityType !== entity.entityType || e.entityId !== entity.entityId) return e;
+            const difference = value == null || e.expectedBalance == null ? 0 : value - e.expectedBalance;
+            return { ...e, actualBalance: value, variance: e.entityType === 'debt' ? -difference : difference };
+        }));
+    };
+
+    const handleDebtFieldChange = (entity: EntityRow, field: 'remainingInstallments' | 'installmentAmount', value: number | null) => {
+        setEntities(prev => prev.map(e => e.entityType === 'debt' && e.entityId === entity.entityId ? { ...e, [field]: value } : e));
+    };
+
+    const entries: CheckInEntry[] = entities.flatMap(e => e.actualBalance === null ? [] : [{
+        entityType: e.entityType, entityId: e.entityId, currency: e.currency,
+        expectedBalance: e.expectedBalance ?? e.actualBalance, actualBalance: e.actualBalance,
+        ...(e.entityType === 'debt' && !e.historyOnly && e.remainingInstallments != null
+            ? { remainingInstallments: e.remainingInstallments } : {}),
+        ...(e.entityType === 'debt' && !e.historyOnly && e.installmentAmount != null
+            ? { installmentAmount: e.installmentAmount } : {}),
+    }]);
 
     const handleComplete = async () => {
-        if (!sessionId) return;
-
+        if (busy.current || !entries.length || draftMonth !== selectedYearMonth) return;
+        const ticket = Symbol();
+        request.current = ticket;
+        busy.current = true;
         setIsSaving(true);
         setError('');
-
-        try {
-            // Create a snapshot for every confirmed balance (non-null), not only
-            // changed ones. The confirmed balance is the anchor projections re-base
-            // on, so recording it every month keeps forecasts correct even when a
-            // balance happens to match the projection (zero variance).
-            // Sequential on purpose: snapshot files are read-modify-write with
-            // no cross-request locking. Stop at the first failure so the
-            // success toast never claims a check-in that did not fully land.
-            const failedSnapshots: string[] = [];
-            let firstSnapshotError: string | undefined;
-            for (const entity of entities) {
-                if (entity.actualBalance !== null) {
-                    // Store debt snapshots as negative values for historical consistency
-                    const sign = entity.entityType === 'debt' ? -1 : 1;
-                    const snapResult = await createBalanceSnapshot({
-                        entityType: entity.entityType,
-                        entityId: entity.entityId,
-                        yearMonth: selectedYearMonth,
-                        expectedBalance: entity.expectedBalance * sign,
-                        actualBalance: entity.actualBalance * sign,
-                    });
-                    if (!snapResult?.success) {
-                        failedSnapshots.push(entity.name);
-                        firstSnapshotError ??= snapResult?.error;
-                    }
-                }
-            }
-            // Snapshots are written even if a later one fails — announce regardless.
-            notifyDataChanged();
-            if (failedSnapshots.length > 0) {
-                const message = `Could not save ${failedSnapshots.length === 1 ? 'the balance for' : 'balances for'} ${failedSnapshots.join(', ')}${firstSnapshotError ? ` (${firstSnapshotError})` : ''}. Balances were not applied to your accounts yet — try saving again.`;
-                setError(message);
-                toast.error('Check-in not saved', message);
-                return;
-            }
-
-            // Apply actual balances to the entities so current-state displays use
-            // the reconciled values going forward
-            const entriesToApply = entities
-                .filter(e => e.actualBalance !== null)
-                .map(e => ({
-                    entityType: e.entityType,
-                    entityId: e.entityId,
-                    // Debts are stored as positive in UI; negate for the action
-                    // (which calls Math.abs internally, so sign doesn't matter)
-                    actualBalance: e.entityType === 'debt' ? -e.actualBalance! : e.actualBalance!,
-                    // Include debt-specific fields when present
-                    ...(e.entityType === 'debt' && e.remainingInstallments != null
-                        ? { remainingInstallments: e.remainingInstallments }
-                        : {}),
-                    ...(e.entityType === 'debt' && e.installmentAmount != null
-                        ? { installmentAmount: e.installmentAmount }
-                        : {}),
-                }));
-
-            if (entriesToApply.length > 0) {
-                const applyResult = await applyReconciliationBalances(entriesToApply);
-                if (!applyResult.success) {
-                    setError(applyResult.error || 'Failed to apply balances');
-                    setIsSaving(false);
-                    return;
-                }
-                notifyDataChanged();
-            }
-
-            // Complete the session
-            const completeResult = await completeReconciliationSession(sessionId);
-            if (!completeResult?.success) {
-                const message = completeResult?.error || 'Balances were saved, but the check-in could not be marked complete.';
-                setError(message);
-                toast.error('Check-in not completed', message);
-                return;
-            }
-
-            // Confirm to the user that the check-in landed and projections moved.
-            const changedCount = entities.filter(e => e.actualBalance !== null && e.variance !== 0).length;
-            toast.show({
-                severity: 'success',
-                summary: 'Check-in saved',
-                detail: changedCount > 0
-                    ? `${formatYearMonth(selectedYearMonth)}: ${changedCount} ${changedCount === 1 ? 'balance' : 'balances'} updated — your forecasts are now anchored here.`
-                    : `${formatYearMonth(selectedYearMonth)}: balances confirmed — your forecasts are now anchored here.`,
-                life: 6000,
-                action: appContext
-                    ? {
-                        label: 'See your recap',
-                        onClick: () => appContext.openRecap({ kind: 'month', month: addMonths(getCurrentYearMonth(), -1) }),
-                    }
-                    : undefined,
-            });
-
-            onComplete?.();
-            onHide();
-        } catch (err) {
-            setError('Failed to complete reconciliation');
-            console.error(err);
-        } finally {
-            setIsSaving(false);
+        const result = await saveMonthlyCheckIn(draftMonth, entries).catch(() => null);
+        busy.current = false;
+        if (result?.success) notifyDataChanged();
+        if (ticket !== request.current) return;
+        setIsSaving(false);
+        if (!result?.success) {
+            const message = result?.error || 'Could not confirm the save. Check your connection and try again.';
+            setError(message);
+            toast.error('Check-in not saved', message);
+            return;
         }
+        toast.show({
+            severity: 'success',
+            summary: 'Check-in saved',
+            detail: `${entries.length} ${entries.length === 1 ? 'opening balance' : 'opening balances'} confirmed for ${formatYearMonth(draftMonth)}.`,
+            life: 6000,
+            action: appContext ? {
+                label: 'See your recap',
+                onClick: () => appContext.openRecap({ kind: 'month', month: addMonths(draftMonth, -1) }),
+            } : undefined,
+        });
+        onComplete?.();
+        onHide();
     };
 
-    const entitiesWithVariance = entities.filter(e => e.actualBalance !== null && e.variance !== 0);
-    const entitiesChanged = entitiesWithVariance;
-    const totalVariance = entitiesWithVariance.reduce((sum, e) => sum + e.variance, 0);
-
-    const yearOptions = Array.from({ length: 5 }, (_, i) => {
-        const year = new Date().getFullYear() - 2 + i;
+    const changes = entities.flatMap((e, i) => {
+        if (e.actualBalance === null) return [];
+        const countChanged = e.remainingInstallments != null && e.remainingInstallments !== baseline[i].remainingInstallments;
+        const paymentChanged = e.installmentAmount != null && e.installmentAmount !== baseline[i].installmentAmount;
+        return e.variance !== 0 || e.expectedBalance === null || countChanged || paymentChanged
+            ? [{ entity: e, countChanged, paymentChanged }] : [];
+    });
+    const skipped = entities.filter(e => e.actualBalance === null);
+    const totals = new Map<Currency, number>();
+    for (const { entity } of changes) {
+        if (entity.variance !== 0) totals.set(entity.currency, (totals.get(entity.currency) ?? 0) + entity.variance);
+    }
+    const yearOptions = Array.from({ length: 3 }, (_, i) => {
+        const year = currentYear - 2 + i;
         return { label: String(year), value: year };
     });
-
-    const monthOptions = MONTHS.map((name, i) => ({
-        label: name,
-        value: i + 1,
-    }));
+    const monthOptions = MONTHS.slice(0, selectedYear === currentYear ? currentMonthNumber : 12)
+        .map((label, i) => ({ label, value: i + 1 }));
+    const chooseMonth = (year: number, month: number) => {
+        const next = `${year}-${String(month).padStart(2, '0')}`;
+        setSelectedYearMonth(next > currentMonth ? currentMonth : next);
+        setError('');
+    };
 
     const renderEntityTypeLabel = (type: EntityType) => {
         const labels: Record<EntityType, { label: string; severity: 'info' | 'success' | 'warning' | 'danger' }> = {
@@ -402,17 +303,17 @@ export function ReconcileWizard({
     const renderStep = () => {
         if (isLoading) {
             return (
-                <div className="flex items-center justify-center py-12">
+                <div role="status" aria-label="Loading opening balances" className="flex items-center justify-center py-12">
                     <ProgressSpinner style={{ width: '50px', height: '50px' }} />
                 </div>
             );
         }
 
         if (loadFailed) {
-            return <LoadError what="your balances" onRetry={fetchEntities} />;
+            return <LoadError what="your balances" onRetry={() => { setLoadFailed(false); setIsLoading(true); return fetchEntities(); }} />;
         }
 
-        if (entities.length === 0) {
+        if (rows.length === 0) {
             return (
                 <EmptyState
                     icon={<MdAccountBalanceWallet />}
@@ -431,27 +332,17 @@ export function ReconcileWizard({
 
         switch (activeStep) {
             case 0: // Select Month
-                if (isSimple && error) {
-                    return (
-                        <div className="flex justify-center py-12">
-                            <Button label="Try again" onClick={handleStartSession} />
-                        </div>
-                    );
-                }
-                // Simple mode auto-starts on the current month; show a brief
-                // spinner instead of flashing the month picker.
                 if (isSimple) {
                     return (
-                        <div className="flex items-center justify-center py-12">
-                            <ProgressSpinner style={{ width: '50px', height: '50px' }} />
+                        <div className="flex justify-center py-12">
+                            <Button label="Try again" onClick={handleContinue} />
                         </div>
                     );
                 }
                 return (
                     <div className="space-y-6">
                         <p className={'text-muted-foreground'}>
-                            Time for a quick check-in! Pick the month you want to review.
-                            We&apos;ll compare what we expected with what actually happened, so your projections stay accurate.
+                            Choose a month to check its opening balances. Use your statements from the start of that month.
                         </p>
 
                         <ControlGroup className="flex-nowrap gap-4" aria-label="Check-in month">
@@ -462,7 +353,7 @@ export function ReconcileWizard({
                                 <Dropdown inputId={`${uid}-year`}
                                     value={selectedYear}
                                     options={yearOptions}
-                                    onChange={(e) => { if (e.value !== null) setSelectedYear(e.value); }}
+                                    onChange={(e) => { if (e.value !== null) chooseMonth(e.value, selectedMonth); }}
                                     className="w-full"
                                 />
                             </div>
@@ -473,7 +364,7 @@ export function ReconcileWizard({
                                 <Dropdown inputId={`${uid}-month`}
                                     value={selectedMonth}
                                     options={monthOptions}
-                                    onChange={(e) => { if (e.value !== null) setSelectedMonth(e.value); }}
+                                    onChange={(e) => { if (e.value !== null) chooseMonth(selectedYear, e.value); }}
                                     className="w-full"
                                 />
                             </div>
@@ -481,10 +372,10 @@ export function ReconcileWizard({
 
                         <Card className="mt-6">
                             <div className="text-sm text-muted-foreground">
-                                <p className="font-medium mb-2">What we&apos;ll check:</p>
+                                <p className="font-medium mb-2">Balances to review</p>
                                 <ul className="list-disc list-inside space-y-1">
                                     {ENTITY_KINDS.map(({ type, one, many }) => {
-                                        const count = entities.filter(e => e.entityType === type).length;
+                                        const count = rows.filter(e => e.entityType === type).length;
                                         return count > 0 && <li key={type}>{count} {count === 1 ? one : many}</li>;
                                     })}
                                 </ul>
@@ -496,12 +387,28 @@ export function ReconcileWizard({
             case 1: // Enter Balances
                 return (
                     <div className="space-y-4">
-                        <p className={'text-muted-foreground'}>
-                            {isSimple
-                                ? <>Enter what your bank shows for {formatYearMonth(selectedYearMonth)} — that&apos;s the whole check-in. We&apos;ve pre-filled what we expect, so only change what&apos;s different. Nothing is deleted or changed elsewhere; this just keeps your forecast accurate.</>
-                                : <>Check your actual balances for {formatYearMonth(selectedYearMonth)}. We&apos;ve pre-filled what we expect — just update anything that&apos;s different.</>}
-                        </p>
+                        <div className="space-y-2">
+                            <h3 className="font-semibold text-foreground">
+                                Opening balances on {formatDate(`${selectedYearMonth}-01`)}
+                            </h3>
+                            <p className="text-sm text-muted-foreground">
+                                Use the balances before the first transaction of {formatYearMonth(selectedYearMonth)}.
+                                For a linked bank account, Cashflow adds booked transactions separately, so a live balance can count them twice.
+                            </p>
+                            <p className="text-sm text-muted-foreground">
+                                Check the suggested amounts. Clear a field to skip it, or enter zero to confirm a zero balance.
+                                Saving updates your balances and forecasts.
+                            </p>
+                            {entities.some(row => row.historyOnly) && (
+                                <p className="text-sm text-muted-foreground">
+                                    Rows marked “History only” keep your current balances and loan terms unchanged.
+                                </p>
+                            )}
+                        </div>
 
+                        {entities.some(row => row.entityType === 'debt') && (
+                            <p className="text-sm text-muted-foreground">Enter debts as positive amounts.</p>
+                        )}
                         {ENTITY_KINDS.map(({ type, title }) => {
                             const typeEntities = entities.filter(e => e.entityType === type);
                             if (typeEntities.length === 0) return null;
@@ -514,21 +421,24 @@ export function ReconcileWizard({
                                     <div className="space-y-3">
                                         {typeEntities.map((entity) => (
                                             <div
-                                                key={entity.entityId}
+                                                key={snapshotEntityKey(entity.entityType, entity.entityId)}
                                                 className="p-4 rounded-lg border bg-card border-border"
                                             >
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <span className="font-medium text-foreground">
+                                                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                                    <span className="font-medium text-foreground [overflow-wrap:anywhere]">
                                                         {entity.name}
                                                     </span>
                                                     {renderEntityTypeLabel(entity.entityType)}
                                                 </div>
                                                 <div className="flex items-center flex-wrap gap-x-3 gap-y-1 mb-2 text-sm text-muted-foreground">
-                                                    <span>Expected: <strong className={'text-foreground'}>{formatCurrency(entity.expectedBalance, entity.currency)}</strong></span>
+                                                    {entity.historyOnly && <Tag value="History only" severity="info" />}
+                                                    {entity.expectedBalance === null
+                                                        ? <span>No opening balance available. Enter one or leave blank.</span>
+                                                        : <span>{entity.historyOnly ? 'Recorded' : 'Expected'} <strong className="text-foreground">{formatCurrency(entity.expectedBalance, entity.currency)}</strong></span>}
                                                     {entity.actualBalance !== null && entity.variance !== 0 && (
                                                         <>
                                                             <span className={'text-muted-foreground'}>&rarr;</span>
-                                                            <span>Actual: <strong className={'text-foreground'}>{formatCurrency(entity.actualBalance, entity.currency)}</strong></span>
+                                                            <span>Entered <strong className={'text-foreground'}>{formatCurrency(entity.actualBalance, entity.currency)}</strong></span>
                                                             <Tag
                                                                 value={`${entity.variance >= 0 ? '+' : ''}${formatCurrency(entity.variance, entity.currency)}`}
                                                                 severity={entity.variance >= 0 ? 'success' : 'danger'}
@@ -539,18 +449,20 @@ export function ReconcileWizard({
                                                 <div className="flex items-center gap-4">
                                                     <div className="flex-1">
                                                         <InputNumber
-                                                            aria-label={`Actual balance for ${entity.name}`}
+                                                            aria-label={`Opening balance for ${entity.name}`}
+                                                            disabled={isSaving}
+                                                            min={entity.entityType === 'debt' ? 0 : undefined}
                                                             value={entity.actualBalance}
-                                                            onValueChange={(e) => handleActualBalanceChange(entity.entityId, e.value ?? null)}
+                                                            onValueChange={(e) => handleActualBalanceChange(entity, e.value ?? null)}
                                                             mode="currency"
                                                             currency={entity.currency}
                                                             locale="fi-FI"
-                                                            placeholder="Enter actual balance"
+                                                            placeholder="Opening balance"
                                                             className="w-full"
                                                         />
                                                     </div>
                                                 </div>
-                                                {entity.entityType === 'debt' && !isSimple && (
+                                                {entity.entityType === 'debt' && !entity.historyOnly && !isSimple && (
                                                     <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 mt-3">
                                                         <div className="flex-1 min-w-0">
                                                             <label htmlFor={`${uid}-remaining-installments-${entity.entityId}`} className="text-xs mb-1 block text-muted-foreground">
@@ -558,10 +470,12 @@ export function ReconcileWizard({
                                                             </label>
                                                             <InputNumber inputId={`${uid}-remaining-installments-${entity.entityId}`}
                                                                 value={entity.remainingInstallments}
-                                                                onValueChange={(e) => handleDebtFieldChange(entity.entityId, 'remainingInstallments', e.value ?? null)}
+                                                                onValueChange={(e) => handleDebtFieldChange(entity, 'remainingInstallments', e.value ?? null)}
                                                                 locale="fi-FI"
                                                                 placeholder="Remaining installments"
+                                                                maxFractionDigits={0}
                                                                 className="w-full"
+                                                                disabled={isSaving || entity.actualBalance === null}
                                                                 min={0}
                                                             />
                                                         </div>
@@ -571,12 +485,13 @@ export function ReconcileWizard({
                                                             </label>
                                                             <InputNumber inputId={`${uid}-installment-amount-${entity.entityId}`}
                                                                 value={entity.installmentAmount}
-                                                                onValueChange={(e) => handleDebtFieldChange(entity.entityId, 'installmentAmount', e.value ?? null)}
+                                                                onValueChange={(e) => handleDebtFieldChange(entity, 'installmentAmount', e.value ?? null)}
                                                                 mode="currency"
                                                                 currency={entity.currency}
                                                                 locale="fi-FI"
                                                                 placeholder="Installment amount"
                                                                 className="w-full"
+                                                                disabled={isSaving || entity.actualBalance === null}
                                                                 min={0}
                                                             />
                                                         </div>
@@ -602,29 +517,31 @@ export function ReconcileWizard({
                             <div className="grid grid-cols-2 gap-4 mb-6">
                                 <div>
                                     <span className="text-sm text-muted-foreground">
-                                        Different from expected
+                                        Rows with changes
                                     </span>
                                     <p className="text-2xl font-bold text-foreground">
-                                        {entitiesChanged.length}
+                                        {changes.length}
                                     </p>
                                 </div>
                                 <div>
                                     <span className="text-sm text-muted-foreground">
-                                        Difference in total
+                                        Difference by currency
                                     </span>
-                                    <p className={`text-2xl font-bold ${totalVariance >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                                        {totalVariance >= 0 ? '+' : ''}{formatCurrency(totalVariance, entities[0]?.currency || 'EUR')}
-                                    </p>
+                                    {totals.size === 0 ? <p>No difference</p> : Array.from(totals, ([currency, total]) => (
+                                        <p key={currency} className={`text-xl font-bold [overflow-wrap:anywhere] ${total >= 0 ? 'text-primary' : 'text-destructive'}`}>
+                                            {total >= 0 ? '+' : ''}{formatCurrency(total, currency)}
+                                        </p>
+                                    ))}
                                 </div>
                             </div>
 
-                            {entitiesChanged.length > 0 && (
+                            {changes.length > 0 && (
                                 <div className="space-y-2">
                                     <h4 className={`text-sm font-medium ${isDark ? 'text-muted-foreground' : 'text-foreground'}`}>
                                         Changes
                                     </h4>
-                                    {entitiesChanged.map((entity) => (
-                                        <div key={entity.entityId} className="flex items-center justify-between py-2 border-b border-border last:border-0">
+                                    {changes.map(({ entity, countChanged, paymentChanged }) => (
+                                        <div key={snapshotEntityKey(entity.entityType, entity.entityId)} className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] py-2 border-b border-border last:border-0">
                                             <div className="flex items-center gap-2">
                                                 {renderEntityTypeLabel(entity.entityType)}
                                                 <span className={'text-muted-foreground'}>
@@ -635,9 +552,14 @@ export function ReconcileWizard({
                                                 <span className={'text-foreground'}>
                                                     {formatCurrency(entity.actualBalance || 0, entity.currency)}
                                                 </span>
-                                                <span className={`ml-2 text-sm ${entity.variance >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                                                    ({entity.variance >= 0 ? '+' : ''}{formatCurrency(entity.variance, entity.currency)})
-                                                </span>
+                                                {entity.variance !== 0 && (
+                                                    <span className={`ml-2 text-sm ${entity.variance > 0 ? 'text-primary' : 'text-destructive'}`}>
+                                                        ({entity.variance > 0 ? '+' : ''}{formatCurrency(entity.variance, entity.currency)})
+                                                    </span>
+                                                )}
+                                                {countChanged && <p className="text-sm">{entity.remainingInstallments} installments remaining</p>}
+                                                {paymentChanged && <p className="text-sm">{formatCurrency(entity.installmentAmount!, entity.currency)} per installment</p>}
+                                                {entity.historyOnly && <p className="text-sm">History only</p>}
                                             </div>
                                         </div>
                                     ))}
@@ -645,12 +567,12 @@ export function ReconcileWizard({
                             )}
                         </div>
 
-                        {entitiesChanged.length === 0 && (
-                            <div className={`flex items-center justify-center py-4 ${isDark ? 'text-green-400' : 'text-green-600'}`}>
-                                <MdCheck className="mr-2" />
-                                Everything matches. Save it anyway: your forecasts start from these balances.
-                            </div>
-                        )}
+                        <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                            {entities.length === 1
+                                ? 'Saving this opening balance will confirm the month.'
+                                : `Saving ${entries.length} of ${entities.length} opening balances, including any you left unchanged.`}
+                            {skipped.length > 0 && ` Skipping ${skipped.map(e => e.name).join(', ')}.`}
+                        </p>
                     </div>
                 );
 
@@ -660,58 +582,26 @@ export function ReconcileWizard({
     };
 
     const renderFooter = () => {
-        // Nothing to confirm (still loading, failed, or no accounts yet).
-        if (entities.length === 0) return undefined;
-
-        const canProceed = () => {
-            switch (activeStep) {
-                case 0: return entities.length > 0;
-                case 1: return true; // Can proceed without entering all balances
-                // Allow completing even when nothing changed — recording the
-                // check-in still anchors this month's balances for projections.
-                case 2: return entities.some(e => e.actualBalance !== null);
-                default: return false;
-            }
-        };
-
-        // Simple mode: one screen, one button — enter balances, save.
-        if (isSimple) {
-            return (
-                <div className="flex justify-end pt-4">
-                    <Button
-                        label="Save check-in"
-                        icon={<MdCheck />}
-                        severity="success"
-                        onClick={handleComplete}
-                        loading={isSaving}
-                        disabled={activeStep === 0 || !sessionId || !entities.some(e => e.actualBalance !== null)}
-                    />
-                </div>
-            );
-        }
-
+        if (isLoading || loadFailed || !rows.length || (isSimple && activeStep === 0)) return undefined;
+        const canSave = entries.length > 0 && draftMonth === selectedYearMonth;
         return (
-            <div className="flex justify-between pt-4">
-                <Button
-                    label="Back"
-                    icon={<MdArrowBack />}
-                    text
-                    onClick={() => setActiveStep(s => s - 1)}
-                    disabled={activeStep === 0}
-                />
-                {activeStep < 2 ? (
+            <div className="flex justify-between gap-2 pt-4">
+                {!isSimple && (
                     <Button
-                        label="Continue"
+                        label="Back"
+                        icon={<MdArrowBack />}
+                        text
+                        onClick={() => { setError(''); setActiveStep(s => s - 1); }}
+                        disabled={activeStep === 0 || isSaving}
+                    />
+                )}
+                {!isSimple && activeStep < 2 ? (
+                    <Button
+                        label={activeStep === 0 && error ? 'Try again' : 'Continue'}
                         icon={<MdArrowForward />}
                         iconPos="right"
-                        onClick={() => {
-                            if (activeStep === 0) {
-                                handleStartSession();
-                            } else {
-                                setActiveStep(s => s + 1);
-                            }
-                        }}
-                        disabled={!canProceed()}
+                        onClick={handleContinue}
+                        disabled={activeStep === 1 && !canSave}
                     />
                 ) : (
                     <Button
@@ -720,7 +610,7 @@ export function ReconcileWizard({
                         severity="success"
                         onClick={handleComplete}
                         loading={isSaving}
-                        disabled={!canProceed()}
+                        disabled={!canSave || isSaving}
                     />
                 )}
             </div>
@@ -728,12 +618,13 @@ export function ReconcileWizard({
     };
 
     return (
-        <>
         <Dialog
             visible={visible}
             onHide={onHide}
             header="Monthly Check-in"
-            draft={entities.map((e) => e.actualBalance)}
+            draft={hasEdits}
+            closable={!isSaving}
+            closeOnEscape={!isSaving}
             style={{ width: '700px', maxWidth: '95vw' }}
             modal
             // No dismissableMask: a stray click outside must not discard the
@@ -744,7 +635,7 @@ export function ReconcileWizard({
                 {!isSimple && <Steps model={WIZARD_STEPS} activeIndex={activeStep} readOnly />}
 
                 {error && (
-                    <div className="flex items-center p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-500">
+                    <div role="alert" className="flex items-center p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive">
                         <MdError className="mr-2" />
                         {error}
                     </div>
@@ -755,6 +646,5 @@ export function ReconcileWizard({
                 </div>
             </div>
         </Dialog>
-        </>
     );
 }

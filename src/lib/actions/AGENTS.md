@@ -33,7 +33,7 @@ frozen net). Covered by `partial-updates.test.ts`.
 
 | File | Entity | Operations |
 |------|--------|------------|
-| `bank-page.ts` / `cashflow-page.ts` / `split-page.ts` / `check-in.ts` / `onboarding.ts` / `recap.ts` | Page reads | One request per page or step, like `dashboard-data.ts`; no tags of their own |
+| `bank-page.ts` / `cashflow-page.ts` / `split-page.ts` / `onboarding.ts` / `recap.ts` | Page reads | One request per page or step, like `dashboard-data.ts`; no tags of their own |
 | `spending.ts` / `search.ts` | Spending categories, search box | See `docs/spending.md` |
 | `undo.ts` | Undo | `undoDelete(undoId)` for 24 h; a personal delete returns `ApiResponse<Deleted>` from its DB function's `moveToTrash` |
 | `accounts.ts` | Cash accounts | CRUD |
@@ -44,7 +44,8 @@ frozen net). Covered by `partial-updates.test.ts`.
 | `debts.ts` | Debts/liabilities | CRUD + reference rates + extra payments (child writes also invalidate `user:{userId}:debts`) |
 | `receivables.ts` | Receivables | CRUD + repayment recording |
 | `taxed-income.ts` | Bonuses/holiday pay | CRUD (scoped to account) |
-| `reconciliation.ts` | Balance verification | Snapshots, adjustments, sessions; `applyReconciliationBalances` writes confirmed balances into entity fields and stores a debt's pre-check-in `initialPrincipal` once as `originalPrincipal` |
+| `reconciliation.ts` | Balance verification | Snapshot, adjustment and session reads and maintenance |
+| `check-in.ts` | Monthly check-in | `getCheckInEntities`, `getCheckInExpected`, `saveMonthlyCheckIn`. Save validates a nonempty batch of unique type/id pairs for a current or past month, commits once, then invalidates reconciliation and affected entity tags. |
 | `shared-mortgages.ts` | Shared mortgages | CRUD + members/rates/costs/payments/snapshots/actuals (member-scoped, not user-scoped). `loadMortgageForMember` rejects an unsafe mortgage id; actions taking a positional sub-id (rate, cost, payment, snapshot, linked account) answer "… not found" for an unsafe one, and `guarded()` turns any thrown I/O or `UnsafePathError` into an `ApiResponse` error |
 | `budgets.ts` | Trip/project budgets | CRUD + lines/funding/expense log + confirm/unconfirm. Per-diem funding sources may carry `linkedTripId` (EUR-only budget; one budget per trip — validated in `resolveTripLinkedAmount`); reads hydrate the amount from the trip's live per-diem via `hydrateBudgetFundingFromTrips` |
 | `goals.ts` | Financial goals | CRUD (UI at `/goals`) |

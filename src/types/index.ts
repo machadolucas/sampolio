@@ -626,7 +626,7 @@ export interface Debt {
   initialPrincipal: number;
   /**
    * The principal before the first monthly check-in overwrote `initialPrincipal`
-   * with a confirmed balance (applyReconciliationBalances). Set once; absent on
+   * with a confirmed balance (saveMonthlyCheckIn). Set once; absent on
    * never-reconciled debts and on debts reconciled before this field existed.
    */
   originalPrincipal?: number;
@@ -1503,6 +1503,17 @@ export interface ReconciliationSession {
   completedAt?: string;
   snapshots: BalanceSnapshot[];
   adjustments: ReconciliationAdjustment[];
+}
+
+/** Confirmed opening amounts. The wizard enters debt principal as a positive amount. */
+export interface CheckInEntry {
+  entityType: EntityType;
+  entityId: string;
+  currency: Currency;
+  expectedBalance: number;
+  actualBalance: number;
+  remainingInstallments?: number;
+  installmentAmount?: number;
 }
 
 export interface CreateBalanceSnapshotRequest {
