@@ -209,6 +209,10 @@ test('device appearance, display mode and mobile-navigation preferences remain r
     await expect(home).toHaveAttribute('aria-pressed', 'false');
     await savePreference(page, () => home.click());
     await expect(home).toHaveAttribute('aria-pressed', 'true');
+    await expect(home).toBeEnabled();
+    await page.reload();
+    await expect(home).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Reset to default' })).toBeVisible();
     await page.getByRole('switch', { name: 'Dark Mode', exact: true }).click();
     await page
       .getByRole('switch', { name: 'Reduce transparency', exact: true })

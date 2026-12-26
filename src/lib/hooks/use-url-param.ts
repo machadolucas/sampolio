@@ -12,6 +12,16 @@ const subscribe = (notify: () => void) => {
   };
 };
 
+/** Replace just this view setting and keep other parameters and the fragment. */
+export function replaceUrlParam(name: string, next: string, fallback: string) {
+  const url = new URL(window.location.href);
+  if (next === fallback) url.searchParams.delete(name);
+  else url.searchParams.set(name, next);
+  // Next.js keeps its router in step with the native call. It needs no state.
+  window.history.replaceState(null, '', url);
+  window.dispatchEvent(new Event(EVENT));
+}
+
 /**
  * View state kept in the address, so reload, Back and a copied link show the
  * same view: a tab, a month, a time range. Never put an amount, a name or a
@@ -28,14 +38,7 @@ export function useUrlParam<T extends string>(
   const raw = useSyncExternalStore(subscribe, () => new URLSearchParams(window.location.search).get(name), () => null);
   const value = (raw !== null && parse(raw)) || fallback;
   const setValue = useCallback(
-    (next: T) => {
-      const url = new URL(window.location.href);
-      if (next === fallback) url.searchParams.delete(name);
-      else url.searchParams.set(name, next);
-      // Next.js keeps its router in step with the native call; it needs no state.
-      window.history.replaceState(null, '', url);
-      window.dispatchEvent(new Event(EVENT));
-    },
+    (next: T) => replaceUrlParam(name, next, fallback),
     [name, fallback]
   );
   return [value, setValue];

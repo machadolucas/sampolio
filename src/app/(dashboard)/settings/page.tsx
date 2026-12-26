@@ -14,13 +14,14 @@ import { Chip } from '@/components/ui/chip';
 import { Divider } from '@/components/ui/divider';
 import { TabView, TabPanel } from '@/components/ui/tab-view';
 import { useTheme } from '@/components/providers/theme-provider';
-import { useAppContext } from '@/components/layout/app-layout';
+import { useAppContext, useChangeDisplayMode } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { getSettings, updateSettings, revalidateAllCaches } from '@/lib/actions/admin';
-import { getUserPreferences, updateCategories, updateTaxDefaults, updateCheckInReminders, updateCheckInNotifications, updateSplitNotificationPrefs, updateMoneyAlertPrefs, getSplitNotifyStatus } from '@/lib/actions/user-preferences';
-import { AlertBanner } from '@/components/ui/alert-banner';
+import { updateCategories, updateTaxDefaults, updateCheckInReminders, updateCheckInNotifications } from '@/lib/actions/user-preferences';
+import { PushNotificationsCard, usePushNotifications } from '@/components/settings/push-notifications-card';
+import { LoadError } from '@/components/ui/load-error';
 import { MobileNavCard } from '@/components/settings/mobile-nav-card';
-import { getAppVersion } from '@/lib/actions/app-info';
+import { getSettingsData } from '@/lib/actions/app-info';
 import { HistoryCleanupCard } from '@/components/settings/history-cleanup-card';
 import { PersonalBackupCard, PersonalBackupResult } from '@/components/settings/personal-backup-card';
 import type { ImportSummary } from '@/lib/actions/data-transfer';
@@ -39,27 +40,12 @@ const AccountPanel = dynamic(
     () => import('@/components/settings/account-panel').then((m) => m.AccountPanel),
     { ssr: false, loading: () => <DelayedSpinner /> }
 );
-import type { MoneyAlertKind, TaxDefaults, SplitNotifyEvent } from '@/types';
+import type { TaxDefaults } from '@/types';
 import { MdAccountBalanceWallet, MdAdd, MdCheck, MdGroup, MdCached } from 'react-icons/md';
 import { FaGithub } from 'react-icons/fa';
 import { notifyDataChanged, useDataRefresh } from '@/lib/hooks/use-data-refresh';
+import { replaceUrlParam } from '@/lib/hooks/use-url-param';
 import { RecentlyDeleted } from '@/components/settings/recently-deleted';
-
-/** Split push-notification events, in the order the Settings block lists them. */
-const SPLIT_NOTIFY_TOGGLES: { key: SplitNotifyEvent; label: string }[] = [
-    { key: 'expense.created', label: 'New expenses' },
-    { key: 'expense.updated', label: 'Edited expenses' },
-    { key: 'expense.deleted', label: 'Deleted expenses' },
-    { key: 'payment.recorded', label: 'Settle-ups' },
-    { key: 'expense.generated', label: 'Recurring expenses' },
-];
-
-/** Phone alerts about the user's own money, all off until turned on. */
-const MONEY_ALERT_TOGGLES: { key: MoneyAlertKind; label: string; hint: string }[] = [
-    { key: 'below-zero', label: 'Account may go below zero', hint: 'When the forecast for this month or the next two ends in the red.' },
-    { key: 'connection', label: 'Bank connection needs you', hint: 'When it is about to expire, or updates keep failing.' },
-    { key: 'unusual-charge', label: 'Unusual payment', hint: 'When a payment is much larger than you usually make there.' },
-];
 
 function SettingsPageInner() {
     const uid = useId();
@@ -69,6 +55,7 @@ function SettingsPageInner() {
     const searchParams = useSearchParams();
     const { theme, toggleTheme, reducedTransparency, setReducedTransparency } = useTheme();
     const appContext = useAppContext();
+    const changeDisplayMode = useChangeDisplayMode();
     const isDark = theme === 'dark';
     const isAdmin = session?.user?.role === 'admin';
     // Simple mode trims the maintenance-heavy tabs (Data & Storage, Admin);
@@ -96,13 +83,10 @@ function SettingsPageInner() {
     // Opt-in local device notification when the check-in is due (default off)
     const [checkInNotifications, setCheckInNotifications] = useState(false);
 
-    // Split push notifications (Home Assistant webhook). Opt-OUT: an absent key
-    // means enabled, so {} = everything on.
-    const [splitNotifyPrefs, setSplitNotifyPrefs] = useState<Partial<Record<SplitNotifyEvent, boolean>>>({});
-    // Assume configured until told otherwise, so the "not configured" note never
-    // flashes on load.
-    const [moneyAlertPrefs, setMoneyAlertPrefs] = useState<Partial<Record<MoneyAlertKind, boolean>>>({});
-    const [splitNotifyConfigured, setSplitNotifyConfigured] = useState(true);
+    const push = usePushNotifications();
+    const setPushPrefs = push.setSaved;
+    const [pushConfigured, setPushConfigured] = useState<boolean | null>(null);
+    const [preferencesFailed, setPreferencesFailed] = useState(false);
     const preferencesGeneration = useRef(0);
     const [preferencesLoaded, setPreferencesLoaded] = useState(false);
 
@@ -115,33 +99,41 @@ function SettingsPageInner() {
     const [backupResult, setBackupResult] = useState<ImportSummary | null>(null);
 
     // Active tab (deep-linkable via ?tab=general|finance|banking|data|admin|about)
-    const [activeIndex, setActiveIndex] = useState(0);
     const tabKeys = ['general', 'finance', 'banking', ...(!isSimple ? ['data'] : []), ...(isAdmin && !isSimple ? ['admin'] : []), 'account', 'about'];
+    // Resolve the slug against the available tabs on every render. Mode and
+    // role changes can move a tab to a new index or hide it altogether.
+    const activeIndex = Math.max(0, tabKeys.indexOf(searchParams.get('tab') ?? 'general'));
 
     // Active categories = built-in minus removed + custom
     const activeCategories = resolveItemCategories({ customCategories, removedDefaultCategories: removedDefaults });
 
     const loadPreferences = useCallback(async () => {
         const generation = ++preferencesGeneration.current;
-        try {
-            const result = await getUserPreferences();
-            if (generation !== preferencesGeneration.current || !result.success || !result.data) return;
-            if (!categoriesDraftDirty.current) {
-                setCustomCategories(result.data.customCategories ?? []);
-                setRemovedDefaults(result.data.removedDefaultCategories ?? []);
-            }
-            if (!taxDraftDirty.current) {
-                setTaxDefaults(result.data.taxDefaults ?? { taxRate: 0, contributionsRate: 0, otherDeductions: 0 });
-            }
-            setCheckInReminders(result.data.checkInRemindersEnabled !== false);
-            setCheckInNotifications(result.data.checkInNotificationsEnabled === true);
-            setSplitNotifyPrefs(result.data.splitNotificationPrefs ?? {});
-            setMoneyAlertPrefs(result.data.moneyAlertPrefs ?? {});
-            setPreferencesLoaded(true);
-        } catch (error) {
-            console.error('Failed to load settings preferences:', error);
+        const result = await getSettingsData().catch(() => null);
+        if (generation !== preferencesGeneration.current) return;
+        if (!result?.success || !result.data) {
+            setPreferencesFailed(true);
+            return;
         }
-    }, []);
+        const { preferences, version, pushConfigured } = result.data;
+        if (!categoriesDraftDirty.current) {
+            setCustomCategories(preferences.customCategories ?? []);
+            setRemovedDefaults(preferences.removedDefaultCategories ?? []);
+        }
+        if (!taxDraftDirty.current) {
+            setTaxDefaults(preferences.taxDefaults ?? { taxRate: 0, contributionsRate: 0, otherDeductions: 0 });
+        }
+        setCheckInReminders(preferences.checkInRemindersEnabled !== false);
+        setCheckInNotifications(preferences.checkInNotificationsEnabled === true);
+        setPushPrefs({
+            splitNotificationPrefs: preferences.splitNotificationPrefs,
+            moneyAlertPrefs: preferences.moneyAlertPrefs,
+        });
+        setPushConfigured(pushConfigured);
+        setAppVersion(version);
+        setPreferencesFailed(false);
+        setPreferencesLoaded(true);
+    }, [setPushPrefs]);
 
     useEffect(() => {
         async function loadSettings() {
@@ -152,39 +144,18 @@ function SettingsPageInner() {
                 }
             }
         }
-        async function loadSplitNotifyStatus() {
-            const result = await getSplitNotifyStatus();
-            if (result.success && result.data) {
-                setSplitNotifyConfigured(result.data.configured);
-            }
-        }
-        async function loadAppInfo() {
-            const result = await getAppVersion();
-            if (result.success) {
-                setAppVersion(result.version);
-            }
-        }
-        loadSettings();
-        void loadPreferences();
-        loadSplitNotifyStatus();
-        loadAppInfo();
-    }, [isAdmin, loadPreferences]);
+        void loadSettings();
+    }, [isAdmin]);
+
+    useEffect(() => {
+        let active = true;
+        queueMicrotask(() => { if (active) void loadPreferences(); });
+        return () => { active = false; };
+    }, [loadPreferences]);
 
     // Saved settings changed in another view/tab or while this page was away.
     // Keep unsaved category and tax edits intact while refreshing other prefs.
     useDataRefresh(() => loadPreferences());
-
-    // Open the tab named in ?tab= (so links from other pages — and the user-menu
-    // "Account" item — land on the right tab). tabKeys is the slug→index map for
-    // the tabs actually rendered (Simple mode omits Data & Storage + Admin), so
-    // an unknown/absent slug falls through to index 0.
-    useEffect(() => {
-        const tab = searchParams.get('tab');
-        if (!tab) return;
-        const i = tabKeys.indexOf(tab);
-        if (i >= 0) setActiveIndex(i);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [searchParams, isAdmin, isSimple]);
 
     const handleSaveAdminSettings = async () => {
         setIsSaving(true);
@@ -229,7 +200,9 @@ function SettingsPageInner() {
             <h2 className={heading}>Display Mode</h2>
             <ControlGroup className="grid grid-cols-1 sm:grid-cols-2 gap-3" aria-label="Display mode">
                 <button
-                    onClick={() => appContext?.setDisplayMode('simple')}
+                    disabled={appContext?.savingDisplayMode}
+                    aria-pressed={appContext?.displayMode === 'simple'}
+                    onClick={() => void changeDisplayMode('simple')}
                     className={`p-4 rounded-lg border-2 text-left transition-colors ${
                         appContext?.displayMode === 'simple'
                             ? 'border-accent-500 bg-accent-50 dark:bg-accent-400/15'
@@ -242,7 +215,9 @@ function SettingsPageInner() {
                     </p>
                 </button>
                 <button
-                    onClick={() => appContext?.setDisplayMode('advanced')}
+                    disabled={appContext?.savingDisplayMode}
+                    aria-pressed={appContext?.displayMode === 'advanced'}
+                    onClick={() => void changeDisplayMode('advanced')}
                     className={`p-4 rounded-lg border-2 text-left transition-colors ${
                         appContext?.displayMode === 'advanced'
                             ? 'border-accent-500 bg-accent-50 dark:bg-accent-400/15'
@@ -353,91 +328,6 @@ function SettingsPageInner() {
                         }
                     }}
                 />
-            </div>
-        </Card>
-    );
-
-    // Opt-out toggles are sent as a full five-key record, so a stale absent key
-    // can never re-enable something the user just turned off.
-    const handleSplitNotifyToggle = async (key: SplitNotifyEvent, label: string, enabled: boolean) => {
-        const previous = splitNotifyPrefs;
-        const next: Partial<Record<SplitNotifyEvent, boolean>> = {};
-        for (const t of SPLIT_NOTIFY_TOGGLES) {
-            next[t.key] = t.key === key ? enabled : previous[t.key] !== false;
-        }
-        setSplitNotifyPrefs(next);
-        const result = await updateSplitNotificationPrefs(next);
-        if (result.success) {
-            notifyDataChanged();
-            toast.success(`${label} ${enabled ? 'on' : 'off'}`);
-        } else {
-            setSplitNotifyPrefs(previous);
-            toast.error('Error', result.error || 'Failed to save preference');
-        }
-    };
-
-    const handleMoneyAlertToggle = async (key: MoneyAlertKind, label: string, enabled: boolean) => {
-        const previous = moneyAlertPrefs;
-        const next = { ...previous, [key]: enabled };
-        setMoneyAlertPrefs(next);
-        const result = await updateMoneyAlertPrefs(next);
-        if (result.success) {
-            notifyDataChanged();
-            toast.success(`${label}: ${enabled ? 'on' : 'off'}`);
-        } else {
-            setMoneyAlertPrefs(previous);
-            toast.error('Error', result.error || 'Failed to save preference');
-        }
-    };
-
-    const pushNotificationsCard = (
-        <Card>
-            <h2 className={heading}>Push notifications</h2>
-            <p className="text-sm mb-4 text-muted-foreground">
-                Sent to your phone via Home Assistant.
-            </p>
-            {!splitNotifyConfigured && (
-                <AlertBanner severity="info" icon="ℹ️" className="mb-4">
-                    Notifications aren&apos;t configured on this server (<code>HA_WEBHOOK_URL</code>).
-                    Your preferences still save and will apply once it is.
-                </AlertBanner>
-            )}
-            <h3 className="font-semibold text-foreground">Your money</h3>
-            <p className="text-sm mb-2 text-muted-foreground">
-                Checked after each bank update. Amounts are never included, and each alert comes once.
-            </p>
-            <div className="mb-6 divide-y divide-gray-200/40 dark:divide-gray-700/40">
-                {MONEY_ALERT_TOGGLES.map(({ key, label, hint }) => (
-                    <div key={key} className="flex items-center justify-between gap-4 min-h-11 py-2">
-                        <div className="min-w-0 flex-1">
-                            <p className="text-foreground">{label}</p>
-                            <p className="text-sm text-muted-foreground">{hint}</p>
-                        </div>
-                        <InputSwitch
-                            className="shrink-0"
-                            aria-label={label}
-                            checked={moneyAlertPrefs[key] === true}
-                            onChange={(e) => handleMoneyAlertToggle(key, label, e.value ?? false)}
-                        />
-                    </div>
-                ))}
-            </div>
-            <h3 className="font-semibold text-foreground">Split</h3>
-            <p className="text-sm mb-2 text-muted-foreground">
-                What others do in your split groups. Your own changes never notify you.
-            </p>
-            <div className="divide-y divide-gray-200/40 dark:divide-gray-700/40">
-                {SPLIT_NOTIFY_TOGGLES.map(({ key, label }) => (
-                    <div key={key} className="flex items-center justify-between gap-4 min-h-11 py-2">
-                        <span className="min-w-0 flex-1 text-foreground">{label}</span>
-                        <InputSwitch
-                            className="shrink-0"
-                            aria-label={label}
-                            checked={splitNotifyPrefs[key] !== false}
-                            onChange={(e) => handleSplitNotifyToggle(key, label, e.value ?? false)}
-                        />
-                    </div>
-                ))}
             </div>
         </Card>
     );
@@ -761,24 +651,29 @@ function SettingsPageInner() {
     return (
         <div data-display-mode={isSimple ? 'simple' : 'advanced'} className="space-y-4 lg:space-y-6 max-w-3xl py-4 mx-auto">
             <PageHeader title="Settings" description="Configure your preferences and application settings" />
+            {preferencesFailed && <LoadError what="your preferences" stale={preferencesLoaded} onRetry={loadPreferences} />}
             {backupResult && <PersonalBackupResult result={backupResult} onDismiss={() => setBackupResult(null)} />}
 
-            <TabView scrollable activeIndex={activeIndex} onTabChange={(e) => setActiveIndex(e.index)}>
+            <TabView scrollable activeIndex={activeIndex} onTabChange={({ index }) => replaceUrlParam('tab', tabKeys[index], 'general')}>
                 <TabPanel header="General">
                     <div className="space-y-6">
                         {displayModeCard}
                         <MobileNavCard />
                         {appearanceCard}
                         {remindersCard}
-                        {pushNotificationsCard}
+                        <PushNotificationsCard settings={push} configured={pushConfigured} reload={loadPreferences} />
                         {shortcutsCard}
                     </div>
                 </TabPanel>
 
                 <TabPanel header="Finance">
                     <div className="space-y-6">
-                        {categoriesCard}
-                        {taxCard}
+                        <fieldset disabled={!preferencesLoaded || isSavingCategories} className="min-w-0">
+                            {categoriesCard}
+                        </fieldset>
+                        <fieldset disabled={!preferencesLoaded || isSavingTax} className="min-w-0">
+                            {taxCard}
+                        </fieldset>
                         <RecentlyDeleted />
                     </div>
                 </TabPanel>

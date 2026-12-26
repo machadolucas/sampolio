@@ -8,7 +8,7 @@ import { auth } from '@/lib/auth';
 import { updateTag } from '@/lib/cache-tags';
 import { findUserByEmail } from '@/lib/db/users';
 import { chunkMonthSchema, idSchema } from '@/lib/schemas/id.schema';
-import { updateUserPreferences as dbUpdateUserPreferences } from '@/lib/db/user-preferences';
+import { advanceSplitGroupSeen, updateUserPreferences as dbUpdateUserPreferences } from '@/lib/db/user-preferences';
 import {
   createSplitGroup as dbCreateSplitGroup,
   updateSplitGroup as dbUpdateSplitGroup,
@@ -42,7 +42,6 @@ import {
   cachedGetSplitGroupById,
   cachedGetSplitGroupSummary,
   cachedGetSplitExpensesForMonths,
-  cachedGetUserPreferences,
   cachedGetBankConnections,
 } from '@/lib/db/cached';
 import { getBankTransactions } from '@/lib/db/bank-transactions';
@@ -706,17 +705,10 @@ export async function markSplitGroupSeen(groupId: string, seenAt: string): Promi
   const parsed = markSplitGroupSeenSchema.safeParse({ seenAt });
   if (!parsed.success) return { success: false, error: parsed.error.issues[0]?.message ?? 'Invalid timestamp' };
 
-  const nowIso = new Date().toISOString();
-  const next = parsed.data.seenAt > nowIso ? nowIso : parsed.data.seenAt;
-
-  const prefs = await cachedGetUserPreferences(loaded.userId);
-  const existing = prefs.splitLastSeenAt?.[groupId];
-  if (existing && existing >= next) return { success: true }; // monotonic no-op
-
-  await dbUpdateUserPreferences(loaded.userId, {
-    splitLastSeenAt: { ...prefs.splitLastSeenAt, [groupId]: next },
-  });
-  updateTag(`user:${loaded.userId}:preferences`);
+  const next = Math.min(Date.parse(parsed.data.seenAt), Date.now());
+  if (await advanceSplitGroupSeen(loaded.userId, groupId, next)) {
+    updateTag(`user:${loaded.userId}:preferences`);
+  }
   return { success: true };
 }
 

@@ -27,12 +27,13 @@ import {
 import { EntityModalRouter } from '@/components/ui/entity-modal-router';
 import { DelayedSpinner } from '@/components/ui/delayed-loading';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { ToastProvider } from '@/components/providers/toast-provider';
+import { ToastProvider, useToast } from '@/components/providers/toast-provider';
 import { CelebrationProvider } from '@/components/providers/celebration-provider';
 import { CheckinNotifier } from '@/components/providers/checkin-notifier';
 import { LiveData } from '@/components/providers/live-data';
 import { getAccounts } from '@/lib/actions/accounts';
-import { getUserPreferences } from '@/lib/actions/user-preferences';
+import { useLayoutPreference } from './use-layout-preference';
+import { getUserPreferences, updateDisplayMode, updateBottomNavIds } from '@/lib/actions/user-preferences';
 import { MdVisibilityOff } from 'react-icons/md';
 import { setDemoMask, DEMO_MODE_STORAGE_KEY } from '@/lib/demo-mode';
 import {
@@ -41,7 +42,7 @@ import {
 } from '@/lib/hooks/use-data-refresh';
 import type { QuickAddDraft } from '@/lib/quick-add-parse';
 import type { RecapRequest } from '@/lib/monthly-recap';
-import type { FinancialAccount, DrawerState, DisplayMode, UserPreferences } from '@/types';
+import type { ApiResponse, FinancialAccount, DrawerState, DisplayMode, UserPreferences } from '@/types';
 
 // Both wizards are large and rarely open — lazy-load them out of the shared
 // first-load bundle (same pattern as EntityModalRouter's modals) and mount
@@ -104,13 +105,12 @@ interface AppContextValue {
   setSidebarCollapsed: (collapsed: boolean) => void;
   // Display mode
   displayMode: DisplayMode;
-  setDisplayMode: (mode: DisplayMode) => void;
+  setDisplayMode: (mode: DisplayMode) => Promise<ApiResponse<void>>;
+  savingDisplayMode: boolean;
   // Custom mobile bottom-nav tab ids (null = not customized ⇒ per-mode defaults).
-  // Unlike setDisplayMode this setter does NOT persist: the Settings card owns
-  // the write, because it needs the ApiResponse for rollback + a toast (and
-  // AppLayout sits above ToastProvider, so it cannot toast).
   bottomNavIds: string[] | null;
-  setBottomNavIds: (ids: string[] | null) => void;
+  setBottomNavIds: (ids: string[] | null) => Promise<ApiResponse<void>>;
+  savingBottomNav: boolean;
   // Demo mode (UI-only monetary masking for showing the app to friends)
   demoMode: boolean;
   /** Whether values render masked right now (mirrors `demoMode`). */
@@ -122,6 +122,17 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function useAppContext() {
   return useContext(AppContext);
+}
+
+export function useChangeDisplayMode() {
+  const context = useAppContext();
+  const toast = useToast();
+  return async (mode: DisplayMode) => {
+    if (!context || context.savingDisplayMode) return;
+    const result = await context.setDisplayMode(mode);
+    if (result.success) toast.success(mode === 'simple' ? 'Simple mode saved' : 'Advanced mode saved');
+    else toast.error('Could not save display mode', result.error);
+  };
 }
 
 /** New users start in Simple mode (onboarding lets them pick); accounts that
@@ -227,17 +238,12 @@ export function AppLayout({ children, initialAccounts, initialPreferences }: App
     setSidebarCollapsed((previous) => !previous);
   }, [setSidebarCollapsed]);
 
-  // Display mode
-  const [displayMode, setDisplayModeState] = useState<DisplayMode>(startingDisplayMode(initialPreferences));
-  const setDisplayMode = useCallback(async (mode: DisplayMode) => {
-    setDisplayModeState(mode);
-    const { updateDisplayMode } =
-      await import('@/lib/actions/user-preferences');
-    await updateDisplayMode(mode);
-  }, []);
-
-  // Custom mobile bottom-nav tabs (null ⇒ per-display-mode defaults).
-  const [bottomNavIds, setBottomNavIds] = useState<string[] | null>(initialPreferences?.bottomNavIds ?? null);
+  const {
+    value: displayMode, saving: savingDisplayMode, save: setDisplayMode, beginRead: readMode,
+  } = useLayoutPreference(startingDisplayMode(initialPreferences), updateDisplayMode);
+  const {
+    value: bottomNavIds, saving: savingBottomNav, save: setBottomNavIds, beginRead: readNav,
+  } = useLayoutPreference<string[] | null>(initialPreferences?.bottomNavIds ?? null, updateBottomNavIds);
   const preferencesGeneration = useRef(0);
 
   // Onboarding wizard state
@@ -252,16 +258,18 @@ export function AppLayout({ children, initialAccounts, initialPreferences }: App
 
   const fetchPreferences = useCallback(async (initial = false) => {
     const generation = ++preferencesGeneration.current;
+    const acceptMode = readMode();
+    const acceptNav = readNav();
     try {
       const result = await getUserPreferences();
       if (generation !== preferencesGeneration.current || !result.success || !result.data) return;
       if (initial && !result.data.hasCompletedOnboarding) setShowOnboarding(true);
-      setBottomNavIds(result.data.bottomNavIds ?? null);
-      if (result.data.displayMode || initial) setDisplayModeState(startingDisplayMode(result.data));
+      acceptNav(result.data.bottomNavIds ?? null);
+      if (result.data.displayMode || initial) acceptMode(startingDisplayMode(result.data));
     } catch (err) {
       console.error('Failed to fetch preferences:', err);
     }
-  }, []);
+  }, [readMode, readNav]);
 
   const needsPreferences = !initialPreferences;
   useEffect(() => {
@@ -358,8 +366,10 @@ export function AppLayout({ children, initialAccounts, initialPreferences }: App
       setSidebarCollapsed,
       displayMode,
       setDisplayMode,
+      savingDisplayMode,
       bottomNavIds,
       setBottomNavIds,
+      savingBottomNav,
       demoMode,
       demoMasked,
       setDemoMode,
@@ -380,8 +390,10 @@ export function AppLayout({ children, initialAccounts, initialPreferences }: App
       setSidebarCollapsed,
       displayMode,
       setDisplayMode,
+      savingDisplayMode,
       bottomNavIds,
       setBottomNavIds,
+      savingBottomNav,
       demoMode,
       demoMasked,
       setDemoMode,

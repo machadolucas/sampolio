@@ -169,6 +169,57 @@ test('shared edits reach another open member while private changes stay scoped t
   }
 });
 
+test('phone choices saved from two open Settings tabs survive together', async ({ page }) => {
+  const second = await page.context().newPage();
+  const pages = [page, second];
+  const settings = '/settings?tab=general';
+  const card = (tab: Page) => tab.getByRole('region', { name: 'Push notifications' });
+  const toggle = (tab: Page, name: string) => card(tab).getByRole('switch', { name, exact: true });
+  const pairs = [
+    { first: 'New expenses', other: 'Edited expenses', initial: true },
+    { first: 'Bank connection needs you', other: 'Unusual payment', initial: false },
+  ];
+  try {
+    await Promise.all(pages.map(tab => tab.goto(settings)));
+    for (const tab of pages) {
+      await expect(toggle(tab, 'New expenses')).toBeEnabled();
+      await expect(card(tab)).toContainText('5 of 5 on');
+      await expect(card(tab)).toContainText('0 of 3 on');
+    }
+    for (const { first, other, initial } of pairs) {
+      await Promise.all([toggle(page, first).click(), toggle(second, other).click()]);
+      for (const tab of pages) {
+        await expect(toggle(tab, first)).toBeChecked({ checked: !initial });
+        await expect(toggle(tab, other)).toBeChecked({ checked: !initial });
+      }
+    }
+    await page.reload();
+    await expect(card(page)).toContainText('3 of 5 on');
+    await expect(card(page)).toContainText('2 of 3 on');
+    await expect(card(page)).toContainText('expense titles and amounts');
+    await expectNoHorizontalOverflow(page);
+    await card(page).screenshot({ path: test.info().outputPath('phone-alerts.png') });
+    await toggle(page, 'Account may go below zero').evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await page.screenshot({ path: test.info().outputPath('phone-alerts-page.png') });
+    for (const { first, other, initial } of pairs) {
+      for (const name of [first, other]) {
+        await toggle(page, name).click();
+        await expect(toggle(second, name)).toBeChecked({ checked: initial });
+      }
+    }
+    await page.getByRole('tab', { name: 'Finance' }).click();
+    await expect(page).toHaveURL(/\/settings\?tab=finance$/);
+    await page.reload();
+    await expect(page.getByRole('tab', { name: 'Finance' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('button', { name: 'Save Categories' })).toBeEnabled();
+    await page.getByRole('tab', { name: 'General' }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(card(page)).toContainText('5 of 5 on');
+  } finally {
+    await second.close();
+  }
+});
+
 test('bank page shows the selected synthetic account successful-sync timestamp', async ({ page }) => {
   test.skip(test.info().project.name === 'tablet', 'Run freshness coverage at desktop and mobile widths');
   const data = fixture();

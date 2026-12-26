@@ -10,11 +10,11 @@ The title uses `PageHeader`; tab selection and preference groups use shared inse
 control materials while each settings form stays on a filled card (component contracts
 in `src/components/AGENTS.md`).
 
-`loadPreferences` subscribes to shared data refreshes with generation guards.
-Unsaved category and tax-default drafts remain intact; `AppLayout` independently
-refreshes persisted display mode and mobile navigation preferences. Reminder controls stay
-disabled until the first successful preference read, so an initial default cannot
-be toggled before the saved value arrives.
+`loadPreferences` refreshes `getSettingsData` with generation guards and a
+retryable `LoadError`. Category and tax drafts survive refreshes. The two
+forms are disabled before the first successful load and during their respective
+saves. Reminders and phone switches also wait for saved values. `AppLayout`
+independently refreshes display mode and mobile navigation preferences.
 
 ## Tabs
 
@@ -22,14 +22,14 @@ be toggled before the saved value arrives.
 - **Mobile navigation** (`MobileNavCard`, `src/components/settings/mobile-nav-card.tsx`, rendered between the Display Mode and Appearance cards): pick 1–4 pages for the mobile bottom bar and drag them into order. A preview row mimicking the real bar hosts **jiggle-mode reorder** (shared guidance in `src/components/AGENTS.md`); a chip grid over **all** `navItems` does the selecting (the jiggle hook swallows clicks inside `[data-jiggle-item]`, so selection can never live in the preview), and the greyed trailing "More" cell is never registered with the hook because it is always the last tab. Every change persists via `updateBottomNavIds` (`UserPreferences.bottomNavIds`) with optimistic `AppContext.setBottomNavIds` + rollback/toast on failure; "Reset to default" (shown only while customized) sends `null` and clears the key. Resolution for both the card and the real bar goes through `resolveBottomNavIds` (`src/lib/bottom-nav-prefs.ts`) — an explicit pick wins in both display modes.
 - Appearance: dark/light mode and **Reduce transparency** toggles via `ThemeProvider`; both are device-local, with OS fallback, cross-tab updates and denied-storage memory fallback. Reduced transparency makes material surfaces opaque.
 - **Reminders**: "Monthly check-in reminders" InputSwitch → `updateCheckInReminders` (`UserPreferences.checkInRemindersEnabled`, default on). Off hides the Overview check-in banner; the Overview header button, ⌘M, and the palette command remain. A sub-toggle "Also notify on this device" → `updateCheckInNotifications` (`checkInNotificationsEnabled`, default off, disabled while reminders are off) requests browser Notification permission on enable (denied ⇒ toast + revert) and drives the local check-in notification (`CheckinNotifier`, one per month via the service worker).
-- **Push notifications**: five InputSwitch rows (New/Edited/Deleted expenses, Settle-ups, Recurring expenses) → `updateSplitNotificationPrefs` (`UserPreferences.splitNotificationPrefs`, **opt-out** — absent key ⇒ on; the UI always sends the full five-key record). Optimistic toggle + toast, rollback on failure. `getSplitNotifyStatus()` gates an info `AlertBanner` when the server lacks `HA_WEBHOOK_URL` (toggles still save). Delivery itself is the split → Home Assistant webhook — see `docs/features.md` §1 and `docs/features.md` §1.
+- **Push notifications** uses `PushNotificationsCard` in both modes. The money and Split groups show their own enabled counts, phone message contents and availability of Home Assistant delivery. Each switch saves independently and its pending state survives tab changes. A failed save reloads preferences. See `docs/spending.md` for opt-in money alerts and `docs/features.md` for opt-out Split updates.
 - Keyboard shortcuts display: `⌘K` palette, `⌘I` add income, `⌘E` add expense, `⌘M` "Start monthly check-in"
 - Every `InputSwitch` (dark mode, reminders, device notifications, self-signup) has a `useId`-prefixed `inputId` bound to a `<label htmlFor>` on the actual interactive button; the tax-default `InputNumber`s use `useId`-based `inputId`s; removed-category chips are real `<button>`s ("Restore {cat}")
 - Accounts management: open the accounts drawer to view/create/edit/archive cash accounts
 
 ### Finance
 - **Recently deleted** uses `getRecentlyDeleted` and `undoDelete` for the signed-in user. Restore rules are in `docs/architecture.md` §6.
-- **Categories management**: view active categories (built-in defaults + custom), remove defaults (moved to a "removed" list), add custom, restore removed. Saved via `updatePreferences()`. Defaults in `src/lib/constants.ts` (`ITEM_CATEGORIES`); every item form offers the result through `resolveItemCategories` (`src/lib/category-utils.ts`).
+- **Categories management**: view active categories (built-in defaults + custom), remove defaults (moved to a "removed" list), add custom, restore removed. Saved via `updateCategories()`. Defaults in `src/lib/constants.ts` (`ITEM_CATEGORIES`); every item form offers the result through `resolveItemCategories` (`src/lib/category-utils.ts`).
 - **Tax & contribution defaults**: tax rate (%), contributions rate (%), other deductions (fixed). Saved in `UserPreferences.taxDefaults`; used as defaults for new salary configs.
 
 ### Accounts & Banking
@@ -67,7 +67,7 @@ Renders `AccountPanel` (`src/components/settings/account-panel.tsx`, dynamic-imp
 - `src/lib/actions/data-transfer.ts` — JSON backup export/import
 - `src/lib/actions/maintenance.ts` — Preview and remove expired occurrence changes
 - `src/lib/actions/admin.ts` — User management, app settings (admin only)
-- `src/lib/actions/app-info.ts` — App version
+- `src/lib/actions/app-info.ts` — `getSettingsData` returns the settings fields, app version and a delivery configuration flag
 
 ## Feedback
 

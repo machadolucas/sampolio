@@ -10,8 +10,6 @@ import { useAppContext } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { navItems } from '@/components/layout/nav-config';
 import { useJiggleReorder, JiggleModeBar } from '@/components/ui/jiggle-reorder';
-import { updateBottomNavIds } from '@/lib/actions/user-preferences';
-import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import {
     MAX_BOTTOM_NAV_TABS,
     resolveBottomNavIds,
@@ -27,8 +25,7 @@ import type { NavigationPage } from '@/types';
  * Two distinct surfaces on purpose: the preview row carries the jiggle-reorder
  * hook (whose `onClickCapture` swallows clicks inside `[data-jiggle-item]` while
  * jiggling, so it can't host selection), and the chip grid below does the
- * selecting. Persistence lives here rather than in AppLayout because it needs the
- * ApiResponse for rollback + a toast.
+ * selecting. AppLayout keeps pending changes across tabs.
  */
 export function MobileNavCard() {
     const appContext = useAppContext();
@@ -46,22 +43,15 @@ export function MobileNavCard() {
     const isCustomized = Boolean(storedIds);
 
     const setBottomNavIds = appContext?.setBottomNavIds;
+    const saving = appContext?.savingBottomNav ?? false;
     const persist = useCallback(
-        (next: string[] | null) => {
-            if (!setBottomNavIds) return;
-            const prev = storedIds;
-            setBottomNavIds(next); // the real bar updates the same frame
-            void updateBottomNavIds(next).then((res) => {
-                if (!res.success) {
-                    setBottomNavIds(prev);
-                    toast.error('Could not save navigation', res.error);
-                } else {
-                    notifyDataChanged();
-                    if (next === null) toast.success('Default tabs restored');
-                }
-            });
+        async (next: string[] | null) => {
+            if (!setBottomNavIds || saving) return;
+            const result = await setBottomNavIds(next);
+            if (!result.success) toast.error('Could not save navigation', result.error);
+            else toast.success(next === null ? 'Default tabs restored' : 'Mobile tabs saved');
         },
-        [setBottomNavIds, storedIds, toast],
+        [setBottomNavIds, saving, toast],
     );
 
     const [jiggling, setJiggling] = useState(false);
@@ -71,7 +61,7 @@ export function MobileNavCard() {
         jiggling,
         onJiggleChange: setJiggling,
         onReorder: (nextIds) => persist(nextIds),
-        disabled: chosen.length < 2,
+        disabled: saving || chosen.length < 2,
     });
     const { ref: previewRef, ...previewRest } = reorder.containerProps;
 
@@ -91,6 +81,7 @@ export function MobileNavCard() {
             {chosen.length >= 2 && (
                 <button
                     type="button"
+                    disabled={saving}
                     onClick={() => setJiggling(true)}
                     className="sr-only focus:not-sr-only focus:mb-2 focus:inline-flex focus:items-center focus:min-h-[44px] focus:px-3 focus:rounded-lg focus:border focus:surface-border"
                 >
@@ -137,13 +128,13 @@ export function MobileNavCard() {
             <ControlGroup className="mt-4" aria-label="Choose mobile navigation">
                 {navItems.map((item) => {
                     const selected = chosen.includes(item.id);
-                    const disabled = !selected && chosen.length >= MAX_BOTTOM_NAV_TABS;
+                    const disabled = (!selected && chosen.length >= MAX_BOTTOM_NAV_TABS) || (selected && chosen.length === 1);
                     return (
                         <button
                             key={item.id}
                             type="button"
                             aria-pressed={selected}
-                            disabled={disabled}
+                            disabled={saving || disabled}
                             onClick={() => toggle(item.id)}
                             className={`inline-flex items-center gap-2 rounded-full border-2 px-3 min-h-[44px] text-sm font-medium transition-colors ${
                                 selected
@@ -165,7 +156,7 @@ export function MobileNavCard() {
 
             {isCustomized && (
                 <div className="mt-2 flex flex-wrap items-center gap-3">
-                    <Button label="Reset to default" text severity="secondary" onClick={() => persist(null)} />
+                    <Button label="Reset to default" disabled={saving} text severity="secondary" onClick={() => persist(null)} />
                     <span className={subtext}>Applies in both Simple and Advanced modes.</span>
                 </div>
             )}

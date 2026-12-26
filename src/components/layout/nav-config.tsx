@@ -6,7 +6,7 @@ import { cancelConfirmations } from '@/components/ui/confirmation';
 import { authClient, useSession } from '@/lib/auth-client';
 import type { MenuItem } from '@/components/ui/menu';
 import { useTheme } from '@/components/providers/theme-provider';
-import { useAppContext } from '@/components/layout/app-layout';
+import { useAppContext, useChangeDisplayMode } from '@/components/layout/app-layout';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useUserProfiles } from '@/lib/hooks/use-user-profiles';
 import type { NavigationPage } from '@/types';
@@ -160,6 +160,7 @@ export function useUserMenuItems(onNavigate?: () => void): MenuItem[] {
   const { data: session } = useSession();
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
+  const changeDisplayMode = useChangeDisplayMode();
   const appContext = useAppContext();
   const isDark = theme === 'dark';
   const isSimple = appContext?.displayMode === 'simple';
@@ -215,8 +216,8 @@ export function useUserMenuItems(onNavigate?: () => void): MenuItem[] {
     {
       label: isSimple ? 'Show more detail' : 'Show less detail',
       icon: <MdTune />,
-      command: () =>
-        appContext?.setDisplayMode(isSimple ? 'advanced' : 'simple'),
+      disabled: appContext?.savingDisplayMode,
+      command: () => changeDisplayMode(isSimple ? 'advanced' : 'simple'),
       template: actionItemTemplate(<MdTune />),
     },
     {

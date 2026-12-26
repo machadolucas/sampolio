@@ -2,11 +2,12 @@
 
 import { auth } from '@/lib/auth';
 import {
+  setMoneyAlertPref,
+  setSplitNotificationPref,
   updateUserPreferences as dbUpdateUserPreferences,
 } from '@/lib/db/user-preferences';
 import { getBankConnections } from '@/lib/db/bank-connections';
 import { cachedGetUserPreferences, cachedGetSplitGroupsForUser } from '@/lib/db/cached';
-import { getSplitNotifyConfig } from '@/lib/split-notify';
 import { NAVIGATION_PAGE_IDS, MAX_BOTTOM_NAV_TABS } from '@/lib/bottom-nav-prefs';
 import { updateTag } from '@/lib/cache-tags';
 import { z } from 'zod';
@@ -110,36 +111,25 @@ export async function updateCheckInNotifications(
   }
 }
 
-/**
- * Per-event opt-out for the split push notifications. Every key is optional and
- * `false` means "don't notify me"; an absent key stays enabled (see
- * `isSplitNotifyEnabled`), so a partial record is always valid.
- */
-const splitNotificationPrefsSchema = z.object({
-  'expense.created': z.boolean().optional(),
-  'expense.updated': z.boolean().optional(),
-  'expense.deleted': z.boolean().optional(),
-  'payment.recorded': z.boolean().optional(),
-  'expense.generated': z.boolean().optional(),
-});
+const splitNotificationPrefSchema = z.tuple([
+  z.enum(['expense.created', 'expense.updated', 'expense.deleted', 'payment.recorded', 'expense.generated']),
+  z.boolean(),
+]);
 
 export async function updateSplitNotificationPrefs(
-  prefsInput: Partial<Record<SplitNotifyEvent, boolean>>
+  event: SplitNotifyEvent,
+  enabled: boolean,
 ): Promise<ApiResponse<UserPreferences>> {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: 'Unauthorized' };
     }
-    const parsed = splitNotificationPrefsSchema.safeParse(prefsInput);
+    const parsed = splitNotificationPrefSchema.safeParse([event, enabled]);
     if (!parsed.success) {
       return { success: false, error: 'Invalid notification preferences' };
     }
-    // The UI always sends all five keys, so replacing the object wholesale is
-    // the intended semantic (no per-key merge).
-    const prefs = await dbUpdateUserPreferences(session.user.id, {
-      splitNotificationPrefs: parsed.data,
-    });
+    const prefs = await setSplitNotificationPref(session.user.id, ...parsed.data);
     updateTag(`user:${session.user.id}:preferences`);
     return { success: true, data: prefs };
   } catch (error) {
@@ -148,35 +138,27 @@ export async function updateSplitNotificationPrefs(
   }
 }
 
-const moneyAlertPrefsSchema = z.object({
-  'below-zero': z.boolean().optional(),
-  connection: z.boolean().optional(),
-  'unusual-charge': z.boolean().optional(),
-});
+const moneyAlertPrefSchema = z.tuple([
+  z.enum(['below-zero', 'connection', 'unusual-charge']),
+  z.boolean(),
+]);
 
-/** Turn phone alerts on or off per kind; the object is replaced as a whole. */
 export async function updateMoneyAlertPrefs(
-  prefsInput: Partial<Record<MoneyAlertKind, boolean>>
+  kind: MoneyAlertKind,
+  enabled: boolean,
 ): Promise<ApiResponse<UserPreferences>> {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-    const parsed = moneyAlertPrefsSchema.safeParse(prefsInput);
+    const parsed = moneyAlertPrefSchema.safeParse([kind, enabled]);
     if (!parsed.success) return { success: false, error: 'Invalid alert settings' };
-    const prefs = await dbUpdateUserPreferences(session.user.id, { moneyAlertPrefs: parsed.data });
+    const prefs = await setMoneyAlertPref(session.user.id, ...parsed.data);
     updateTag(`user:${session.user.id}:preferences`);
     return { success: true, data: prefs };
   } catch (error) {
     console.error('Update money alert prefs error:', error);
     return { success: false, error: 'Failed to save your alert settings' };
   }
-}
-
-/** Whether this server has the Home Assistant webhook configured (else the UI notes it). */
-export async function getSplitNotifyStatus(): Promise<ApiResponse<{ configured: boolean }>> {
-  const session = await auth();
-  if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
-  return { success: true, data: { configured: getSplitNotifyConfig() !== null } };
 }
 
 const bankAccountOrderSchema = z.array(z.string().min(1)).max(200);

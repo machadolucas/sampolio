@@ -450,7 +450,7 @@ item (see "Bank-transaction linking" above); `?expense=&month=`
   is a per-group watermark written by `markSplitGroupSeen(groupId, seenAt)`
   (`src/lib/actions/split-groups.ts`; membership-checked,
   `markSplitGroupSeenSchema` ISO datetime, future-clamped, monotonic forward-only,
-  spread-merged into the record). The detail page snapshots the watermark **at
+  merged into the latest record in one transaction by `advanceSplitGroupSeen`). The detail page snapshots the watermark **at
   mount** (never updated during the visit) and marks rows created after it **by
   other members** with a primary dot (+ sr-only "New"); it persists the watermark
   forward via dwell-marking — `useDwellSeen` (`src/lib/hooks/use-dwell-seen.ts`, IO
@@ -533,8 +533,9 @@ was needed and new event types default to on. Preferences are read with the **pl
 db read (not the `'use cache'` wrapper — `after()` runs outside a reliable cache
 scope). UI: Settings → General → **"Push notifications"** (both display modes) with
 five toggles — New expenses / Edited expenses / Deleted expenses / Settle-ups /
-Recurring expenses. `getSplitNotifyStatus()` tells the panel whether the server is
-configured; when it isn't, an info `AlertBanner` says so and the toggles still save.
+Recurring expenses. `updateSplitNotificationPrefs` saves one event at a time.
+`getSettingsData().data.pushConfigured` tells the panel whether the server has a
+webhook. When it lacks one, an info `AlertBanner` says so and the toggles still save.
 
 **Skip rules.** No POST at all when: the feature is unconfigured; `recipients` is
 empty (a solo group, or every other member opted out — `buildSplitWebhookPayload`
@@ -1240,6 +1241,9 @@ mode, read from `useAppContext().displayMode`. Conventions:
 - **Resolution**: `AppLayout` resolves an *unset* preference to **`simple` for users who have not
   completed onboarding** and `advanced` for pre-existing accounts (`app-layout.tsx`). Onboarding's
   Done step asks "How much detail do you want to see?" and persists the choice via `setDisplayMode`.
+- `useLayoutPreference` keeps display mode and mobile tab saves independent. Settings
+  and the user menu show the result of a mode change. A successful write refreshes
+  other tabs. An older read cannot overwrite a pending or newly confirmed choice.
 - **Collapse, never remove**: simple mode hides complexity behind expanders ("See all balances",
   "Show details") or falls back to the advanced UI — no feature becomes unreachable. Current scope:
   Overview (Net Worth + Cash tiles only; plain-language KPI labels via `plainTerm`), Cashflow
