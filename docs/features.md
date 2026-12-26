@@ -90,8 +90,9 @@ directly. A member's running balance = Σ net across rows.
   (`daily | weekly | biweekly | monthly | yearly` from `anchorDate`). The n-th
   occurrence is computed **from the anchor** (`occurrenceAt`), never chained from the
   previous one, so month-end anchors clamp per month (Jan 31 → Feb 28 → Mar 31) and
-  Feb 29 per year. Resumes exactly after `lastGeneratedThrough`, honors `endDate`, hard
-  guard at 10 000 iterations.
+  Feb 29 per year. `firstUnpostedIndex` jumps to the period containing the cursor
+  and checks its clamped date. `nextSplitOccurrence` and generation share this logic.
+  Generation stops at the inclusive end date or 10 000 iterations per call.
 - `guessCategory(title)` — keyword lookup (Finnish + English merchant words), fallback
   `'General'`. Used by `quickAddSplitExpense` when no category is given.
 
@@ -103,8 +104,8 @@ directly. A member's running balance = Σ net across rows.
   `src/lib/db/split-groups.ts`: subtract the removed row's contribution, add the new one;
   O(1), no other month read; `monthsWithData` is the distinct `yearMonth` list) in the
   same transaction as the row write. `rebuildSummary` (full recompute from all rows) runs
-  for `bulkImportExpenses`, occurrence pruning (`updateRecurrenceRule`), an
-  occurrence overwrite on a catch-up re-run (repairs a summary that drifted), a missing
+  for imports and approved rule additions (`writeExpenseBatch`), occurrence
+  pruning, an exact-key retry (repairs a summary that drifted), a missing
   summary, and a delete of the row that set `lastActivityAt`. `locateExpense` is an
   indexed lookup by id.
 - `SplitGroupSummary` = `{ netByUserId, expenseCount, paymentCount, lastActivityAt?,
@@ -123,48 +124,46 @@ directly. A member's running balance = Σ net across rows.
 Unlike the cashflow projection (which expands recurring items on the fly), split
 recurrence **writes real rows**. `SplitRecurrenceRule`s are embedded in the group doc
 (`addRecurrenceRule` / `updateRecurrenceRule` / `deleteRecurrenceRule`).
-`catchUpGroupRecurrences(groupId)`:
 
-- runs under `withGroupLock` and re-reads the group doc **uncached** inside it;
-- generates one expense per due occurrence with the deterministic
-  `occurrenceKey = ${ruleId}:${YYYY-MM-DD}`. `upsertExpenseByOccurrence` overwrites
-  an exact key in the scheduled month in place, preserving `id` and `createdAt`.
-  `getMovedSplitOccurrences` loads cross-month moves once per catch-up with due
-  dates. A relocated occurrence keeps its edits and blocks a duplicate.
-- For monthly and yearly rules, `onePerMonth` skips another occurrence of the
-  same rule in the same scheduled month. `splitOccurrenceDate` reads that date
-  from the key, so an entry moved into April does not block April's own charge.
-- sends the `expense.generated` notification only for newly created rows;
-- advances each rule's `lastGeneratedThrough` monotonically (a rule that throws keeps
-  its cursor and retries later, without blocking the other rules);
-- invalidates only when a rule cursor or an occurrence was written, passing the touched
-  months;
-- returns `{ generated, changed }` — `generated` counts new rows, `changed` is true
-  whenever any occurrence was written (new or overwritten), i.e. whenever callers should
-  re-read balances.
+**Saving a rule.** `RecurrenceRuleDialog` snapshots the opening rule. It sends changed
+fields and the original `updatedAt`. Editing the title or schedule keeps the stored
+split, including weighted or selected-member shares. “Change split” opens the editor.
+`ruleAllocation` previews the amounts and flags missing payers or participants.
+`RecurrenceList` shows the next date, pause or end status, and rules needing review.
+The editor keeps an invalid typed date visible until corrected or cleared.
 
-It is a **server action**, triggered from client effects — the Home dashboard calls it
-after the first paint, only for groups with an active rule, and re-reads `getHomeData`
-when any result reports `changed` (`home-dashboard.tsx`); the group detail page calls it
-before its first load; and `createSplitRecurrenceRule` calls it immediately (back-dated
-anchors materialize at once). It must **not** run from the background bank scheduler:
-`updateTag` only works in request scope. Stopping a rule = `isActive: false` or an `endDate`; pausing keeps
-already-generated rows.
+`saveRecurringRule` in `src/lib/actions/split-groups.ts` calculates only the edited
+rule's changes under the group lock. An omitted end date keeps the saved one and
+`null` clears it. For a shorter schedule, `planRecurrenceRuleUpdate` checks the
+generated tail even if a prior run stopped before saving its cursor.
+`getGeneratedSplitExpenses` finds the actual entries. `splitOccurrenceDate` reads
+their original scheduled date from `occurrenceKey`, including for moved entries.
 
-**End date editing**: `updateSplitRecurrenceRuleSchema` is a partial extended with
-`endDate: nullable().optional()` — sending `null` clears it ("Never"). The pure
-`planRecurrenceRuleUpdate` (`src/lib/split-utils.ts`) detects whether the request
-carries the `endDate` key and, when the effective end moved back past
-`lastGeneratedThrough`, returns a `pruneAfter` date. The DB's `updateRecurrenceRule`
-deletes occurrences scheduled after that date, rebuilds the summary if needed and
-saves the rule with its clamped cursor in one transaction. `updateSplitRecurrenceRule`
-holds the group lock for that change. `catchUpGroupRecurrences` (generating rows
-when the end was extended) runs **outside** it — the mutex is non-reentrant, calling it
-inside would deadlock. A generated row the user has since edited still carries
-`generatedFromRuleId` and is pruned too (accepted edge). The dialog
-(`recurrence-rule-dialog.tsx`) has an "Ends" Calendar (placeholder "Never",
-`showButtonBar` Clear, min = start date, hint "Shortening the end date removes
-generated expenses after it."); the detail page's rule list shows "· until {date}".
+Adding any past date or removing any generated entry returns a review without writing.
+`saveWithRecurrenceReview` asks for confirmation with counts, totals, dates, balance
+change and any edited or bank-linked removals. The second request recomputes the plan
+under the lock. The review token binds the proposed rule, actor, roster, dates and
+removed rows. Changes require a fresh review. A truncated date range is refused.
+The DB commits the template, new expenses, pruning, summary and cursor in one
+transaction. Authored changes advance the rule revision. Catch-up alone does not.
+Pausing and deleting a rule leave posted rows intact. Resuming can add missed dates.
+Shortening can remove edited entries permanently. Extending again creates new rows.
+
+**Automatic catch-up.** Home runs `catchUpGroupRecurrences` after first paint for
+groups with active rules. Group detail runs it before its first load. This is a
+request-scoped server action (`updateTag`), separate from the bank scheduler.
+It rechecks membership and the uncached group under `withGroupLock`, skips archived
+groups and rules with unresolved shares or invalid schedules, and advances the
+cursor on success. A failure leaves that rule's cursor for retry.
+
+Each date gets an `occurrenceKey` of `${ruleId}:${YYYY-MM-DD}`.
+`upsertExpenseByOccurrence` preserves an existing entry including its edits and
+bank link. `getMovedSplitOccurrences` loads cross-month moves once per catch-up with
+due dates. Monthly and yearly rules allow one entry per scheduled month. Moving a
+March charge to April still leaves room for April's charge. Cache invalidation
+covers changed rules and touched months. `generated` counts newly created rows.
+`changed` tells callers to refresh balances after additions or an exact-key retry
+that rebuilt the summary. Only newly created rows trigger notifications.
 
 ### Splitwise CSV import
 
@@ -489,7 +488,7 @@ Both pages load through one request (`src/lib/actions/split-page.ts`: `getSplitL
   percentages). `resolveDraftSpec` maps the draft to the engine's `exact`/`percent`
   modes; members left blank **auto-absorb the remainder equally** (with two people, one
   entered value fills the other), with errors when entered values exceed the
-  total / 100%. Recurring rules use `draftFromSpec`.
+  total / 100%. Recurring rules use `draftFromSpec` only for explicit split edits.
 - **Edit expense.** `SplitExpenseDialog` keeps the record as opened.
   `RecordedExpenseSplit` shows actual payer and owed amounts for native entries
   and signed balance changes for net-only imports. The `preserveSplit` path of
@@ -545,7 +544,7 @@ from `.env` is ignored unless `SAMPOLIO_DEV_EXTERNAL_APIS=1` ([`docs/operations.
 | `expense.updated` | `updateSplitExpense` | the acting member |
 | `expense.deleted` | `deleteSplitExpense` | the acting member |
 | `payment.recorded` | `recordSettleUp`, `recordBankRepayment` when creating a payment | the **recorder** (may differ from the payer) |
-| `expense.generated` | `catchUpGroupRecurrences` (one per generated row) | the **rule's payer** (matches the row's `createdByUserId`) |
+| `expense.generated` | `saveRecurringRule` or `catchUpGroupRecurrences` (one per new row) | the **rule's payer** (matches the row's `createdByUserId`) |
 
 **Recipients and opt-out.** `recipients` = the group's members **minus the author**,
 minus anyone who turned that event off. Each entry is `{ id, name, email }` (the

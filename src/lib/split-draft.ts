@@ -59,29 +59,49 @@ export function draftFromExpense(e: SplitExpenseItem, myId: string, members: Spl
   return draft;
 }
 
-/** Rebuild an editable draft from a stored {@link SplitSpec} (recurring-rule edit). */
-export function draftFromSpec(spec: SplitSpec, myId: string, members: SplitGroupMember[]): SplitDraft {
-  const twoMember = members.length === 2;
-  const base = emptyDraft(myId);
-  base.payerId = spec.paidByUserId;
+/** Start an explicit rule allocation change. Unchanged rules always retain
+ * their original spec, including ordered participants and share weights. */
+export function draftFromSpec(
+  spec: SplitSpec, myId: string, members: SplitGroupMember[], amountCents?: number,
+): SplitDraft {
+  const ids = members.map(({ userId }) => userId);
+  const payerId = ids.includes(spec.paidByUserId) ? spec.paidByUserId : '';
+  const draft: SplitDraft = { ...emptyDraft(myId), preset: 'custom', payerId };
   const mode = spec.splitMode;
-  if ((mode === 'equal' || mode === 'full') && twoMember) {
-    const mePayer = spec.paidByUserId === myId;
-    base.preset = mode === 'equal' ? (mePayer ? 'me-equal' : 'other-equal') : mePayer ? 'me-full' : 'other-full';
-    return base;
-  }
-  base.preset = 'custom';
   const cfg = spec.splitConfig ?? {};
-  if (mode === 'percent') {
-    base.customMode = 'percent';
-    base.percents = Object.fromEntries(Object.entries(cfg).map(([id, v]) => [id, v]));
-  } else if (mode === 'exact') {
-    base.customMode = 'exact';
-    base.amounts = Object.fromEntries(Object.entries(cfg).map(([id, c]) => [id, fromCents(c)]));
-  } else {
-    base.customMode = 'equal';
+  if (!payerId || spec.participantUserIds?.some((id) => !ids.includes(id)) ||
+      Object.entries(cfg).some(([id, weight]) => weight > 0 && !ids.includes(id))) {
+    // Invalid assignments require an explicit choice before they can be used.
+    return { ...draft, payerId: '' };
   }
-  return base;
+  if (!spec.participantUserIds && (mode === 'equal' || mode === 'full')) {
+    if (payerId === myId) return { ...draft, preset: mode === 'equal' ? 'me-equal' : 'me-full' };
+    if (ids.length === 2) return { ...draft, preset: mode === 'equal' ? 'other-equal' : 'other-full' };
+    if (mode === 'equal') return draft;
+  }
+  if (mode === 'exact') {
+    draft.customMode = 'exact';
+    draft.amounts = Object.fromEntries(ids.map((id) => [id, fromCents(cfg[id] ?? 0)]));
+    return draft;
+  }
+  if (mode === 'percent' && Object.values(cfg).reduce((sum, n) => sum + n, 0) === 100 &&
+      Object.keys(cfg).every((id, i) => ids[i] === id)) {
+    draft.customMode = 'percent';
+    draft.percents = Object.fromEntries(ids.map((id) => [id, cfg[id] ?? 0]));
+    return draft;
+  }
+  // Weighted shares and explicit subsets do not have a dedicated input.
+  // Show their exact current cents so an edit starts at the booked amounts.
+  if (amountCents && spec.participantUserIds?.length !== 0) {
+    try {
+      const { owed } = resolveSplit(ids, amountCents, spec);
+      const cents = new Map(owed.map((share) => [share.userId, share.amountCents]));
+      draft.customMode = 'exact';
+      draft.amounts = Object.fromEntries(ids.map((id) => [id, fromCents(cents.get(id) ?? 0)]));
+      return draft;
+    } catch { /* The editor requires a new allocation below. */ }
+  }
+  return { ...draft, payerId: '' };
 }
 
 /** Equal cents split with the remainder handed to the first ids (deterministic). */

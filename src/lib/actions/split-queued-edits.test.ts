@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updateTag } from '@/lib/cache-tags';
 import * as splitDb from '@/lib/db/split-groups';
 import { closeDb } from '@/lib/db/sqlite/client';
@@ -40,6 +40,14 @@ const expense = {
 const payment = { fromUserId: sam.userId, toUserId: alex.userId, amountCents: 1000, date: '2026-01-06' };
 const quickExpense = { title: expense.title, amountCents: expense.amountCents };
 const reviewedMemberIds = [alex.userId, sam.userId];
+const recurrence = {
+  title: 'Internet', category: 'General', amountCents: 2000, split: expense.split,
+  interval: 'monthly', anchorDate: '2026-01-05', endDate: '2026-02-05',
+} as const;
+const bankLink = {
+  txId: 'pizza-transaction', linkedAccountId: 'test-bank-account', ownerUserId: alex.userId,
+  bookingDate: expense.date, amount: -20, currency: 'EUR',
+} as const;
 
 let tmp: ReturnType<typeof useTempDataDir>;
 beforeAll(() => {
@@ -79,13 +87,28 @@ async function snapshot(groupId: string) {
 
 type Mutation = () => Promise<{ success: boolean }>;
 
-async function expectRefusal(groupId: string, mutate: Mutation) {
+async function expectRefusal<Result extends { success: boolean }>(groupId: string, mutate: () => Promise<Result>) {
   const before = await snapshot(groupId);
   vi.clearAllMocks();
-  expect((await mutate()).success).toBe(false);
+  const result = await mutate();
+  expect(result.success).toBe(false);
   expect(await snapshot(groupId)).toEqual(before);
   expect(updateTag).not.toHaveBeenCalled();
   expect(notifySplitActivity).not.toHaveBeenCalled();
+  return result;
+}
+
+async function getRule(groupId: string) {
+  const rule = (await splitDb.getSplitGroupById(groupId))?.recurrenceRules[0];
+  if (!rule) throw new Error('Expected saved recurrence');
+  return rule;
+}
+
+async function createBackdatedRule(groupId: string, input: Parameters<typeof actions.createSplitRecurrenceRule>[1]) {
+  const { review } = await expectRefusal(groupId, () => actions.createSplitRecurrenceRule(groupId, input));
+  if (!review) throw new Error('Expected a review before creating backdated expenses');
+  expect(await actions.createSplitRecurrenceRule(groupId, { ...input, reviewToken: review.token })).toMatchObject({ success: true });
+  return getRule(groupId);
 }
 
 // Hold the real lock until the action has joined its queue. The earlier change
@@ -253,18 +276,17 @@ describe('protecting historical balances', () => {
 
   it('keeps the rule and its rows when recurrence pruning would reopen a departed balance', async () => {
     const { id } = await createGroup();
-    const created = await actions.createSplitRecurrenceRule(id, {
-      title: 'Internet', category: 'General', amountCents: 2000, split: expense.split,
-      interval: 'monthly', anchorDate: '2026-01-05', endDate: '2026-02-05',
-    });
-    const rule = created.data?.recurrenceRules[0];
-    expect(rule).toBeDefined();
+    const rule = await createBackdatedRule(id, recurrence);
     expect(await splitDb.getAllExpenses(id)).toHaveLength(2);
     expect((await actions.recordSettleUp(id, { ...payment, amountCents: 2000, date: '2026-02-06' })).success).toBe(true);
     state.userId = sam.userId;
     expect(await actions.leaveSplitGroup(id)).toMatchObject({ success: true });
     state.userId = alex.userId;
-    await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule!.id, { endDate: '2026-01-05' }));
+    const input = { endDate: '2026-01-05', expectedUpdatedAt: rule.updatedAt };
+    const { review } = await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, input));
+    if (!review) throw new Error('Expected a review before pruning generated expenses');
+    const refused = await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, { ...input, reviewToken: review.token }));
+    expect(refused.error).toMatch(/balance of a former group member/i);
   });
 
   it.each([
@@ -276,6 +298,211 @@ describe('protecting historical balances', () => {
     deleteRows(splitGroupSummary, { groupId: id });
     state.userId = userId;
     await expectRefusal(id, () => mutate(id));
+  });
+});
+
+describe('reviewing and editing recurring Split rules', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 1, 12));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('rejects a partial review when a long daily schedule exceeds the generation limit', async () => {
+    const { id } = await createGroup();
+    const result = await expectRefusal(id, () => actions.createSplitRecurrenceRule(id, {
+      ...recurrence, interval: 'daily', anchorDate: '1990-01-01',
+    }));
+    expect(result.error).toMatch(/too many missed dates/i);
+    expect(result.review).toBeUndefined();
+  });
+
+  it('previews creating backdated expenses without writes or notifications', async () => {
+    const { id } = await createGroup();
+    const { review } = await expectRefusal(id, () => actions.createSplitRecurrenceRule(id, recurrence));
+    expect(review).toMatchObject({ addCount: 2, addCents: 4000, removeCount: 0, removeCents: 0, linkedCount: 0 });
+    if (!review) throw new Error('Expected a review');
+
+    await expectRefusal(id, () => actions.createSplitRecurrenceRule(id, {
+      ...recurrence, anchorDate: '2026-01-06', endDate: '2026-02-06', reviewToken: review.token,
+    }));
+    expect(await actions.createSplitRecurrenceRule(id, { ...recurrence, reviewToken: review.token })).toMatchObject({ success: true });
+    expect(await splitDb.getAllExpenses(id)).toMatchObject([
+      { date: recurrence.endDate, amountCents: recurrence.amountCents },
+      { date: recurrence.anchorDate, amountCents: recurrence.amountCents },
+    ]);
+    expect(notifySplitActivity).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps logged expenses on pause and reviews missed charges before resuming', async () => {
+    vi.setSystemTime(new Date(2026, 0, 5, 12));
+    const { id } = await createGroup();
+    expect(await actions.createSplitRecurrenceRule(id, recurrence)).toMatchObject({ success: true });
+    const rule = await getRule(id);
+    const originalRows = await splitDb.getAllExpenses(id);
+    expect(originalRows).toHaveLength(1);
+
+    expect(await actions.updateSplitRecurrenceRule(id, rule.id, { isActive: false })).toMatchObject({ success: true });
+    vi.setSystemTime(new Date(2026, 2, 1, 12));
+    expect(await actions.catchUpGroupRecurrences(id)).toMatchObject({ success: true, data: { generated: 0 } });
+    expect(await splitDb.getAllExpenses(id)).toEqual(originalRows);
+
+    const input = { isActive: true, expectedUpdatedAt: (await getRule(id)).updatedAt };
+    const { review } = await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, input));
+    expect(review).toMatchObject({ addCount: 1, addCents: recurrence.amountCents, removeCount: 0 });
+    if (!review) throw new Error('Expected a review before resuming');
+    expect(await actions.updateSplitRecurrenceRule(id, rule.id, { ...input, reviewToken: review.token })).toMatchObject({ success: true });
+    const [missed, original] = await splitDb.getAllExpenses(id);
+    expect(original).toEqual(originalRows[0]);
+    expect(missed).toMatchObject({ date: recurrence.endDate, amountCents: recurrence.amountCents });
+  });
+
+  it.each([
+    { name: 'dynamic equal', split: expense.split, owed: { alex: 34, sam: 34, robin: 33 } },
+    { name: 'fixed equal', split: { ...expense.split, participantUserIds: [sam.userId, alex.userId] }, owed: { alex: 50, sam: 51 } },
+    { name: 'fixed full', split: { ...expense.split, splitMode: 'full', participantUserIds: [sam.userId] }, owed: { sam: 101 } },
+    { name: 'raw shares', split: { ...expense.split, splitMode: 'shares', splitConfig: { sam: 2, alex: 2 } }, owed: { alex: 50, sam: 51 } },
+  ] satisfies { name: string; split: SplitSpec; owed: Record<string, number> }[])('keeps $name and its cent allocation after another member joins', async ({ split, owed }) => {
+    const { id } = await createGroup();
+    const date = '2026-03-05';
+    expect(await actions.createSplitRecurrenceRule(id, { ...recurrence, split, anchorDate: date, endDate: date })).toMatchObject({ success: true });
+    const rule = await getRule(id);
+    await splitDb.addSplitGroupMember(id, robin);
+
+    expect(await actions.updateSplitRecurrenceRule(id, rule.id, {
+      title: 'Broadband', amountCents: 101, expectedUpdatedAt: rule.updatedAt,
+      reviewedMemberIds: [...reviewedMemberIds, robin.userId],
+    })).toMatchObject({ success: true });
+    expect((await getRule(id)).split).toEqual(split);
+    vi.setSystemTime(new Date(2026, 2, 5, 12));
+    expect(await actions.catchUpGroupRecurrences(id)).toMatchObject({ success: true, data: { generated: 1 } });
+    const [row] = await splitDb.getAllExpenses(id);
+    if (row?.kind !== 'expense' || !row.owed) throw new Error('Expected a generated expense with a recorded allocation');
+    expect(row).toMatchObject({ title: 'Broadband', date, amountCents: 101 });
+    expect(Object.fromEntries(row.owed.map(({ userId, amountCents }) => [userId, amountCents]))).toEqual(owed);
+  });
+
+  it('does not assign a larger exact amount to a member missing from the saved split', async () => {
+    const { id } = await createGroup();
+    const date = '2026-03-05';
+    const split = { ...expense.split, splitMode: 'exact', splitConfig: { alex: 1000, sam: 1000 } } satisfies SplitSpec;
+    expect(await actions.createSplitRecurrenceRule(id, { ...recurrence, split, anchorDate: date, endDate: date })).toMatchObject({ success: true });
+    const rule = await getRule(id);
+    await splitDb.addSplitGroupMember(id, robin);
+
+    await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, {
+      amountCents: 2200, expectedUpdatedAt: rule.updatedAt, reviewedMemberIds: [...reviewedMemberIds, robin.userId],
+    }));
+  });
+
+  it('renames a blocked rule without replacing its departed payer or generating a charge', async () => {
+    const { id } = await createGroup();
+    const split = { ...expense.split, paidByUserId: sam.userId };
+    const date = '2026-03-05';
+    expect(await actions.createSplitRecurrenceRule(id, { ...recurrence, split, anchorDate: date, endDate: date })).toMatchObject({ success: true });
+    const rule = await getRule(id);
+    expect(await actions.removeSplitGroupMember(id, sam.userId)).toMatchObject({ success: true });
+    await splitDb.addSplitGroupMember(id, robin);
+    vi.setSystemTime(new Date(2026, 2, 5, 12));
+
+    expect(await actions.updateSplitRecurrenceRule(id, rule.id, { title: 'Broadband', expectedUpdatedAt: rule.updatedAt })).toMatchObject({ success: true });
+    expect(await actions.catchUpGroupRecurrences(id)).toMatchObject({ success: true, data: { generated: 0 } });
+    expect(await getRule(id)).toMatchObject({ title: 'Broadband', split });
+    expect((await getRule(id)).lastGeneratedThrough).toBeUndefined();
+    expect(await splitDb.getAllExpenses(id)).toEqual([]);
+    expect(notifySplitActivity).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stale edit or deletion after another member changes the rule', async () => {
+    const { id } = await createGroup();
+    const date = '2026-03-05';
+    expect(await actions.createSplitRecurrenceRule(id, { ...recurrence, anchorDate: date, endDate: date })).toMatchObject({ success: true });
+    const rule = await getRule(id);
+    state.userId = sam.userId;
+    vi.setSystemTime(new Date(2026, 2, 2, 12));
+    expect(await actions.updateSplitRecurrenceRule(id, rule.id, { amountCents: 3000, expectedUpdatedAt: rule.updatedAt })).toMatchObject({ success: true });
+    state.userId = alex.userId;
+
+    await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, { title: 'Broadband', expectedUpdatedAt: rule.updatedAt }));
+    await expectRefusal(id, () => actions.deleteSplitRecurrenceRule(id, rule.id, rule.updatedAt));
+  });
+
+  it('accepts a draft opened before normal catch-up advances the cursor', async () => {
+    const { id } = await createGroup();
+    const date = '2026-03-05';
+    expect(await actions.createSplitRecurrenceRule(id, { ...recurrence, anchorDate: date, endDate: date })).toMatchObject({ success: true });
+    const rule = await getRule(id);
+    vi.setSystemTime(new Date(2026, 2, 5, 12));
+    expect(await actions.catchUpGroupRecurrences(id)).toMatchObject({ success: true, data: { generated: 1 } });
+    expect(await getRule(id)).toMatchObject({ lastGeneratedThrough: date, updatedAt: rule.updatedAt });
+    const rows = await splitDb.getAllExpenses(id);
+
+    expect(await actions.updateSplitRecurrenceRule(id, rule.id, { title: 'Broadband', expectedUpdatedAt: rule.updatedAt })).toMatchObject({ success: true });
+    expect(await splitDb.getAllExpenses(id)).toEqual(rows);
+  });
+
+  it('keeps a bank link, note and same-month date edit when an existing occurrence retries', async () => {
+    const { id } = await createGroup();
+    const rule = await createBackdatedRule(id, { ...recurrence, endDate: recurrence.anchorDate });
+    const [row] = await splitDb.getAllExpenses(id);
+    if (row?.kind !== 'expense') throw new Error('Expected a generated expense');
+    const edited = { ...row, date: '2026-01-08', note: 'Moved to the payment date', bankLink };
+    await splitDb.updateExpense(id, row.id, edited);
+    // Simulate a catch-up that wrote an expense before it could persist the cursor.
+    await splitDb.updateRecurrenceRule(id, rule.id, { lastGeneratedThrough: undefined });
+    vi.clearAllMocks();
+
+    expect(await actions.catchUpGroupRecurrences(id)).toMatchObject({ success: true, data: { generated: 0 } });
+    expect(await splitDb.getAllExpenses(id)).toEqual([edited]);
+    expect((await getRule(id)).lastGeneratedThrough).toBe(recurrence.anchorDate);
+    expect(notifySplitActivity).not.toHaveBeenCalled();
+  });
+
+  it('requires a new prune review when a targeted row changed but the counts and amounts did not', async () => {
+    const { id } = await createGroup();
+    const rule = await createBackdatedRule(id, recurrence);
+    const [target, retained] = await splitDb.getAllExpenses(id);
+    if (target?.kind !== 'expense') throw new Error('Expected a generated expense to prune');
+    await splitDb.updateExpense(id, target.id, { ...target, bankLink });
+    const input = { endDate: recurrence.anchorDate, expectedUpdatedAt: rule.updatedAt };
+    const { review } = await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, input));
+    expect(review).toMatchObject({ removeCount: 1, removeCents: recurrence.amountCents, linkedCount: 1 });
+    if (!review) throw new Error('Expected a prune review');
+    await splitDb.updateExpense(id, target.id, { ...target, bankLink, note: 'Attached to February bill' });
+
+    const { review: revised } = await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, { ...input, reviewToken: review.token }));
+    expect(revised).toMatchObject({ removeCount: 1, removeCents: recurrence.amountCents, linkedCount: 1 });
+    if (!revised) throw new Error('Expected a fresh prune review');
+    expect(revised.token).not.toBe(review.token);
+    expect(await actions.updateSplitRecurrenceRule(id, rule.id, { ...input, reviewToken: revised.token })).toMatchObject({ success: true });
+    expect(await splitDb.getAllExpenses(id)).toEqual([retained]);
+  });
+
+  it('prunes a row ahead of the cursor and lets its month take the revised occurrence', async () => {
+    const { id } = await createGroup();
+    const rule = await createBackdatedRule(id, { ...recurrence, anchorDate: '2026-01-15', endDate: '2026-02-15' });
+    const [, retained] = await splitDb.getAllExpenses(id);
+    // Both rows were written, but only the January cursor advance was saved.
+    await splitDb.updateRecurrenceRule(id, rule.id, { lastGeneratedThrough: '2026-01-15' });
+    const input = { anchorDate: '2026-02-05', endDate: '2026-02-05', expectedUpdatedAt: rule.updatedAt };
+
+    const { review } = await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, input));
+    expect(review).toMatchObject({ addCount: 1, removeCount: 1 });
+    if (!review) throw new Error('Expected review for the revised schedule');
+    expect(await actions.updateSplitRecurrenceRule(id, rule.id, { ...input, reviewToken: review.token })).toMatchObject({ success: true });
+    expect(await splitDb.getAllExpenses(id)).toMatchObject([{ date: '2026-02-05' }, retained]);
+  });
+
+  it('refuses impossible dates and an end earlier than the merged start', async () => {
+    const { id } = await createGroup();
+    await expectRefusal(id, () => actions.createSplitRecurrenceRule(id, { ...recurrence, anchorDate: '2026-02-31' }));
+    await expectRefusal(id, () => actions.createSplitRecurrenceRule(id, { ...recurrence, endDate: '2026-02-31' }));
+    await expectRefusal(id, () => actions.createSplitRecurrenceRule(id, { ...recurrence, endDate: '2026-01-04' }));
+
+    expect(await actions.createSplitRecurrenceRule(id, { ...recurrence, anchorDate: '2026-03-05', endDate: '2026-04-05' })).toMatchObject({ success: true });
+    const rule = await getRule(id);
+    await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, { endDate: '2026-02-28' }));
+    await expectRefusal(id, () => actions.updateSplitRecurrenceRule(id, rule.id, { anchorDate: '2026-04-06' }));
   });
 });
 
@@ -320,11 +547,6 @@ describe('editing Split expense details independently of the allocation', () => 
     original,
     changes: { title: 'Pizza with friends' },
   } as const;
-  const bankLink = {
-    txId: 'pizza-transaction', linkedAccountId: 'test-bank-account', ownerUserId: alex.userId,
-    bookingDate: expense.date, amount: -20, currency: 'EUR',
-  } as const;
-
   it('renames a settled expense after one member leaves and another joins', async () => {
     const { id } = await createGroup();
     const saved = await actions.createSplitExpense(id, expense);
@@ -345,15 +567,14 @@ describe('editing Split expense details independently of the allocation', () => 
 
   it('moves a recurring bank-linked expense across months while keeping its recorded allocation and links', async () => {
     const { id } = await createGroup();
-    const created = await actions.createSplitRecurrenceRule(id, {
+    const rule = await createBackdatedRule(id, {
       ...expense, interval: 'monthly', anchorDate: expense.date, endDate: expense.date,
     });
-    expect(created.success).toBe(true);
     const rows = await splitDb.getExpensesForMonth(id, '2026-01');
     expect(rows).toHaveLength(1);
     const [row] = rows;
     if (row?.kind !== 'expense') throw new Error('Expected a recurring expense');
-    expect(row.generatedFromRuleId).toBe(created.data?.recurrenceRules[0].id);
+    expect(row.generatedFromRuleId).toBe(rule.id);
     expect(row.occurrenceKey).toBe(`${row.generatedFromRuleId}:${expense.date}`);
     const linked = { ...row, bankLink };
     await splitDb.updateExpense(id, linked.id, linked);

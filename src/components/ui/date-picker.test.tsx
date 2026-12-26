@@ -52,6 +52,23 @@ describe('local date controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear date' }));
     expect(change).toHaveBeenLastCalledWith({ value: null });
   });
+  it('lets strict forms retain an invalid day until it is corrected or cleared', () => {
+    const change = vi.fn();
+    const invalid = vi.fn();
+    const props = { 'aria-label': 'Ends', dateFormat: 'dd.mm.yy', onInvalidInput: invalid, onChange: change };
+    const view = render(<Calendar {...props} />);
+    const input = screen.getByLabelText('Ends');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '31.02.2026' } });
+    expect(invalid).toHaveBeenCalledWith('31.02.2026');
+    expect(change).not.toHaveBeenCalled();
+    view.rerender(<Calendar {...props} invalidInput="31.02.2026" />);
+    fireEvent.blur(input);
+    expect(input).toHaveValue('31.02.2026');
+    expect(input).toBeInvalid();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear date' }));
+    expect(change).toHaveBeenCalledWith({ value: null });
+  });
 });
 
 it('retains DayPicker navigation geometry classes while moving and selecting months', () => {

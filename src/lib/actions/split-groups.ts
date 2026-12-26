@@ -1,5 +1,6 @@
 'use server';
 
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { format } from 'date-fns';
 import { isSafeId } from '@/lib/safe-id';
@@ -36,6 +37,7 @@ import {
   updateRecurrenceRule as dbUpdateRule,
   deleteRecurrenceRule as dbDeleteRule,
   getMovedSplitOccurrences,
+  getGeneratedSplitExpenses,
   hasUnsettledSplitBalance,
   SplitBalanceError,
   saveBankRepayment as dbSaveBankRepayment,
@@ -57,7 +59,11 @@ import {
   paymentNet,
   suggestSettleUp,
   generateOccurrenceDates,
+  nextSplitOccurrence,
   planRecurrenceRuleUpdate,
+  splitOccurrenceDate,
+  splitRuleProblem,
+  splitScheduleProblem,
   guessCategory,
   toCents,
 } from '@/lib/split-utils';
@@ -94,6 +100,7 @@ import type {
   SplitExpenseItem,
   SplitPayment,
   SplitRecurrenceRule,
+  SplitRecurrenceResponse,
   SplitMemberBalance,
   SplitActivityEvent,
   SplitSpec,
@@ -1348,84 +1355,146 @@ export async function recordBankRepayment(
 // RECURRENCE
 // ============================================================
 
+/** Preview and commit use the same locked calculation. Only this template's
+ * rows participate. A second request recomputes the plan, including changes
+ * that leave counts and amounts identical (e.g. a new bank link). */
+async function saveRecurringRule(
+  group: SplitGroup,
+  userId: string,
+  rule: SplitRecurrenceRule,
+  reviewToken: string | undefined,
+  edit?: ReturnType<typeof planRecurrenceRuleUpdate>,
+): Promise<SplitRecurrenceResponse> {
+  const members = group.members.map((member) => member.userId);
+  const today = todayISO();
+  const issue = splitRuleProblem(rule, members);
+  const patch = edit?.updates;
+  if (issue && (!patch || patch.split || patch.amountCents !== undefined || patch.isActive ||
+      ((patch.anchorDate || patch.interval || 'endDate' in patch) && splitScheduleProblem(rule)))) {
+    throw new SplitReviewError(issue);
+  }
+  const dates = rule.isActive && !group.isArchived && !issue ? generateOccurrenceDates(rule, today) : [];
+  // A bounded enumeration must never offer a partial review. Otherwise the
+  // next automatic catch-up would silently post the rest of the history.
+  if (dates.length) {
+    const remaining = nextSplitOccurrence({ ...rule, lastGeneratedThrough: dates.at(-1) });
+    if (remaining && remaining <= today) throw new SplitReviewError('Too many missed dates to review. Choose a later start or an earlier end.');
+  }
+  const cutoff = edit?.pruneAfter;
+  const posted = edit && (dates.length || cutoff) ? getGeneratedSplitExpenses(group.id, rule.id) : [];
+  const remove = cutoff ? posted.filter((row) => splitOccurrenceDate(row) > cutoff) : [];
+  // A monthly rule that has already posted on a different day in the same
+  // period must not generate a second expense when its anchor changes.
+  const monthly = rule.interval === 'monthly' || rule.interval === 'yearly';
+  const period = (date: string) => monthly ? ymOf(date) : date;
+  const booked = new Set(posted.map(splitOccurrenceDate).filter((date) => !cutoff || date <= cutoff).map(period));
+  const add = dates.filter((date) => !booked.has(period(date)));
+  if (remove.length || (add.length && add[0] < today) || reviewToken) {
+    // Omit randomly generated identity and timestamps for a new template.
+    const token = createHash('sha256').update(JSON.stringify([
+      group.id, userId, members, group.currency, edit ? [rule.id, rule.updatedAt] : group.recurrenceRules.map((r) => r.id),
+      rule.title, rule.category, rule.note, rule.amountCents, rule.split, rule.anchorDate, rule.endDate,
+      rule.interval, rule.isActive, rule.lastGeneratedThrough, add, remove,
+    ])).digest('hex');
+    if (token !== reviewToken) {
+      const removedDates = remove.map(splitOccurrenceDate).sort();
+      const net = add.length ? resolveSplit(members, rule.amountCents, rule.split).netByUserId[userId] ?? 0 : 0;
+      const error = reviewToken ? 'The expenses changed. Review them again before saving.' : 'Review changes to the group history.';
+      if (!add.length && !remove.length) return { success: false, error };
+      return { success: false, error, review: {
+        token, title: rule.title, currency: group.currency,
+        addCount: add.length, addCents: add.length * rule.amountCents, addFirst: add[0], addLast: add.at(-1),
+        removeCount: remove.length, removeCents: remove.reduce((sum, row) => sum + row.amountCents, 0),
+        removeFirst: removedDates[0], removeLast: removedDates.at(-1),
+        linkedCount: remove.filter((row) => row.bankLink).length,
+        editedCount: remove.filter((row) => row.updatedAt !== row.createdAt || row.date !== splitOccurrenceDate(row)).length,
+        viewerNetChangeCents: net * add.length - remove.reduce((sum, row) => sum + (row.netByUserId[userId] ?? 0), 0),
+      } };
+    }
+  }
+
+  const rows = add.map((date) => buildExpenseRow(
+    group, { ...rule, date }, rule.split.paidByUserId, 'recurring',
+    { generatedFromRuleId: rule.id, occurrenceKey: `${rule.id}:${date}` },
+  ));
+  const cursor = dates.length ? { lastGeneratedThrough: dates.at(-1)! } : {};
+  const updated = edit
+    ? await dbUpdateRule(group.id, rule.id, { ...edit.updates, ...cursor }, cutoff, rows)
+    : await dbAddRule(group.id, { ...rule, ...cursor }, rows);
+  if (!updated) throw new SplitReviewError('Recurring rule not found');
+  invalidateGroup(updated, { allMonths: remove.length > 0, months: add.map(ymOf) });
+  for (const expense of rows) {
+    notifySplitActivity({ event: 'expense.generated', group: updated, authorUserId: rule.split.paidByUserId, expense });
+  }
+  return { success: true, data: updated };
+}
+
 export async function createSplitRecurrenceRule(
   groupId: string,
   data: z.infer<typeof createSplitRecurrenceRuleSchema>,
-): Promise<ApiResponse<SplitGroup>> {
+): Promise<SplitRecurrenceResponse> {
   const loaded = await loadGroupForMember(groupId, { adding: true });
   if (!loaded.ok) return { success: false, error: loaded.error };
   try {
-    const { reviewedMemberIds, ...v } = createSplitRecurrenceRuleSchema.parse(data);
+    const { reviewedMemberIds, reviewToken, ...v } = createSplitRecurrenceRuleSchema.parse(data);
     const result = await withCurrentGroup(groupId, loaded, {
       adding: true, reviewedMemberIds: reviewedMembers(loaded.group, reviewedMemberIds),
     }, async (group) => {
-      checkAllocation(group, v.split);
-      resolveSplit(group.members.map((m) => m.userId), v.amountCents, v.split);
       const now = new Date().toISOString();
-      const rule: SplitRecurrenceRule = {
+      return saveRecurringRule(group, loaded.userId, {
         ...v, id: uuidv4(), currency: group.currency, isActive: v.isActive ?? true, createdAt: now, updatedAt: now,
-      };
-      return dbAddRule(groupId, rule);
+      }, reviewToken);
     });
-    if (!result.ok) return { success: false, error: result.error };
-    const updated = result.value;
-    if (!updated) return { success: false, error: 'Group not found' };
-    invalidateGroup(updated);
-    // Materialize any occurrences already due (e.g. a back-dated anchor).
-    await catchUpGroupRecurrences(groupId);
-    return { success: true, data: updated };
+    return result.ok ? result.value : { success: false, error: result.error };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
-    console.error('Create recurrence rule error:', error);
-    return { success: false, error: error instanceof Error ? error.message : 'Failed to create recurring expense' };
+    return { success: false, error: 'Could not create the recurring expense. Try again.' };
   }
+}
+
+function reviewedRule(group: SplitGroup, ruleId: string, expectedUpdatedAt?: string) {
+  const current = group.recurrenceRules.find((rule) => rule.id === ruleId);
+  if (!current) throw new SplitReviewError('Recurring rule not found');
+  if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== current.updatedAt) {
+    throw new SplitReviewError('This recurring expense changed. Reopen it to review the latest details.');
+  }
+  return current;
 }
 
 export async function updateSplitRecurrenceRule(
   groupId: string,
   ruleId: string,
   data: z.infer<typeof updateSplitRecurrenceRuleSchema>,
-): Promise<ApiResponse<SplitGroup>> {
+): Promise<SplitRecurrenceResponse> {
   const loaded = await loadGroupForMember(groupId);
   if (!loaded.ok) return { success: false, error: loaded.error };
+  if (!idSchema.safeParse(ruleId).success) return { success: false, error: 'Recurring rule not found' };
   try {
-    const { reviewedMemberIds, ...v } = updateSplitRecurrenceRuleSchema.parse(data);
+    const { reviewedMemberIds, reviewToken, expectedUpdatedAt, ...v } = updateSplitRecurrenceRuleSchema.parse(data);
     const result = await withCurrentGroup(groupId, loaded, {
       reviewedMemberIds: reviewedMembers(loaded.group, reviewedMemberIds),
     }, async (group) => {
-      // A catch-up ahead of this edit may have advanced the stored cursor.
-      const prev = group.recurrenceRules.find((r) => r.id === ruleId);
-      if (!prev) throw new SplitReviewError('Recurring rule not found');
-      if (v.split || v.amountCents !== undefined || v.isActive === true) {
-        const split = v.split ?? prev.split;
-        checkAllocation(group, split);
-        resolveSplit(group.members.map((m) => m.userId), v.amountCents ?? prev.amountCents, split);
-      }
-      const { updates, pruneAfter } = planRecurrenceRuleUpdate(prev, v);
-      return { updated: await dbUpdateRule(groupId, ruleId, updates, pruneAfter), pruned: pruneAfter !== null };
+      const prev = reviewedRule(group, ruleId, expectedUpdatedAt);
+      const edit = planRecurrenceRuleUpdate(prev, v);
+      return saveRecurringRule(group, loaded.userId, { ...prev, ...edit.updates }, reviewToken, edit);
     });
-    if (!result.ok) return { success: false, error: result.error };
-    const { updated, pruned } = result.value;
-    if (!updated) return { success: false, error: 'Recurring rule not found' };
-    invalidateGroup(updated, { allMonths: pruned });
-    // Re-materialize any occurrences newly due (e.g. the end date was extended).
-    // MUST run OUTSIDE the lock above: withGroupLock is NOT reentrant and
-    // catchUpGroupRecurrences takes the lock itself (mirrors createSplitRecurrenceRule).
-    await catchUpGroupRecurrences(groupId);
-    return { success: true, data: updated };
+    return result.ok ? result.value : { success: false, error: result.error };
   } catch (error) {
     if (error instanceof z.ZodError) return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
-    console.error('Update recurrence rule error:', error);
-    return { success: false, error: error instanceof Error ? error.message : 'Failed to update recurring expense' };
+    return { success: false, error: 'Could not update the recurring expense. Try again.' };
   }
 }
 
-export async function deleteSplitRecurrenceRule(groupId: string, ruleId: string): Promise<ApiResponse<SplitGroup>> {
+export async function deleteSplitRecurrenceRule(
+  groupId: string, ruleId: string, expectedUpdatedAt?: string,
+): Promise<ApiResponse<SplitGroup>> {
   const loaded = await loadGroupForMember(groupId);
   if (!loaded.ok) return { success: false, error: loaded.error };
+  const input = z.object({ ruleId: idSchema, expectedUpdatedAt: z.string().optional() }).safeParse({ ruleId, expectedUpdatedAt });
+  if (!input.success) return { success: false, error: 'Invalid recurring expense' };
   try {
     const saved = await withCurrentGroup(groupId, loaded, {}, async (group) => {
-      if (!group.recurrenceRules.some((rule) => rule.id === ruleId)) throw new SplitReviewError('Recurring rule not found');
+      reviewedRule(group, input.data.ruleId, input.data.expectedUpdatedAt);
       return dbDeleteRule(groupId, ruleId);
     });
     if (!saved.ok) return { success: false, error: saved.error };
@@ -1441,14 +1510,14 @@ export async function deleteSplitRecurrenceRule(groupId: string, ruleId: string)
  * Idempotently materialize any due recurring expenses for a group. Runs under
  * the per-group mutex and RE-READS the group doc uncached inside it, so a call
  * queued behind another sees the advanced rule cursors and generates nothing
- * twice. Uses deterministic occurrenceKeys so a re-run overwrites rather than
- * duplicates; advances each rule's cursor monotonically; notifies and counts
+ * twice. Uses deterministic occurrenceKeys so a re-run keeps existing
+ * entries; advances each rule's cursor monotonically; notifies and counts
  * only newly created rows; and only invalidates when something was written.
  * A rule whose split can no longer resolve (e.g. its payer left) is skipped
  * without blocking the other rules.
  */
 /** `generated` counts new rows; `changed` is true whenever any occurrence was
- * written (new or overwritten — an overwrite can repair a stale summary), i.e.
+ * created or an exact-key retry rechecked the summary, i.e.
  * whenever callers should re-read balances. */
 export async function catchUpGroupRecurrences(groupId: string): Promise<ApiResponse<{ generated: number; changed: boolean }>> {
   const loaded = await loadGroupForMember(groupId);
@@ -1464,13 +1533,13 @@ export async function catchUpGroupRecurrences(groupId: string): Promise<ApiRespo
       let generated = 0;
       let wroteRule = false;
       let movedOccurrences: SplitExpense[] | undefined;
+      const memberIds = group.members.map((member) => member.userId);
       const touchedMonths = new Set<string>();
       for (const rule of group.recurrenceRules) {
-        if (!rule.isActive) continue;
+        if (!rule.isActive || splitRuleProblem(rule, memberIds)) continue;
         const dates = generateOccurrenceDates(rule, today);
         if (dates.length === 0) continue;
         try {
-          checkAllocation(group, rule.split);
           movedOccurrences ??= await getMovedSplitOccurrences(groupId);
           const onePerMonth = rule.interval === 'monthly' || rule.interval === 'yearly';
           for (const d of dates) {

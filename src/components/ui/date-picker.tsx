@@ -18,6 +18,10 @@ const calendarClasses = getDefaultClassNames();
 export interface CalendarProps {
   value?: Date | null;
   onChange?: (event: { value: Date | null }) => void;
+  /** Day fields can retain invalid text across blur. Clear it on a valid
+   * onChange (including null) and block submission while it is present. */
+  invalidInput?: string;
+  onInvalidInput?: (raw: string) => void;
   inputId?: string;
   id?: string;
   view?: 'date' | 'month' | 'year';
@@ -46,6 +50,8 @@ export function localDateValue(date: Date, withTime = false) {
 export function Calendar({
   value = null,
   onChange,
+  invalidInput,
+  onInvalidInput,
   inputId,
   id,
   view = 'date',
@@ -186,13 +192,13 @@ export function Calendar({
           disabled={disabled}
           readOnly={readOnlyInput}
           aria-label={label}
-          aria-invalid={invalid}
+          aria-invalid={invalidInput ? true : invalid}
           aria-describedby={describedBy}
           className={cn('ui-input pr-24', inputClassName)}
           placeholder={placeholder ?? 'pp.kk.vvvv'}
-          value={editing ? text : value ? format(value, pattern) : ''}
+          value={invalidInput ?? (editing ? text : value ? format(value, pattern) : '')}
           onFocus={() => {
-            setText(value ? format(value, pattern) : '');
+            setText(invalidInput ?? (value ? format(value, pattern) : ''));
             setEditing(true);
           }}
           onClick={() => {
@@ -208,11 +214,12 @@ export function Calendar({
             const next = parse(raw, pattern, new Date());
             if (isValid(next) && format(next, pattern) === raw && inRange(next))
               onChange?.({ value: next });
+            else onInvalidInput?.(raw);
           }}
           onBlur={() => setEditing(false)}
         />
         <span className="absolute inset-y-0 right-0 flex">
-          {value && !disabled && (
+          {(value || invalidInput) && !disabled && (
             <button
               type="button"
               className="flex min-w-11 items-center justify-center text-muted-foreground"

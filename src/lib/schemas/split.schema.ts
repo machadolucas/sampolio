@@ -148,21 +148,25 @@ export const recordBankRepaymentSchema = reviewBankRepaymentSchema.extend({
 
 export const createSplitRecurrenceRuleSchema = z.object({
   reviewedMemberIds,
-  title: z.string().min(1),
+  reviewToken: z.string().min(1).max(128).optional(),
+  title: z.string().trim().min(1),
   category: z.string().min(1),
   amountCents: cents.positive(),
   note: z.string().optional(),
   split: splitSpecSchema,
   interval: splitIntervalEnum,
-  anchorDate: isoDate,
-  endDate: isoDate.optional(),
+  anchorDate: z.iso.date('Choose a valid start date'),
+  endDate: z.iso.date('Choose a valid end date').optional(),
   isActive: z.boolean().optional(),
 });
 
 // endDate is tri-state on update: absent = unchanged, null = clear, date = set.
 export const updateSplitRecurrenceRuleSchema = createSplitRecurrenceRuleSchema
   .partial()
-  .extend({ endDate: isoDate.nullable().optional() });
+  .extend({
+    endDate: z.iso.date('Choose a valid end date').nullable().optional(),
+    expectedUpdatedAt: z.string().optional(),
+  });
 
 export const markSplitGroupSeenSchema = z.object({ seenAt: z.iso.datetime() });
 

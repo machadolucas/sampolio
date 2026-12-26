@@ -1961,6 +1961,26 @@ export interface SplitRecurrenceRule {
   updatedAt: string;
 }
 
+/** Counts and booking dates the member reviews before changing group history. */
+export interface SplitRecurrenceReview {
+  token: string;
+  title: string;
+  currency: Currency;
+  addCount: number;
+  addCents: number;
+  addFirst?: string;
+  addLast?: string;
+  removeCount: number;
+  removeCents: number;
+  removeFirst?: string;
+  removeLast?: string;
+  linkedCount: number;
+  editedCount: number;
+  viewerNetChangeCents: number;
+}
+
+export type SplitRecurrenceResponse = ApiResponse<SplitGroup> & { review?: SplitRecurrenceReview };
+
 export interface SplitGroup {
   id: string;
   name: string;

@@ -9,7 +9,7 @@
  * storage month (`yearMonth`, the former monthly chunk) and `seq` (position
  * within that month). A maintained summary holds running balances so the hot
  * paths never read the full history. Add, edit and delete normally apply a delta.
- * Import, pruning and occurrence overwrites rebuild it. Every write commits the
+ * Import, pruning and occurrence retries rebuild it. Every write commits the
  * rows and the summary in one transaction.
  *
  * Tables (`sqlite/schema/finance.ts`): `split_group` (group meta + members +
@@ -294,12 +294,17 @@ export async function updateSplitGroupMemberRole(
 // RECURRENCE RULES (embedded in the group doc)
 // ============================================================
 
-export async function addRecurrenceRule(groupId: string, rule: SplitRecurrenceRule): Promise<SplitGroup | null> {
-  return mutateGroup(groupId, (group) => ({
-    ...group,
-    recurrenceRules: [...group.recurrenceRules, rule],
-    updatedAt: new Date().toISOString(),
-  }));
+export async function addRecurrenceRule(
+  groupId: string, rule: SplitRecurrenceRule, generated: SplitExpense[] = [],
+): Promise<SplitGroup | null> {
+  return mutateGroup(groupId, (group) => {
+    if (generated.length) writeExpenseBatch(group, generated, false);
+    return {
+      ...group,
+      recurrenceRules: [...group.recurrenceRules, rule],
+      updatedAt: new Date().toISOString(),
+    };
+  });
 }
 
 export async function updateRecurrenceRule(
@@ -307,15 +312,21 @@ export async function updateRecurrenceRule(
   ruleId: string,
   updates: Partial<SplitRecurrenceRule>,
   pruneAfter?: string | null,
+  generated: SplitExpense[] = [],
 ): Promise<SplitGroup | null> {
   return inTx(() => {
     const group = readGroup(groupId);
-    if (!group?.recurrenceRules.some((rule) => rule.id === ruleId)) return null;
+    const rule = group?.recurrenceRules.find((candidate) => candidate.id === ruleId);
+    if (!group || !rule) return null;
     if (pruneAfter != null) pruneGeneratedOccurrences(group, ruleId, pruneAfter);
-    const updatedAt = new Date().toISOString();
+    if (generated.length) writeExpenseBatch(group, generated, false);
+    // A background cursor advance is not a change to the user's template.
+    const authored = Object.keys(updates).some((key) => key !== 'lastGeneratedThrough');
+    const updatedAt = new Date(Math.max(Date.now(), (Date.parse(rule.updatedAt) || 0) + 1)).toISOString();
     const updated = {
       ...group,
-      recurrenceRules: group.recurrenceRules.map((r) => r.id === ruleId ? { ...r, ...updates, id: r.id, updatedAt } : r),
+      recurrenceRules: group.recurrenceRules.map((r) => r.id === ruleId
+        ? { ...r, ...updates, id: r.id, updatedAt: authored ? updatedAt : r.updatedAt } : r),
       updatedAt,
     };
     writeGroup(updated);
@@ -536,8 +547,8 @@ export async function getMovedSplitOccurrences(groupId: string): Promise<SplitEx
 
 /**
  * Upsert a recurrence-generated row by its `occurrenceKey` (idempotent re-run):
- * an existing occurrence is overwritten in place (preserving id/createdAt), a new
- * one is appended. Returns whether it was newly created.
+ * a posted expense is authoritative even when a catch-up was interrupted
+ * before its cursor advanced. A new one is appended.
  *
  * `onePerMonth` (monthly/yearly rules): skip — write nothing — when the month
  * already holds another row generated from the same rule. Rules anchored on the
@@ -557,16 +568,10 @@ export async function upsertExpenseByOccurrence(
       ? rows.findIndex((r) => r.occurrenceKey && r.occurrenceKey === expense.occurrenceKey)
       : -1;
     if (idx >= 0) {
-      const prev = rows[idx];
-      assertFormerMemberBalancesUnchanged(group, [prev], [expense]);
-      expense.id = prev.id;
-      expense.createdAt = prev.createdAt;
-      rows[idx] = expense;
-      writeMonth(groupId, ym, rows);
-      // Overwrites happen on catch-up re-runs; rebuild rather than delta so a
-      // summary that drifted for any reason is repaired (rare path).
+      // Retain manual changes, the original allocation and any bank link.
+      // Still repair a stale summary on an exact-key retry.
       rebuild(groupId);
-      return { expense, created: false };
+      return { expense: rows[idx], created: false };
     }
 
     const period = ymOf(splitOccurrenceDate(expense));
@@ -674,19 +679,23 @@ export async function deleteExpense(groupId: string, id: string): Promise<boolea
   });
 }
 
+/** Only this rule's ledger rows, including entries moved across months. */
+export function getGeneratedSplitExpenses(groupId: string, ruleId: string): SplitExpense[] {
+  const matches = getSqlite().prepare(`
+    SELECT data FROM split_expense
+    WHERE groupId = ? AND json_extract(data, '$.generatedFromRuleId') = ?
+    ORDER BY id
+  `).all(assertSafeId(groupId, 'groupId'), assertSafeId(ruleId, 'ruleId')) as { data: string }[];
+  return matches.map(({ data }) => JSON.parse(data) as SplitExpense);
+}
+
 /** Remove the generated tail in the same transaction as the rule update. */
 function pruneGeneratedOccurrences(group: SplitGroup, ruleId: string, endDateInclusive: string): void {
   const scope = expenseScope(group.id);
-  const matches = getSqlite().prepare(`
-    SELECT id, data FROM split_expense
-    WHERE groupId = ? AND json_extract(data, '$.generatedFromRuleId') = ?
-  `).all(scope.groupId, assertSafeId(ruleId, 'ruleId')) as { id: string; data: string }[];
-  const removed = matches
-    .map(({ id, data }) => ({ id, row: JSON.parse(data) as SplitExpense }))
-    .filter(({ row }) => splitOccurrenceDate(row) > endDateInclusive);
+  const removed = getGeneratedSplitExpenses(group.id, ruleId).filter((row) => splitOccurrenceDate(row) > endDateInclusive);
   if (removed.length === 0) return;
 
-  assertFormerMemberBalancesUnchanged(group, removed.map(({ row }) => row), []);
+  assertFormerMemberBalancesUnchanged(group, removed, []);
   for (const { id } of removed) deleteRows(splitExpense, { ...scope, id: assertSafeId(id) });
   rebuild(group.id);
 }
@@ -697,29 +706,32 @@ export async function bulkImportExpenses(
   expenses: SplitExpense[],
   replaceAll: boolean,
 ): Promise<number> {
-  inTx(() => {
-    const group = requireGroup(groupId);
-    const scope = expenseScope(groupId);
-    const removed = replaceAll ? listDocs<SplitExpense>(splitExpense, scope) : [];
-    assertFormerMemberBalancesUnchanged(group, removed, expenses);
-    const ids = new Set(replaceAll ? [] : distinctValues(splitExpense, 'id', scope));
-    const byMonth = new Map<string, SplitExpense[]>();
-    for (const e of expenses) {
-      if (ids.has(e.id)) throw new Error('Split entry already exists');
-      ids.add(e.id);
-      const ym = ymOf(e.date);
-      const arr = byMonth.get(ym) ?? [];
-      arr.push(e);
-      byMonth.set(ym, arr);
-    }
-    if (replaceAll) deleteRows(splitExpense, scope);
-    for (const [ym, newRows] of byMonth) {
-      const existing = replaceAll ? [] : readMonth(groupId, ym);
-      writeMonth(groupId, ym, [...existing, ...newRows]);
-    }
-    rebuild(groupId);
-  });
+  inTx(() => writeExpenseBatch(requireGroup(groupId), expenses, replaceAll));
   return expenses.length;
+}
+
+/** Single caller-owned transaction for imports and approved rule changes. */
+function writeExpenseBatch(group: SplitGroup, expenses: SplitExpense[], replaceAll: boolean) {
+  const groupId = group.id;
+  const scope = expenseScope(groupId);
+  const removed = replaceAll ? listDocs<SplitExpense>(splitExpense, scope) : [];
+  assertFormerMemberBalancesUnchanged(group, removed, expenses);
+  const ids = new Set(replaceAll ? [] : distinctValues(splitExpense, 'id', scope));
+  const byMonth = new Map<string, SplitExpense[]>();
+  for (const e of expenses) {
+    if (ids.has(e.id)) throw new Error('Split entry already exists');
+    ids.add(e.id);
+    const ym = ymOf(e.date);
+    const arr = byMonth.get(ym) ?? [];
+    arr.push(e);
+    byMonth.set(ym, arr);
+  }
+  if (replaceAll) deleteRows(splitExpense, scope);
+  for (const [ym, newRows] of byMonth) {
+    const existing = replaceAll ? [] : readMonth(groupId, ym);
+    writeMonth(groupId, ym, [...existing, ...newRows]);
+  }
+  rebuild(groupId);
 }
 
 // ============================================================

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { emptyDraft, draftFromExpense, draftFromSpec, resolveDraftSpec, type SplitDraft } from './split-draft';
 import { resolveSplit } from './split-utils';
-import type { SplitExpenseItem, SplitGroupMember } from '@/types';
+import type { SplitExpenseItem, SplitGroupMember, SplitSpec } from '@/types';
 
 const ME = 'me';
 const OTHER = 'other';
@@ -158,5 +158,33 @@ describe('draftFromExpense / draftFromSpec round-trips', () => {
     const d = draftFromSpec({ paidByUserId: ME, splitMode: 'percent', splitConfig: { [ME]: 40, [OTHER]: 60 } }, ME, members);
     expect(d.customMode).toBe('percent');
     expect(resolveDraftSpec(d, members, 10000, ME).spec!.splitConfig).toEqual({ [ME]: 40, [OTHER]: 60 });
+  });
+});
+
+describe('changing an existing recurring allocation', () => {
+  it.each<Omit<SplitSpec, 'paidByUserId'>>([
+    { splitMode: 'shares', splitConfig: { c: 1, me: 1 } },
+    { splitMode: 'full' },
+    { splitMode: 'equal', participantUserIds: [OTHER, ME] },
+    { splitMode: 'percent', splitConfig: { other: 5000, me: 5000 } },
+  ])('starts with the exact current cents for $splitMode', (split) => {
+    const original = { paidByUserId: OTHER, ...split };
+    const generated = resolveSplit(three.map(m => m.userId), 101, original);
+    const draft = draftFromSpec(original, ME, three, 101);
+    expect(draft.customMode).toBe('exact');
+    const { spec } = resolveDraftSpec(draft, three, 101, ME);
+    expect(resolveSplit(three.map(m => m.userId), 101, spec!).netByUserId).toEqual(generated.netByUserId);
+  });
+
+  it('never silently assigns a former payer to the remaining partner', () => {
+    const draft = draftFromSpec({ paidByUserId: 'former', splitMode: 'equal' }, ME, members, 900);
+    expect(draft).toMatchObject({ preset: 'custom', payerId: '' });
+    expect(resolveDraftSpec(draft, members, 900, ME).spec).toBeNull();
+  });
+
+  it('does not turn a fixed exclusion into a blank field that absorbs a higher total', () => {
+    const draft = draftFromSpec({ paidByUserId: ME, splitMode: 'exact', splitConfig: { me: 200, other: 600 } }, ME, three, 800);
+    expect(draft.amounts.c).toBe(0);
+    expect(resolveDraftSpec(draft, three, 900, ME).spec).toBeNull();
   });
 });

@@ -192,20 +192,20 @@ describe('split-groups db layer', () => {
     expect(recent[0].id).toBe(backdated.id);
   });
 
-  it('overwrites an occurrence in place and skips a second row for the same rule in a month', async () => {
+  it('retains a posted occurrence on retry and skips a second row for the same rule in a month', async () => {
     const drifted = row('2026-07-28', 1000, { source: 'recurring', generatedFromRuleId: 'rule-1', occurrenceKey: 'rule-1:2026-07-28' });
     const first = await upsertExpenseByOccurrence(groupId, drifted, { onePerMonth: true });
     expect(first.created).toBe(true);
     await expectSummaryMatchesRebuild();
 
-    // Same occurrence key → overwrite in place.
+    // The original posted amounts survive an interrupted catch-up.
     const again = await upsertExpenseByOccurrence(
       groupId,
       { ...drifted, id: 'other-id', amountCents: 1200, netByUserId: { [ALEX]: 600, [SAM]: -600 } },
       { onePerMonth: true },
     );
     expect(again.created).toBe(false);
-    expect(again.expense.id).toBe(drifted.id);
+    expect(again.expense).toEqual(drifted);
     await expectSummaryMatchesRebuild();
 
     // The corrected month-end date for the same month must not double-book July.
@@ -289,7 +289,9 @@ describe('split-groups db layer', () => {
 
     await expect(updateExpense(id, expense.id, { ...expense, title: 'Updated' })).resolves.toMatchObject({ title: 'Updated' });
     await expect(updateExpense(id, expense.id, { ...expense, netByUserId: {} })).rejects.toThrow(SplitBalanceError);
-    await expect(upsertExpenseByOccurrence(id, { ...expense, netByUserId: {} })).rejects.toThrow(SplitBalanceError);
+    await expect(upsertExpenseByOccurrence(id, { ...expense, netByUserId: {} })).resolves.toMatchObject({
+      created: false, expense: { title: 'Updated', netByUserId: expense.netByUserId },
+    });
     await expect(deleteExpense(id, repayment.id)).rejects.toThrow(SplitBalanceError);
     expect(() => restoreTrashedSplitExpense(id, ALEX, undoId, [])).toThrow(SplitBalanceError);
     expect(getTrashEntry(ALEX, undoId)).not.toBeNull();

@@ -8,7 +8,10 @@
 // No I/O here — everything is deterministic and unit-tested in split-utils.test.ts.
 
 import { matchKeywordRules, type KeywordRule } from './category-utils';
-import { addDays, addMonths, addWeeks, addYears, format, parseISO } from 'date-fns';
+import {
+  addDays, addMonths, addWeeks, addYears, differenceInCalendarDays, differenceInCalendarMonths,
+  differenceInCalendarYears, format, isValid, parseISO,
+} from 'date-fns';
 import type {
   SplitExpense,
   SplitGroupMember,
@@ -261,6 +264,60 @@ function occurrenceAt(anchor: Date, interval: SplitInterval, n: number): Date {
   }
 }
 
+type RuleSchedule = Pick<SplitRecurrenceRule, 'interval' | 'anchorDate' | 'endDate' | 'lastGeneratedThrough'>;
+
+/** Jump to the cursor's period and check the clamped day in that period. */
+function firstUnpostedIndex(rule: RuleSchedule, anchor: Date): number {
+  if (!rule.lastGeneratedThrough) return 0;
+  const last = parseISO(rule.lastGeneratedThrough);
+  if (last < anchor) return 0;
+  const n = rule.interval === 'monthly' ? differenceInCalendarMonths(last, anchor)
+    : rule.interval === 'yearly' ? differenceInCalendarYears(last, anchor)
+    : Math.floor(differenceInCalendarDays(last, anchor) /
+      (rule.interval === 'daily' ? 1 : rule.interval === 'weekly' ? 7 : 14));
+  return occurrenceAt(anchor, rule.interval, n) <= last ? n + 1 : n;
+}
+
+export function nextSplitOccurrence(rule: RuleSchedule): string | null {
+  const anchor = parseISO(rule.anchorDate);
+  const next = occurrenceAt(anchor, rule.interval, firstUnpostedIndex(rule, anchor));
+  if (!isValid(next)) return null;
+  const date = format(next, 'yyyy-MM-dd');
+  return rule.endDate && date > rule.endDate ? null : date;
+}
+
+/** Validate the merged schedule as well as each submitted field. */
+export function splitScheduleProblem(rule: Pick<SplitRecurrenceRule, 'anchorDate' | 'endDate'>): string | null {
+  return !isValid(parseISO(rule.anchorDate)) || (rule.endDate !== undefined &&
+    (!isValid(parseISO(rule.endDate)) || rule.endDate < rule.anchorDate)) ? 'Check the start and end dates.' : null;
+}
+
+/** Explicit participants and weights must remain valid even though the
+ * low-level resolver filters ids. Also drives the rule editor's preview. */
+export function ruleAllocation(split: SplitSpec, memberIds: string[], amountCents: number) {
+  if (!memberIds.includes(split.paidByUserId)) {
+    return { error: 'The payer is no longer in this group. Choose a current member to pay.' };
+  }
+  if (split.participantUserIds?.length === 0) {
+    return { error: 'The saved split has no participants. Choose who to include.' };
+  }
+  if (split.participantUserIds?.some((id) => !memberIds.includes(id)) ||
+      Object.entries(split.splitConfig ?? {}).some(([id, value]) => value > 0 && !memberIds.includes(id))) {
+    return { error: 'The split includes a former member. Update the shares for the current members.' };
+  }
+  try {
+    return { shares: resolveSplit(memberIds, amountCents, split) };
+  } catch {
+    return { error: split.splitMode === 'exact'
+      ? 'The fixed shares must add up to the expense amount. Change the split to update them.'
+      : 'The saved shares could not be calculated. Review the split.' };
+  }
+}
+
+export function splitRuleProblem(rule: SplitRecurrenceRule, memberIds: string[]) {
+  return splitScheduleProblem(rule) ?? ruleAllocation(rule.split, memberIds, rule.amountCents).error;
+}
+
 /**
  * The YYYY-MM-DD occurrence dates to materialize for a rule, from the first
  * not-yet-generated occurrence up to (and including) `upToInclusive`, bounded
@@ -269,7 +326,7 @@ function occurrenceAt(anchor: Date, interval: SplitInterval, n: number): Date {
  * clamp per month (Jan 31 → Feb 28 → Mar 31) and Feb 29 clamps per year.
  */
 export function generateOccurrenceDates(
-  rule: { interval: SplitInterval; anchorDate: string; endDate?: string; lastGeneratedThrough?: string },
+  rule: RuleSchedule,
   upToInclusive: string,
 ): string[] {
   const upTo = parseISO(upToInclusive);
@@ -277,12 +334,7 @@ export function generateOccurrenceDates(
   const hardStop = end && end < upTo ? end : upTo;
   const anchor = parseISO(rule.anchorDate);
 
-  let n = 0;
-  // Fast-forward past already-generated occurrences.
-  if (rule.lastGeneratedThrough) {
-    const last = parseISO(rule.lastGeneratedThrough);
-    while (n < 100000 && occurrenceAt(anchor, rule.interval, n) <= last) n++;
-  }
+  let n = firstUnpostedIndex(rule, anchor);
 
   const dates: string[] = [];
   let guard = 0;
@@ -301,7 +353,11 @@ export function isAnyRecurrenceDue(
   rules: { interval: SplitInterval; anchorDate: string; endDate?: string; lastGeneratedThrough?: string; isActive: boolean }[],
   today: string,
 ): boolean {
-  return rules.some((r) => r.isActive && generateOccurrenceDates(r, today).length > 0);
+  return rules.some((r) => {
+    if (!r.isActive) return false;
+    const next = nextSplitOccurrence(r);
+    return next !== null && next <= today;
+  });
 }
 
 /**
@@ -333,15 +389,11 @@ export function planRecurrenceRuleUpdate(
     updates.endDate = patch.endDate ?? undefined;
   }
 
-  const effectiveEnd = endDateProvided ? patch.endDate ?? null : prev.endDate ?? null;
-  const pruneAfter =
-    effectiveEnd !== null && prev.lastGeneratedThrough !== undefined && prev.lastGeneratedThrough > effectiveEnd
-      ? effectiveEnd
-      : null;
-  if (pruneAfter !== null) {
-    // Rewind the cursor to the new end so a later re-extension regenerates the
-    // pruned tail via catch-up (idempotent occurrence keys prevent duplicates).
-    // pruneAfter === effectiveEnd here and is narrowed to a non-null string.
+  // A prior interrupted catch-up may have committed rows ahead of its
+  // cursor. Inspect the tail on any actual shortening, never on a rename.
+  const pruneAfter = patch.endDate && (!prev.endDate || patch.endDate < prev.endDate)
+    ? patch.endDate : null;
+  if (pruneAfter && prev.lastGeneratedThrough && prev.lastGeneratedThrough > pruneAfter) {
     updates.lastGeneratedThrough = pruneAfter;
   }
   return { updates, pruneAfter };

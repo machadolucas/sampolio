@@ -9,6 +9,7 @@ import {
   suggestSettleUp,
   generateOccurrenceDates,
   isAnyRecurrenceDue,
+  nextSplitOccurrence,
   planRecurrenceRuleUpdate,
   splitOccurrenceDate,
   computeSeenWatermark,
@@ -303,12 +304,13 @@ describe('planRecurrenceRuleUpdate', () => {
     expect('lastGeneratedThrough' in updates).toBe(false);
   });
 
-  it('does not prune when there is no lastGeneratedThrough yet', () => {
-    const { pruneAfter } = planRecurrenceRuleUpdate(
+  it('inspects for posted rows ahead of a missing cursor without advancing it', () => {
+    const { updates, pruneAfter } = planRecurrenceRuleUpdate(
       { endDate: undefined, lastGeneratedThrough: undefined },
       { endDate: '2026-06-01' },
     );
-    expect(pruneAfter).toBeNull();
+    expect(pruneAfter).toBe('2026-06-01');
+    expect(updates).not.toHaveProperty('lastGeneratedThrough');
   });
 });
 
@@ -479,5 +481,23 @@ describe('parseAmountInput (UX-04)', () => {
     expect(parseAmountInput('12.5')).toBe(12.5);
     expect(parseAmountInput('')).toBeNull();
     expect(parseAmountInput(' € ')).toBeNull();
+  });
+});
+
+describe('nextSplitOccurrence', () => {
+  it.each([
+    ['monthly', '2020-01-31', '2024-02-28', '2024-02-29'],
+    ['monthly', '2020-01-31', '2026-02-28', '2026-03-31'],
+    ['yearly', '2020-02-29', '2027-01-03', '2027-02-28'],
+    ['yearly', '2020-02-29', '2027-02-28', '2028-02-29'],
+    ['weekly', '2026-03-22', '2026-03-28', '2026-03-29'],
+    ['biweekly', '2026-03-22', '2026-03-30', '2026-04-05'],
+    ['daily', '1700-01-01', '2026-10-25', '2026-10-26'],
+    ['daily', '2026-12-01', '2026-11-30', '2026-12-01'],
+  ] as const)('finds the first unposted %s date from %s after %s', (interval, anchorDate, lastGeneratedThrough, next) => {
+    const schedule = { interval, anchorDate, lastGeneratedThrough };
+    expect(nextSplitOccurrence(schedule)).toBe(next);
+    expect(generateOccurrenceDates(schedule, next)).toEqual([next]);
+    expect(nextSplitOccurrence({ ...schedule, endDate: lastGeneratedThrough })).toBeNull();
   });
 });

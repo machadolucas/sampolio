@@ -11,7 +11,7 @@ import { useAppContext } from "@/components/layout/app-layout";
 import { format, parseISO } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Menu } from "@/components/ui/menu";
-import { confirmDialog, requestConfirmation } from "@/components/ui/confirm-dialog";
+import { requestConfirmation } from "@/components/ui/confirm-dialog";
 import { DemoMoney } from "@/components/ui/demo-money";
 import {
   MdArrowBack,
@@ -26,6 +26,7 @@ import { CategoryIcon } from "@/components/split/category-icon";
 import { SplitExpenseDialog } from "@/components/split/split-expense-dialog";
 import { SettleUpDialog } from "@/components/split/settle-up-dialog";
 import { GroupFormDialog } from "@/components/split/group-form-dialog";
+import { RecurrenceList } from "@/components/split/recurrence-list";
 import { RecurrenceRuleDialog } from "@/components/split/recurrence-rule-dialog";
 import { SplitImportDialog } from "@/components/split/split-import-dialog";
 import { BankLinkDetailsDialog } from "@/components/split/bank-link-details-dialog";
@@ -41,8 +42,6 @@ import {
   getSplitEntry,
   getSplitActivity,
   deleteSplitExpense,
-  deleteSplitRecurrenceRule,
-  updateSplitRecurrenceRule,
   markSplitGroupSeen,
   updateSplitGroup,
 } from "@/lib/actions/split-groups";
@@ -57,7 +56,7 @@ import { SplitActivityFeed } from "@/components/split/split-activity-feed";
 import { SplitHistoryToolbar } from "@/components/split/split-history-toolbar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { EMPTY_SPLIT_HISTORY_FILTERS, filterSplitHistory, hasSplitHistoryFilters } from "@/lib/split-history-search";
-import { formatCents, formatYearMonth, formatDayMonth } from "@/lib/constants";
+import { formatCents, formatYearMonth } from "@/lib/constants";
 import { useToast } from "@/components/providers/toast-provider";
 import { useUndoToast } from '@/lib/hooks/use-undo-toast';
 import { useCelebration } from "@/components/providers/celebration-provider";
@@ -1006,6 +1005,17 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
         </ControlGroup>}
       </div>
 
+      {group.recurrenceRules.length > 0 && (
+        <RecurrenceList
+          group={group}
+          onChanged={setGroup}
+          onEdit={(rule) => {
+            setEditRule(rule);
+            setShowRecurring(true);
+          }}
+        />
+      )}
+
       {/* Last-30-days snapshot (hidden until the group has any expense) */}
       {summary && summary.expenseCount > 0 && (
         <GroupPeriodCard
@@ -1019,106 +1029,6 @@ function SplitGroupDetail({ groupId }: { groupId: string }) {
             setShowExpense(true);
           }}
         />
-      )}
-
-      {/* Recurring rules */}
-      {group.recurrenceRules.length > 0 && (
-        <div className="rounded-xl border border-border bg-card p-4 mb-4">
-          <div className="text-sm font-medium text-muted-foreground mb-2">
-            Recurring
-          </div>
-          <div className="flex flex-col gap-2">
-            {group.recurrenceRules.map((r) => (
-              <div key={r.id} className="flex items-center gap-2 text-sm">
-                <span
-                  className={`flex-1 truncate ${r.isActive ? "" : "line-through text-muted-foreground"}`}
-                >
-                  {r.title} · {formatCents(r.amountCents, group.currency)} ·{" "}
-                  {r.interval}
-                  {r.endDate &&
-                    ` · until ${formatDayMonth(r.endDate, { short: true, year: true })}`}
-                </span>
-                <Button
-                  label={r.isActive ? "Pause" : "Resume"}
-                  text
-                  size="small"
-                  onClick={async () => {
-                    const next = !r.isActive;
-                    setGroup(
-                      (g) =>
-                        g && {
-                          ...g,
-                          recurrenceRules: g.recurrenceRules.map((x) =>
-                            x.id === r.id ? { ...x, isActive: next } : x,
-                          ),
-                        },
-                    );
-                    const res = await updateSplitRecurrenceRule(groupId, r.id, {
-                      isActive: next,
-                    });
-                    if (!res.success) {
-                      await load();
-                      toast.error("Failed to update rule", res.error);
-                      return;
-                    }
-                    notifyDataChanged();
-                    toast.success(
-                      next ? "Recurring resumed" : "Recurring paused",
-                    );
-                  }}
-                />
-                <Button
-                  label="Edit"
-                  text
-                  size="small"
-                  onClick={() => {
-                    setEditRule(r);
-                    setShowRecurring(true);
-                  }}
-                />
-                <Button
-                  label="Delete"
-                  text
-                  size="small"
-                  severity="danger"
-                  aria-label={`Delete recurring ${r.title}`}
-                  onClick={() => {
-                    confirmDialog({
-                      header: "Delete recurring expense?",
-                      message: `Stop adding “${r.title}” automatically? Expenses it already created stay in the group.`,
-                      icon: <TriangleAlert size={16} />,
-                      acceptLabel: "Delete",
-                      rejectLabel: "Cancel",
-                      severity: "danger",
-                      accept: async () => {
-                        setGroup(
-                          (g) =>
-                            g && {
-                              ...g,
-                              recurrenceRules: g.recurrenceRules.filter(
-                                (x) => x.id !== r.id,
-                              ),
-                            },
-                        );
-                        const res = await deleteSplitRecurrenceRule(
-                          groupId,
-                          r.id,
-                        );
-                        if (!res.success) {
-                          await load();
-                          toast.error("Failed to delete rule", res.error);
-                          return;
-                        }
-                        notifyDataChanged();
-                        toast.success("Recurring rule deleted");
-                      },
-                    });
-                  }}
-                />
-              </div>
-            ))}
-          </div>
-        </div>
       )}
 
       {separateEntry && (

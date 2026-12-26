@@ -143,8 +143,7 @@ export function HomeDashboard() {
 
       // Materialize any due split recurrences (a MUTATION, so it stays a
       // separate call and runs after the first paint). The aggregate is
-      // re-read whenever catch-up wrote any occurrence (new rows, or an
-      // overwrite that repaired a stale summary).
+      // re-read after new occurrences or an exact retry that repaired a stale summary.
       const due = res.data.splitGroups
         .map((l) => l.group)
         .filter(hasActiveRecurrence);
