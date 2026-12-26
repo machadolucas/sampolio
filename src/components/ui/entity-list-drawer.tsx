@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, useDialogDraft } from '@/components/ui/dialog';
 import { Sidebar } from '@/components/ui/sheet';
 import { InputText } from '@/components/ui/input-text';
-import { InputNumber } from '@/components/ui/input-number';
+import { editDecimals, InputNumber } from '@/components/ui/input-number';
 import { MonthPicker as MonthInput } from '@/components/ui/date-picker';
 import { InputTextarea } from '@/components/ui/input-textarea';
 import { Dropdown } from '@/components/ui/dropdown';
@@ -107,12 +107,6 @@ type FormCallbacks = {
     onSave: () => void;
     onCancel: () => void;
 };
-
-// NumberField reparses its formatted text on blur. Preserve extra decimal
-// places from imports or bank data even when the user simply tabs through.
-function editDecimals(stored?: number, usual = 2) {
-    return stored != null && Number(stored.toFixed(usual)) !== stored ? 20 : usual;
-}
 
 function CurrencyField({ value, onChange, recorded }: {
     value: Currency; onChange: (currency: Currency) => void; recorded?: Currency;

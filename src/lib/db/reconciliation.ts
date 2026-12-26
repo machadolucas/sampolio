@@ -262,6 +262,10 @@ function writeSessionForMonth(
 
 export class CheckInConflictError extends Error {
   override name = 'CheckInConflictError';
+
+  constructor(message: string, readonly conflictingDebtId?: string) {
+    super(message);
+  }
 }
 
 /** Record each opening balance and mark the month complete in the same commit. */
@@ -278,13 +282,14 @@ export async function saveMonthlyCheckIn(
   return inTx(() => {
     const existingSnapshots = readList<BalanceSnapshot>(balanceSnapshot, uid);
     const sameMonth = new Map<string, Positioned<BalanceSnapshot>>();
-    const hasLaterSnapshot = new Set<string>();
+    const latestSnapshotMonths = new Map<string, string>();
     let nextSnapshotSeq = (existingSnapshots.at(-1)?.seq ?? -1) + 1;
     for (const row of existingSnapshots) {
       const { entityType, entityId, yearMonth: snapshotMonth } = row.doc;
       const key = snapshotEntityKey(entityType, entityId);
       if (snapshotMonth === yearMonth && !sameMonth.has(key)) sameMonth.set(key, row);
-      if (snapshotMonth > yearMonth) hasLaterSnapshot.add(key);
+      const latestMonth = latestSnapshotMonths.get(key);
+      if (latestMonth === undefined || snapshotMonth > latestMonth) latestSnapshotMonths.set(key, snapshotMonth);
     }
 
     const now = new Date().toISOString();
@@ -295,7 +300,7 @@ export async function saveMonthlyCheckIn(
       if (seen.has(key)) throw new CheckInConflictError('An entity appears more than once in this check-in.');
       seen.add(key);
 
-      applyOpeningBalance({ userId: uid, id: entityId }, entry, yearMonth, hasLaterSnapshot.has(key), now);
+      applyOpeningBalance({ userId: uid, id: entityId }, entry, yearMonth, latestSnapshotMonths.get(key), now);
       const sign = entry.entityType === 'debt' ? -1 : 1;
       const existing = sameMonth.get(key);
       const seq = existing?.seq ?? nextSnapshotSeq++;
@@ -318,22 +323,29 @@ function applyOpeningBalance(
   key: { userId: string; id: string },
   entry: CheckInEntry,
   yearMonth: string,
-  hasLaterSnapshot: boolean,
+  latestSnapshotMonth: string | undefined,
   updatedAt: string
 ): void {
   const { actualBalance, currency } = entry;
   function update<T extends { currency: CheckInEntry['currency']; isArchived: boolean }>(
     table: SQLiteTable,
     startMonth: (entity: T) => string,
-    patch: (entity: T) => Partial<T>
+    patch: (entity: T, anchorMonth: string | null) => Partial<T>
   ): void {
     const entity = getDoc<T>(table, key);
     if (!entity || entity.isArchived || entity.currency !== currency) {
       throw new CheckInConflictError('One of your balances changed while you were checking in. Reopen the check-in and try again.');
     }
-    // Keep an older check-in as history without editing the newer anchor's fields.
-    if (hasLaterSnapshot || yearMonth < startMonth(entity)) return;
-    putDoc(table, key, { ...entity, ...patch(entity), updatedAt });
+    const start = startMonth(entity);
+    const anchorMonth = latestSnapshotMonth && latestSnapshotMonth >= start ? latestSnapshotMonth : null;
+    if ((latestSnapshotMonth && latestSnapshotMonth > yearMonth) || yearMonth < start) {
+      // An active installment preview cannot silently turn into a history-only save.
+      if (entry.entityType === 'debt' && entry.installmentBaseline !== undefined) {
+        throw new CheckInConflictError('This loan’s opening month changed while you were checking in.', entry.entityId);
+      }
+      return;
+    }
+    putDoc(table, key, { ...entity, ...patch(entity, anchorMonth), updatedAt });
   }
 
   switch (entry.entityType) {
@@ -344,12 +356,38 @@ function applyOpeningBalance(
     case 'receivable':
       return update<Receivable>(receivable, (item) => item.startDate, () => ({ currentBalance: actualBalance }));
     case 'debt':
-      return update<Debt>(debt, (item) => item.startDate, (item) => ({
-        initialPrincipal: actualBalance,
-        originalPrincipal: item.originalPrincipal ?? item.initialPrincipal,
-        ...(entry.remainingInstallments === undefined ? {} : { remainingInstallments: entry.remainingInstallments }),
-        ...(entry.installmentAmount === undefined ? {} : { installmentAmount: entry.installmentAmount }),
-      }));
+      return update<Debt>(debt, (item) => item.startDate, (item, anchorMonth) => {
+        validateInstallmentOpening(item, entry, anchorMonth);
+        return {
+          initialPrincipal: actualBalance,
+          originalPrincipal: item.originalPrincipal ?? item.initialPrincipal,
+          ...(entry.remainingInstallments === undefined ? {} : { remainingInstallments: entry.remainingInstallments }),
+          ...(entry.installmentAmount === undefined ? {} : { installmentAmount: entry.installmentAmount }),
+        };
+      });
+  }
+}
+
+function validateInstallmentOpening(item: Debt, entry: CheckInEntry, anchorMonth: string | null): void {
+  const { installmentBaseline, installmentAmount, remainingInstallments } = entry;
+  if (item.debtType !== 'fixed-installment') {
+    if (installmentBaseline !== undefined || installmentAmount !== undefined || remainingInstallments !== undefined) {
+      throw new CheckInConflictError('Only fixed-installment debts can accept installment terms.', entry.entityId);
+    }
+    return;
+  }
+
+  if (!installmentBaseline
+    || installmentBaseline.startDate !== item.startDate
+    || installmentBaseline.totalInstallments !== (item.totalInstallments ?? null)
+    || installmentBaseline.remainingInstallments !== (item.remainingInstallments ?? null)
+    || installmentBaseline.installmentAmount !== (item.installmentAmount ?? null)
+    || installmentBaseline.anchorMonth !== anchorMonth) {
+    throw new CheckInConflictError('The installment schedule changed while you were checking in.', entry.entityId);
+  }
+  if (remainingInstallments === undefined || !Number.isInteger(remainingInstallments) || remainingInstallments < 0
+    || (installmentAmount !== undefined && (!Number.isFinite(installmentAmount) || installmentAmount <= 0))) {
+    throw new CheckInConflictError('Enter a whole number of remaining installments and a positive amount for any payment change.', entry.entityId);
   }
 }
 

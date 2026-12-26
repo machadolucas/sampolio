@@ -1538,6 +1538,35 @@ export interface ReconciliationSession {
   adjustments: ReconciliationAdjustment[];
 }
 
+/** Loan terms used to forecast a fixed-installment opening. Never stored in the snapshot. */
+export interface InstallmentBaseline {
+  startDate: YearMonth;
+  anchorMonth: YearMonth | null;
+  totalInstallments: number | null;
+  remainingInstallments: number | null;
+  installmentAmount: number | null;
+}
+
+export type CheckInIdentity = Pick<FinancialAccount, 'id' | 'name' | 'currency'>;
+
+export interface CheckInEntities {
+  accounts: CheckInIdentity[];
+  investments: CheckInIdentity[];
+  receivables: CheckInIdentity[];
+  debts: CheckInIdentity[];
+}
+
+export interface CheckInEstimate {
+  expected: number | null;
+  historyOnly?: boolean;
+  remainingInstallments?: number;
+  installmentBaseline?: InstallmentBaseline;
+}
+
+export interface CheckInSaveResponse extends ApiResponse<null> {
+  conflictingDebtId?: string;
+}
+
 /** Confirmed opening amounts. The wizard enters debt principal as a positive amount. */
 export interface CheckInEntry {
   entityType: EntityType;
@@ -1545,6 +1574,7 @@ export interface CheckInEntry {
   currency: Currency;
   expectedBalance: number;
   actualBalance: number;
+  installmentBaseline?: InstallmentBaseline;
   remainingInstallments?: number;
   installmentAmount?: number;
 }

@@ -8,7 +8,7 @@ import { requestConfirmation } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Steps } from '@/components/ui/steps';
-import { InputNumber } from '@/components/ui/input-number';
+import { editDecimals, InputNumber } from '@/components/ui/input-number';
 import { Dropdown } from '@/components/ui/dropdown';
 import { Card } from '@/components/ui/card';
 import { Tag } from '@/components/ui/tag';
@@ -19,13 +19,13 @@ import { useTheme } from '@/components/providers/theme-provider';
 import { useToast } from '@/components/providers/toast-provider';
 import { formatCurrency, formatDate, formatYearMonth, MONTHS } from '@/lib/constants';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
-import { getCheckInEntities, getCheckInExpected, saveMonthlyCheckIn, type CheckInEntities } from '@/lib/actions/check-in';
+import { getCheckInEntities, getCheckInExpected, saveMonthlyCheckIn } from '@/lib/actions/check-in';
 import { isYearMonth } from '@/lib/safe-id';
 import { snapshotEntityKey } from '@/lib/latest-snapshots';
 import { useAppContext } from '@/components/layout/app-layout';
 import { dismissCheckInNotifications } from '@/lib/checkin-notifications';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
-import type { CheckInEntry, EntityType, Currency } from '@/types';
+import type { CheckInEntities, CheckInEntry, CheckInEstimate, EntityType, Currency, InstallmentBaseline } from '@/types';
 
 interface ReconcileWizardProps {
     visible: boolean;
@@ -44,6 +44,8 @@ interface EntityRow {
     actualBalance: number | null;
     variance: number;
     // Debt-specific reconciliation fields
+    installmentBaseline?: InstallmentBaseline;
+    projectedInstallments?: number;
     remainingInstallments?: number | null;
     installmentAmount?: number | null;
 }
@@ -83,12 +85,81 @@ function emptyBalances(data: CheckInEntities): EntityRow[] {
         ...data.accounts.map(item => row('cash-account', item)),
         ...data.investments.map(item => row('investment', item)),
         ...data.receivables.map(item => row('receivable', item)),
-        ...data.debts.map(item => ({
-            ...row('debt', item),
-            remainingInstallments: item.remainingInstallments ?? null,
-            installmentAmount: item.installmentAmount ?? null,
-        })),
+        ...data.debts.map(item => row('debt', item)),
     ];
+}
+
+function estimatedRow(item: EntityRow, estimate?: CheckInEstimate): EntityRow {
+    const amount = estimate?.expected ?? null;
+    const terms = estimate?.installmentBaseline;
+    return {
+        ...item, expectedBalance: amount, actualBalance: amount, variance: 0,
+        installmentBaseline: terms,
+        projectedInstallments: estimate?.remainingInstallments,
+        remainingInstallments: estimate?.remainingInstallments,
+        installmentAmount: terms?.installmentAmount,
+        historyOnly: estimate?.historyOnly,
+    };
+}
+
+function installmentError(row: EntityRow): string | null {
+    if (!row.installmentBaseline || row.actualBalance === null) return null;
+    if (row.remainingInstallments == null || !Number.isInteger(row.remainingInstallments) || row.remainingInstallments < 0) {
+        return 'Enter a whole number of remaining installments, including zero if none are left.';
+    }
+    if (row.installmentAmount !== row.installmentBaseline.installmentAmount && !(row.installmentAmount && row.installmentAmount > 0)) {
+        return 'Enter an installment amount greater than zero.';
+    }
+    return null;
+}
+
+function InstallmentFields({ row, simple, disabled, onChange }: {
+    row: EntityRow;
+    simple: boolean;
+    disabled: boolean;
+    onChange: (field: 'remainingInstallments' | 'installmentAmount', value: number | null) => void;
+}) {
+    const uid = useId();
+    const issue = installmentError(row);
+    const fields = (
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+            <div className="min-w-0">
+                <label htmlFor={`${uid}-count`} className="mb-1 block text-sm">Remaining Installments</label>
+                <InputNumber inputId={`${uid}-count`} value={row.remainingInstallments}
+                    onValueChange={event => onChange('remainingInstallments', event.value)}
+                    locale="fi-FI" min={0} maxFractionDigits={0} className="w-full" disabled={disabled} />
+            </div>
+            <div className="min-w-0">
+                <label htmlFor={`${uid}-amount`} className="mb-1 block text-sm">Installment Amount</label>
+                <InputNumber inputId={`${uid}-amount`} value={row.installmentAmount}
+                    onValueChange={event => onChange('installmentAmount', event.value)}
+                    maxFractionDigits={editDecimals(row.installmentBaseline?.installmentAmount)}
+                    mode="currency" currency={row.currency} locale="fi-FI" min={0} className="w-full" disabled={disabled} />
+            </div>
+        </div>
+    );
+    return (
+        <div className="mt-3 border-t border-border pt-3 text-sm [overflow-wrap:anywhere]">
+            <p className="text-muted-foreground">Projected installments remaining at opening · {row.projectedInstallments}</p>
+            {simple ? (
+                <details>
+                    <summary className="min-h-11 cursor-pointer py-3 font-medium text-primary">Check payment details</summary>
+                    {fields}
+                </details>
+            ) : fields}
+            {issue ? (
+                <div role="alert" className="mt-2">
+                    <p className="text-destructive">{issue}</p>
+                    <Button type="button" text label="Use suggested terms" disabled={disabled} onClick={() => {
+                        onChange('remainingInstallments', row.projectedInstallments ?? null);
+                        onChange('installmentAmount', row.installmentBaseline?.installmentAmount ?? null);
+                    }} />
+                </div>
+            ) : row.actualBalance != null && row.actualBalance > 0 && (!row.remainingInstallments || !row.installmentAmount) ? (
+                <p className="mt-2 text-muted-foreground">There is a balance left but no regular payment to project. Check the count and amount.</p>
+            ) : null}
+        </div>
+    );
 }
 
 function CheckInForm({
@@ -110,6 +181,7 @@ function CheckInForm({
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState('');
+    const [conflictingDebtId, setConflictingDebtId] = useState<string>();
     const [loadFailed, setLoadFailed] = useState(false);
 
     const [selectedYearMonth, setSelectedYearMonth] = useState(openingMonth);
@@ -138,15 +210,8 @@ function CheckInForm({
             return;
         }
         const expected = res.data;
-        const next = items.map(item => {
-            const estimate = expected[snapshotEntityKey(item.entityType, item.entityId)];
-            const amount = estimate?.expected ?? null;
-            return {
-                ...item, expectedBalance: amount, actualBalance: amount,
-                remainingInstallments: estimate?.remainingInstallments ?? item.remainingInstallments,
-                historyOnly: estimate?.historyOnly,
-            };
-        });
+        const next = items.map(item => estimatedRow(item, expected[snapshotEntityKey(item.entityType, item.entityId)]));
+        setConflictingDebtId(undefined);
         setEntities(next);
         setBaseline(next);
         setDraftMonth(month);
@@ -225,17 +290,51 @@ function CheckInForm({
         setEntities(prev => prev.map(e => e.entityType === 'debt' && e.entityId === entity.entityId ? { ...e, [field]: value } : e));
     };
 
+    const conflictIndex = entities.findIndex(e => e.entityType === 'debt' && e.entityId === conflictingDebtId && e.actualBalance !== null);
+    const conflict = entities[conflictIndex];
+    const conflictAction = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (conflictingDebtId && !isLoading) conflictAction.current?.scrollIntoView?.({ block: 'nearest' });
+    }, [conflictingDebtId, isLoading, activeStep]);
+    const refreshLoan = async () => {
+        if (busy.current || !draftMonth || !conflict) return;
+        const ticket = Symbol();
+        request.current = ticket;
+        busy.current = true;
+        setIsLoading(true);
+        const result = await getCheckInExpected(draftMonth, { id: conflict.entityId, currency: conflict.currency }).catch(() => null);
+        if (request.current !== ticket) return;
+        busy.current = false;
+        setIsLoading(false);
+        const estimate = result?.success && result.data?.[snapshotEntityKey('debt', conflict.entityId)];
+        if (!estimate) {
+            setError('Could not reload this loan. Try again or clear its opening balance to skip it.');
+            return;
+        }
+        const refreshed = estimatedRow(conflict, estimate);
+        // Keep a typed opening, but recalculate its difference from the new estimate.
+        const actualBalance = conflict.actualBalance === baseline[conflictIndex].actualBalance
+            ? refreshed.actualBalance : conflict.actualBalance;
+        const variance = actualBalance == null || refreshed.expectedBalance == null ? 0 : refreshed.expectedBalance - actualBalance;
+        setBaseline(previous => previous.with(conflictIndex, refreshed));
+        setEntities(previous => previous.with(conflictIndex, { ...refreshed, actualBalance, variance }));
+        setConflictingDebtId(undefined);
+        setError('');
+        setActiveStep(1);
+    };
+
+    const invalidInstallment = entities.some(e => installmentError(e) !== null);
     const entries: CheckInEntry[] = entities.flatMap(e => e.actualBalance === null ? [] : [{
         entityType: e.entityType, entityId: e.entityId, currency: e.currency,
         expectedBalance: e.expectedBalance ?? e.actualBalance, actualBalance: e.actualBalance,
-        ...(e.entityType === 'debt' && !e.historyOnly && e.remainingInstallments != null
-            ? { remainingInstallments: e.remainingInstallments } : {}),
-        ...(e.entityType === 'debt' && !e.historyOnly && e.installmentAmount != null
+        ...(e.installmentBaseline && e.remainingInstallments != null
+            ? { installmentBaseline: e.installmentBaseline, remainingInstallments: e.remainingInstallments } : {}),
+        ...(e.installmentBaseline && e.installmentAmount != null && e.installmentAmount !== e.installmentBaseline.installmentAmount
             ? { installmentAmount: e.installmentAmount } : {}),
     }]);
 
     const handleComplete = async () => {
-        if (busy.current || !entries.length || draftMonth !== selectedYearMonth) return;
+        if (busy.current || !entries.length || draftMonth !== selectedYearMonth || invalidInstallment || conflict) return;
         const ticket = Symbol();
         request.current = ticket;
         busy.current = true;
@@ -251,7 +350,8 @@ function CheckInForm({
         setIsSaving(false);
         if (!result?.success) {
             const message = result?.error || 'Could not confirm the save. Check your connection and try again.';
-            setError(message);
+            setConflictingDebtId(result?.conflictingDebtId);
+            setError(result?.conflictingDebtId ? '' : message);
             toast.error('Check-in not saved', message);
             return;
         }
@@ -271,8 +371,8 @@ function CheckInForm({
 
     const changes = entities.flatMap((e, i) => {
         if (e.actualBalance === null) return [];
-        const countChanged = e.remainingInstallments != null && e.remainingInstallments !== baseline[i].remainingInstallments;
-        const paymentChanged = e.installmentAmount != null && e.installmentAmount !== baseline[i].installmentAmount;
+        const countChanged = !!e.installmentBaseline && e.remainingInstallments != null && e.remainingInstallments !== baseline[i].remainingInstallments;
+        const paymentChanged = !!e.installmentBaseline && e.installmentAmount != null && e.installmentAmount !== baseline[i].installmentAmount;
         return e.variance !== 0 || e.expectedBalance === null || countChanged || paymentChanged
             ? [{ entity: e, countChanged, paymentChanged }] : [];
     });
@@ -400,7 +500,7 @@ function CheckInForm({
                                 For a linked bank account, Cashflow adds booked transactions separately, so a live balance can count them twice.
                             </p>
                             <p className="text-sm text-muted-foreground">
-                                Check the suggested amounts. Clear a field to skip it, or enter zero to confirm a zero balance.
+                                Check the suggested amounts. Clear an opening balance to skip that row, or enter zero to confirm a zero balance.
                                 Saving updates your balances and forecasts.
                             </p>
                             {entities.some(row => row.historyOnly) && (
@@ -466,40 +566,9 @@ function CheckInForm({
                                                         />
                                                     </div>
                                                 </div>
-                                                {entity.entityType === 'debt' && !entity.historyOnly && !isSimple && (
-                                                    <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 mt-3">
-                                                        <div className="flex-1 min-w-0">
-                                                            <label htmlFor={`${uid}-remaining-installments-${entity.entityId}`} className="text-xs mb-1 block text-muted-foreground">
-                                                                Remaining Installments
-                                                            </label>
-                                                            <InputNumber inputId={`${uid}-remaining-installments-${entity.entityId}`}
-                                                                value={entity.remainingInstallments}
-                                                                onValueChange={(e) => handleDebtFieldChange(entity, 'remainingInstallments', e.value ?? null)}
-                                                                locale="fi-FI"
-                                                                placeholder="Remaining installments"
-                                                                maxFractionDigits={0}
-                                                                className="w-full"
-                                                                disabled={isSaving || entity.actualBalance === null}
-                                                                min={0}
-                                                            />
-                                                        </div>
-                                                        <div className="flex-1 min-w-0">
-                                                            <label htmlFor={`${uid}-installment-amount-${entity.entityId}`} className="text-xs mb-1 block text-muted-foreground">
-                                                                Installment Amount
-                                                            </label>
-                                                            <InputNumber inputId={`${uid}-installment-amount-${entity.entityId}`}
-                                                                value={entity.installmentAmount}
-                                                                onValueChange={(e) => handleDebtFieldChange(entity, 'installmentAmount', e.value ?? null)}
-                                                                mode="currency"
-                                                                currency={entity.currency}
-                                                                locale="fi-FI"
-                                                                placeholder="Installment amount"
-                                                                className="w-full"
-                                                                disabled={isSaving || entity.actualBalance === null}
-                                                                min={0}
-                                                            />
-                                                        </div>
-                                                    </div>
+                                                {entity.installmentBaseline && entity.actualBalance !== null && (
+                                                    <InstallmentFields row={entity} simple={isSimple} disabled={isSaving}
+                                                        onChange={(field, value) => handleDebtFieldChange(entity, field, value)} />
                                                 )}
                                             </div>
                                         ))}
@@ -529,7 +598,7 @@ function CheckInForm({
                                 </div>
                                 <div>
                                     <span className="text-sm text-muted-foreground">
-                                        Difference by currency
+                                        Opening balance difference
                                     </span>
                                     {totals.size === 0 ? <p>No difference</p> : Array.from(totals, ([currency, total]) => (
                                         <p key={currency} className={`text-xl font-bold [overflow-wrap:anywhere] ${total >= 0 ? 'text-primary' : 'text-destructive'}`}>
@@ -561,7 +630,7 @@ function CheckInForm({
                                                         ({entity.variance > 0 ? '+' : ''}{formatCurrency(entity.variance, entity.currency)})
                                                     </span>
                                                 )}
-                                                {countChanged && <p className="text-sm">{entity.remainingInstallments} installments remaining</p>}
+                                                {countChanged && <p className="text-sm">{entity.remainingInstallments} installments remaining (projected {entity.projectedInstallments})</p>}
                                                 {paymentChanged && <p className="text-sm">{formatCurrency(entity.installmentAmount!, entity.currency)} per installment</p>}
                                                 {entity.historyOnly && <p className="text-sm">History only</p>}
                                             </div>
@@ -587,7 +656,7 @@ function CheckInForm({
 
     const renderFooter = () => {
         if (isLoading || loadFailed || !rows.length || (isSimple && activeStep === 0)) return undefined;
-        const canSave = entries.length > 0 && draftMonth === selectedYearMonth;
+        const canSave = entries.length > 0 && draftMonth === selectedYearMonth && !invalidInstallment && !conflict;
         return (
             <div className="flex justify-between gap-2 pt-4">
                 {!isSimple && (
@@ -642,6 +711,16 @@ function CheckInForm({
                     <div role="alert" className="flex items-center p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive">
                         <MdError className="mr-2" />
                         {error}
+                    </div>
+                )}
+
+                {conflict && activeStep !== 0 && !isLoading && (
+                    <div className="rounded-lg border border-border p-3 text-sm [overflow-wrap:anywhere]" ref={conflictAction}>
+                        <p role="alert" className="font-medium">The terms for {conflict.name} changed. Nothing was saved.</p>
+                        <p className="mt-1 text-muted-foreground">
+                            Reloading replaces this loan’s installment details. Your typed balances and other edits stay in place.
+                        </p>
+                        <Button type="button" className="mt-2" outlined label="Reload loan terms" onClick={refreshLoan} />
                     </div>
                 )}
 

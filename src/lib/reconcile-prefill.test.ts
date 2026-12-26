@@ -16,6 +16,7 @@ import {
   createMockReceivable,
   createMockRepayment,
   createMockDebt,
+  createMockExtraPayment,
   createMockSnapshot,
   createMockAccount,
   createMockRecurringItem,
@@ -126,6 +127,76 @@ describe('expectedDebtState', () => {
     const confirmed = { ...debt, initialPrincipal: state.principal, remainingInstallments: state.remainingInstallments };
     const after = calculateDebtAmortization(confirmed, [], [], '2026-04', '2027-06', snap);
     expect(after.map(r => r.endingPrincipal)).toEqual(before.map(r => r.endingPrincipal));
+  });
+
+  describe('fixed-installment openings', () => {
+    const debt = createMockDebt({
+      debtType: 'fixed-installment', interestModelType: 'none', initialPrincipal: 1200,
+      installmentAmount: 100, totalInstallments: 12, startDate: '2026-01', monthlyPayment: undefined,
+    });
+
+    it('uses the original installment count at a legacy snapshot without a remaining count', () => {
+      const snap = createMockSnapshot({
+        entityType: 'debt', entityId: debt.id, yearMonth: '2026-04', actualBalance: -350,
+      });
+      const [april, may] = calculateDebtAmortization(debt, [], [], '2026-04', '2026-05', snap);
+
+      expect(expectedDebtState(debt, [], [], snap, '2026-04')).toEqual({
+        principal: april.startingPrincipal, remainingInstallments: 12,
+      });
+      expect(expectedDebtState(debt, [], [], snap, '2026-05')).toEqual({
+        principal: may.startingPrincipal, remainingInstallments: 11,
+      });
+      expect(may.startingPrincipal).toBe(250);
+    });
+
+    it('preserves an explicit zero count when the debt still has a balance', () => {
+      const exhausted = { ...debt, remainingInstallments: 0 };
+      const snap = createMockSnapshot({
+        entityType: 'debt', entityId: debt.id, yearMonth: '2026-04', actualBalance: -350,
+      });
+      const [may] = calculateDebtAmortization(exhausted, [], [], '2026-05', '2026-05', snap);
+
+      expect(expectedDebtState(exhausted, [], [], snap, '2026-05')).toEqual({
+        principal: may.startingPrincipal, remainingInstallments: 0,
+      });
+      expect(may).toMatchObject({ startingPrincipal: 350, totalPayment: 0, endingPrincipal: 350 });
+    });
+
+    it('applies earlier extra payments without consuming installments or counting the current payment early', () => {
+      const anchored = { ...debt, remainingInstallments: 7 };
+      const snap = createMockSnapshot({
+        entityType: 'debt', entityId: debt.id, yearMonth: '2026-02', actualBalance: -1000,
+      });
+      const payments = [
+        createMockExtraPayment({ debtId: debt.id, date: '2026-03', amount: 250 }),
+        createMockExtraPayment({ debtId: debt.id, date: '2026-04', amount: 80 }),
+      ];
+      const before = calculateDebtAmortization(anchored, [], payments, '2026-04', '2026-10', snap);
+      const state = expectedDebtState(anchored, [], payments, snap, '2026-04');
+
+      expect(state).toEqual({ principal: 550, remainingInstallments: 5 });
+      expect(before[0]).toMatchObject({ startingPrincipal: state.principal, endingPrincipal: 370 });
+      const confirmedSnapshot = createMockSnapshot({
+        entityType: 'debt', entityId: debt.id, yearMonth: '2026-04', actualBalance: -state.principal,
+      });
+      const confirmed = { ...anchored, initialPrincipal: state.principal, remainingInstallments: state.remainingInstallments };
+      expect(calculateDebtAmortization(confirmed, [], payments, '2026-04', '2026-10', confirmedSnapshot)).toEqual(before);
+    });
+
+    it('keeps the opening count in the payoff month and returns zero after an early payoff', () => {
+      const payments = [createMockExtraPayment({ debtId: debt.id, date: '2026-02', amount: 1000 })];
+      const rows = calculateDebtAmortization(debt, [], payments, '2026-02', '2026-03');
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ yearMonth: '2026-02', startingPrincipal: 1100, endingPrincipal: 0 });
+      expect(expectedDebtState(debt, [], payments, null, '2026-02')).toEqual({
+        principal: rows[0].startingPrincipal, remainingInstallments: 11,
+      });
+      expect(expectedDebtState(debt, [], payments, null, '2026-03')).toEqual({
+        principal: 0, remainingInstallments: 0,
+      });
+    });
   });
 
   it('is 0 once paid off', () => {

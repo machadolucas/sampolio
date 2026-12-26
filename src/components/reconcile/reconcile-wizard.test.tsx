@@ -14,6 +14,16 @@ const investment = createMockInvestment({ id: 'inv-1', name: 'Index Fund', curre
 const entities = { accounts: [account], investments: [investment], receivables: [], debts: [] };
 const forecast = { 'cash-account:acc-1': { expected: 100 }, 'investment:inv-1': { expected: 200 } };
 const openingLabel = 'Opening balance for Main Checking';
+const terms = {
+  startDate: '2025-01', anchorMonth: '2025-05',
+  installmentAmount: 100, remainingInstallments: 8, totalInstallments: 12,
+};
+const loan = createMockDebt({
+  id: account.id, name: 'Bike loan', debtType: 'fixed-installment', remainingInstallments: 8, installmentAmount: 85,
+});
+const withLoan = { ...entities, debts: [loan] };
+const loanEstimate = { expected: 600, remainingInstallments: 6, installmentBaseline: terms };
+const loanForecast = { ...forecast, 'debt:acc-1': loanEstimate };
 
 vi.mock('@/lib/actions/check-in', () => ({
   getCheckInEntities: vi.fn(),
@@ -168,11 +178,10 @@ describe('ReconcileWizard', () => {
   });
 
   it('shows installment-only edits, skipped balances and new openings in review', async () => {
-    const debt = createMockDebt({ id: account.id, name: 'Bike loan', remainingInstallments: 8 });
-    vi.mocked(getCheckInEntities).mockResolvedValue(ok({ ...entities, debts: [debt] }));
+    vi.mocked(getCheckInEntities).mockResolvedValue(ok(withLoan));
     vi.mocked(getCheckInExpected).mockResolvedValue(ok({
       'cash-account:acc-1': { expected: 100 },
-      'debt:acc-1': { expected: 75, remainingInstallments: 7 },
+      'debt:acc-1': { expected: 75, remainingInstallments: 7, installmentBaseline: terms },
     }));
     renderWizard();
     changeBalance(await openBalances(), '');
@@ -180,10 +189,113 @@ describe('ReconcileWizard', () => {
     changeBalance(screen.getByLabelText('Remaining Installments'), '6');
     fireEvent.click(nextButton());
     await screen.findByText(/Your check-in for/);
-    expect(screen.getByText('6 installments remaining')).toBeInTheDocument();
+    expect(screen.getByText('6 installments remaining (projected 7)')).toBeInTheDocument();
     expect(screen.getByText(/Skipping Main Checking/)).toBeInTheDocument();
     expect(screen.getByText(formatCurrency(215, 'USD'))).toBeInTheDocument();
     expect(screen.getByText(formatCurrency(75, 'EUR'))).toBeInTheDocument();
+  });
+
+  it('uses the monthly estimate in Simple mode and advances the count without sending an unchanged amount', async () => {
+    vi.mocked(getCheckInEntities).mockResolvedValue(ok(withLoan));
+    vi.mocked(getCheckInExpected).mockResolvedValue(ok(loanForecast));
+    renderWizard('simple');
+    expect(await screen.findByText(/Projected installments remaining at opening/)).toHaveTextContent('6');
+    expect(screen.getByLabelText('Installment Amount')).toHaveDisplayValue(/100,00/);
+    fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }));
+    await waitFor(() => expect(saveMonthlyCheckIn).toHaveBeenCalledOnce());
+    const saved = vi.mocked(saveMonthlyCheckIn).mock.calls[0][1].find(e => e.entityType === 'debt');
+    expect(saved).toMatchObject({ remainingInstallments: 6, actualBalance: 600, installmentBaseline: terms });
+    expect(saved).not.toHaveProperty('installmentAmount');
+  });
+
+  it('keeps amortized and historical loans balance-only despite previously stored terms', async () => {
+    vi.mocked(getCheckInEntities).mockResolvedValue(ok({ ...entities, debts: [
+      { ...loan, debtType: 'amortized' as const }, { ...loan, id: 'old', name: 'Older loan' },
+    ] }));
+    vi.mocked(getCheckInExpected).mockResolvedValue(ok({
+      ...forecast, 'debt:acc-1': { expected: 550 }, 'debt:old': { expected: 200, historyOnly: true },
+    }));
+    renderWizard();
+    await openBalances();
+    expect(screen.queryByLabelText('Remaining Installments')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Installment Amount')).not.toBeInTheDocument();
+    fireEvent.click(nextButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Save check-in' }));
+    const entries = vi.mocked(saveMonthlyCheckIn).mock.calls[0][1].filter(e => e.entityType === 'debt');
+    expect(entries).toHaveLength(2);
+    for (const entry of entries) {
+      expect(entry).not.toHaveProperty('remainingInstallments');
+      expect(entry).not.toHaveProperty('installmentAmount');
+    }
+  });
+
+  it('does not round a stored payment when tabbing through or block a skipped loan with invalid terms', async () => {
+    vi.mocked(getCheckInEntities).mockResolvedValue(ok(withLoan));
+    vi.mocked(getCheckInExpected).mockResolvedValue(ok({
+      ...forecast, 'debt:acc-1': { ...loanEstimate, installmentBaseline: { ...terms, installmentAmount: 112.125 } },
+    }));
+    renderWizard();
+    await openBalances();
+    const amount = screen.getByLabelText('Installment Amount');
+    fireEvent.focus(amount);
+    fireEvent.blur(amount);
+    expect(amount).toHaveDisplayValue(/112,125/);
+    changeBalance(screen.getByLabelText('Remaining Installments'), '');
+    expect(nextButton()).toBeDisabled();
+    changeBalance(screen.getByLabelText('Opening balance for Bike loan'), '');
+    fireEvent.click(nextButton());
+    expect(await screen.findByText(/Skipping Bike loan/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }));
+    expect(vi.mocked(saveMonthlyCheckIn).mock.calls[0][1].some(e => e.entityType === 'debt')).toBe(false);
+  });
+
+  it('prevents a cleared count from reusing an old count and validates an explicit amount change', async () => {
+    vi.mocked(getCheckInEntities).mockResolvedValue(ok(withLoan));
+    vi.mocked(getCheckInExpected).mockResolvedValue(ok(loanForecast));
+    renderWizard();
+    await openBalances();
+    changeBalance(screen.getByLabelText('Remaining Installments'), '');
+    expect(nextButton()).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Use suggested terms' }));
+    expect(screen.getByLabelText('Remaining Installments')).toHaveDisplayValue('6');
+    changeBalance(screen.getByLabelText('Installment Amount'), '0');
+    expect(nextButton()).toBeDisabled();
+    changeBalance(screen.getByLabelText('Installment Amount'), '110');
+    fireEvent.click(nextButton());
+    expect(await screen.findByText(/per installment/)).toHaveTextContent(formatCurrency(110, 'EUR'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }));
+    expect(vi.mocked(saveMonthlyCheckIn).mock.calls[0][1].find(e => e.entityType === 'debt'))
+      .toMatchObject({ installmentAmount: 110, remainingInstallments: 6, installmentBaseline: terms });
+  });
+
+  it('refreshes only the conflicting loan’s schedule while keeping typed openings and other drafts', async () => {
+    vi.mocked(getCheckInEntities).mockResolvedValue(ok(withLoan));
+    const changed = { ...terms, installmentAmount: 125 };
+    vi.mocked(getCheckInExpected).mockResolvedValueOnce(ok(loanForecast)).mockResolvedValueOnce(ok({
+      'cash-account:acc-1': { expected: 800 },
+      'debt:acc-1': { expected: 500, remainingInstallments: 5, installmentBaseline: changed },
+    }));
+    vi.mocked(saveMonthlyCheckIn).mockResolvedValueOnce({ success: false, error: 'Conflict', conflictingDebtId: loan.id });
+    renderWizard();
+    changeBalance(await openBalances(), '125');
+    changeBalance(screen.getByLabelText('Opening balance for Bike loan'), '510');
+    changeBalance(screen.getByLabelText('Installment Amount'), '120');
+    fireEvent.click(nextButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Save check-in' }));
+    const reset = await screen.findByRole('button', { name: 'Reload loan terms' });
+    expect(screen.getByRole('button', { name: 'Save check-in' })).toBeDisabled();
+    fireEvent.click(reset);
+    expect(await screen.findByLabelText('Installment Amount')).toHaveDisplayValue(/125,00/);
+    expect(screen.getByLabelText('Remaining Installments')).toHaveDisplayValue('5');
+    expect(screen.getByLabelText(openingLabel)).toHaveDisplayValue(/125,00/);
+    expect(screen.getByLabelText('Opening balance for Bike loan')).toHaveDisplayValue(/510,00/);
+    fireEvent.click(nextButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Save check-in' }));
+    const entries = vi.mocked(saveMonthlyCheckIn).mock.calls[1][1];
+    expect(entries.find(e => e.entityType === 'cash-account')).toMatchObject({ actualBalance: 125, expectedBalance: 100 });
+    const savedLoan = entries.find(e => e.entityType === 'debt');
+    expect(savedLoan).toMatchObject({ actualBalance: 510, expectedBalance: 500, remainingInstallments: 5, installmentBaseline: changed });
+    expect(savedLoan).not.toHaveProperty('installmentAmount');
   });
 
   it('skips blank rows, saves an entered zero, and submits debt balances as positive values', async () => {

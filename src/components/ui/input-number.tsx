@@ -34,6 +34,12 @@ export interface InputNumberProps extends Omit<
   size?: number;
 }
 
+// NumberField reparses its formatted text on blur. Preserve extra decimal
+// places from imports or bank data even when the user simply tabs through.
+export function editDecimals(stored?: number | null, usual = 2) {
+  return stored != null && Number(stored.toFixed(usual)) !== stored ? 20 : usual;
+}
+
 /** Base UI owns raw intermediate text, locale parsing, clamping and commits. */
 export function InputNumber({
   value = null,

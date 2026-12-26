@@ -42,7 +42,13 @@ describe('recorded balance history during entity edits', () => {
 
     await saveMonthlyCheckIn(userId, checkInMonth, [
       { entityType: 'cash-account', entityId: cash.id, currency: 'EUR', expectedBalance: 1000, actualBalance: 1100 },
-      { entityType: 'debt', entityId: debt.id, currency: 'EUR', expectedBalance: 1200, actualBalance: 800, remainingInstallments: 8 },
+      {
+        entityType: 'debt', entityId: debt.id, currency: 'EUR', expectedBalance: 1200, actualBalance: 800,
+        remainingInstallments: 8,
+        installmentBaseline: {
+          startDate: startMonth, totalInstallments: 12, remainingInstallments: 12, installmentAmount: 100, anchorMonth: null,
+        },
+      },
     ]);
 
     await expect(updateAccount(userId, cash.id, { name: 'Everyday', startingBalance: cash.startingBalance }))

@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { useTempDataDir } from '@/test/temp-data-dir';
-import type { CheckInEntry, Receivable } from '@/types';
+import type { CheckInEntry, Debt, Receivable } from '@/types';
 import { archiveAccount, createAccount, getAccountById } from './accounts';
-import { createDebt, getDebtById } from './debts';
+import { createDebt, getDebtById, updateDebt } from './debts';
 import { createInvestmentAccount, getInvestmentAccountById } from './investments';
 import { createReceivable } from './receivables';
 import {
@@ -11,8 +11,8 @@ import {
   saveMonthlyCheckIn, updateSessionAdjustments, updateSessionSnapshots,
 } from './reconciliation';
 import { closeDb, getSqlite } from './sqlite/client';
-import { getDoc } from './sqlite/docs';
-import { receivable as receivableTable } from './sqlite/schema';
+import { getDoc, putDoc } from './sqlite/docs';
+import { debt as debtTable, receivable as receivableTable } from './sqlite/schema';
 
 let temp: ReturnType<typeof useTempDataDir>;
 
@@ -113,6 +113,27 @@ describe('saveMonthlyCheckIn', () => {
     return { entityType: 'cash-account', entityId, currency: 'EUR', expectedBalance: 1000, actualBalance };
   }
 
+  function makeInstallmentDebt(userId: string) {
+    return createDebt(userId, {
+      name: 'Installments', currency: 'EUR', debtType: 'fixed-installment',
+      initialPrincipal: 1200, startDate: '2026-01', totalInstallments: 12, installmentAmount: 100,
+    });
+  }
+
+  function installmentEntry(debt: Debt, anchorMonth: string | null = null): CheckInEntry {
+    return {
+      entityType: 'debt', entityId: debt.id, currency: debt.currency, expectedBalance: 1200, actualBalance: 800,
+      remainingInstallments: 8,
+      installmentBaseline: {
+        startDate: debt.startDate,
+        totalInstallments: debt.totalInstallments ?? null,
+        remainingInstallments: debt.remainingInstallments ?? null,
+        installmentAmount: debt.installmentAmount ?? null,
+        anchorMonth,
+      },
+    };
+  }
+
   it('updates all confirmed entity fields and completes the existing session in place', async () => {
     const userId = 'checkin-success';
     const account = await makeAccount(userId);
@@ -122,10 +143,7 @@ describe('saveMonthlyCheckIn', () => {
     const receivable = await createReceivable(userId, {
       name: 'Loan to Alex', currency: 'EUR', initialPrincipal: 500, startDate: '2026-01',
     });
-    const debt = await createDebt(userId, {
-      name: 'Installments', currency: 'EUR', debtType: 'fixed-installment',
-      initialPrincipal: 1200, startDate: '2026-01', totalInstallments: 12, installmentAmount: 100,
-    });
+    const debt = await makeInstallmentDebt(userId);
     const priorSnapshot = await createBalanceSnapshot(userId, 'cash-account', account.id, month, 1000, 1200, 'bank-sync', {
       balanceType: 'CLBD', balanceAsOf: '2026-06-11', monthStartBalance: 1050,
     });
@@ -138,8 +156,7 @@ describe('saveMonthlyCheckIn', () => {
       cashEntry(account.id),
       { entityType: 'investment', entityId: investment.id, currency: 'EUR', expectedBalance: 600, actualBalance: 650 },
       { entityType: 'receivable', entityId: receivable.id, currency: 'EUR', expectedBalance: 400, actualBalance: 350 },
-      { entityType: 'debt', entityId: debt.id, currency: 'EUR', expectedBalance: 1200, actualBalance: 800,
-        remainingInstallments: 8, installmentAmount: 90 },
+      { ...installmentEntry(debt), installmentAmount: 90 },
     ]);
 
     expect(completed).toMatchObject({
@@ -214,23 +231,114 @@ describe('saveMonthlyCheckIn', () => {
 
   it('records an older snapshot without replacing fields associated with a newer anchor', async () => {
     const userId = 'checkin-history';
-    const debt = await createDebt(userId, {
-      name: 'Installments', currency: 'EUR', debtType: 'fixed-installment',
-      initialPrincipal: 1200, startDate: '2026-01', totalInstallments: 12, installmentAmount: 100,
-    });
-    const entry: CheckInEntry = {
-      entityType: 'debt', entityId: debt.id, currency: 'EUR', expectedBalance: 950,
-      actualBalance: 900, remainingInstallments: 9, installmentAmount: 110,
-    };
-    await saveMonthlyCheckIn(userId, '2026-07', [entry]);
+    const debt = await makeInstallmentDebt(userId);
+    await saveMonthlyCheckIn(userId, '2026-07', [{
+      ...installmentEntry(debt), expectedBalance: 950, actualBalance: 900,
+      remainingInstallments: 9, installmentAmount: 110,
+    }]);
     const newerDebt = await getDebtById(userId, debt.id);
-    await saveMonthlyCheckIn(userId, '2026-05', [{ ...entry, actualBalance: 1000, remainingInstallments: 10, installmentAmount: 120 }]);
+    await saveMonthlyCheckIn(userId, '2026-05', [{
+      entityType: 'debt', entityId: debt.id, currency: 'EUR', expectedBalance: 950,
+      actualBalance: 1000, remainingInstallments: 10, installmentAmount: 120,
+    }]);
 
     expect(await getDebtById(userId, debt.id)).toEqual(newerDebt);
     expect(await getSnapshotsForEntity(userId, 'debt', debt.id)).toMatchObject([
       { yearMonth: '2026-05', actualBalance: -1000 },
       { yearMonth: '2026-07', actualBalance: -900 },
     ]);
+  });
+
+  it.each(['amount', 'count', 'subtype', 'earlier anchor', 'later anchor'] as const)(
+    'rolls back the whole batch when the installment %s changes after review', async (change) => {
+      const userId = `checkin-stale-${change.replace(' ', '-')}`;
+      const cash = await makeAccount(userId);
+      const debt = await makeInstallmentDebt(userId);
+      const entry = installmentEntry(debt);
+      switch (change) {
+        case 'amount':
+          await updateDebt(userId, debt.id, { installmentAmount: 110 });
+          break;
+        case 'count':
+          await updateDebt(userId, debt.id, { remainingInstallments: 11 });
+          break;
+        case 'subtype':
+          await updateDebt(userId, debt.id, { debtType: 'amortized', monthlyPayment: 100 });
+          break;
+        case 'earlier anchor':
+          await createBalanceSnapshot(userId, 'debt', debt.id, '2026-05', -900, -900);
+          break;
+        case 'later anchor':
+          await createBalanceSnapshot(userId, 'debt', debt.id, '2026-07', -700, -700);
+          break;
+      }
+      const currentDebt = await getDebtById(userId, debt.id);
+      const snapshots = await getBalanceSnapshots(userId);
+
+      await expect(saveMonthlyCheckIn(userId, month, [cashEntry(cash.id), entry])).rejects.toMatchObject({
+        name: 'CheckInConflictError', conflictingDebtId: debt.id,
+      });
+      expect(await getAccountById(userId, cash.id)).toEqual(cash);
+      expect(await getDebtById(userId, debt.id)).toEqual(currentDebt);
+      expect(await getBalanceSnapshots(userId)).toEqual(snapshots);
+      expect(await getSessionForMonth(userId, month)).toBeNull();
+    },
+  );
+
+  it('advances the count, keeps a concurrent rename, and accepts same-month monetary corrections', async () => {
+    const userId = 'checkin-advance';
+    const debt = await makeInstallmentDebt(userId);
+    await saveMonthlyCheckIn(userId, '2026-05', [installmentEntry(debt)]);
+    const anchored = (await getDebtById(userId, debt.id))!;
+    const entry = {
+      ...installmentEntry(anchored, '2026-05'),
+      expectedBalance: 700, actualBalance: 700, remainingInstallments: 7,
+    };
+    await updateDebt(userId, debt.id, { name: 'Renamed loan' });
+
+    await saveMonthlyCheckIn(userId, month, [entry]);
+    const reviewed = (await getDebtById(userId, debt.id))!;
+    expect(reviewed).toMatchObject({
+      name: 'Renamed loan', installmentAmount: 100, remainingInstallments: 7, initialPrincipal: 700,
+    });
+    const correction = { ...installmentEntry(reviewed, month), expectedBalance: 700, remainingInstallments: 7 };
+    const originalSnapshot = await getLatestSnapshot(userId, 'debt', debt.id);
+
+    await saveMonthlyCheckIn(userId, month, [{ ...correction, actualBalance: 730 }]);
+    await saveMonthlyCheckIn(userId, month, [{ ...correction, actualBalance: 710 }]);
+    expect(await getLatestSnapshot(userId, 'debt', debt.id)).toMatchObject({
+      id: originalSnapshot?.id, yearMonth: month, actualBalance: -710,
+    });
+    expect(await getDebtById(userId, debt.id)).toMatchObject({ initialPrincipal: 710, remainingInstallments: 7 });
+  });
+
+  it.each([undefined, 0])('preserves a legacy installment amount of %s and ignores a pre-start anchor', async (installmentAmount) => {
+    const userId = `checkin-legacy-${installmentAmount}`;
+    const debt = await makeInstallmentDebt(userId);
+    const legacy = { ...debt, installmentAmount, remainingInstallments: undefined };
+    putDoc(debtTable, { userId, id: debt.id }, legacy);
+    await createBalanceSnapshot(userId, 'debt', debt.id, '2025-12', -1300, -1300);
+
+    await saveMonthlyCheckIn(userId, month, [installmentEntry(legacy)]);
+
+    const updated = await getDebtById(userId, debt.id);
+    expect(updated?.installmentAmount).toBe(installmentAmount);
+    expect(updated?.remainingInstallments).toBe(8);
+  });
+
+  it('requires a fixed debt baseline and count and rejects a new zero payment', async () => {
+    const userId = 'checkin-invalid-installments';
+    const debt = await makeInstallmentDebt(userId);
+    const entry = installmentEntry(debt);
+    for (const invalid of [
+      { ...entry, installmentBaseline: undefined },
+      { ...entry, remainingInstallments: undefined },
+      { ...entry, installmentAmount: 0 },
+    ]) {
+      await expect(saveMonthlyCheckIn(userId, month, [invalid])).rejects.toThrow(CheckInConflictError);
+    }
+    expect(await getBalanceSnapshots(userId)).toEqual([]);
+    expect(await getDebtById(userId, debt.id)).toEqual(debt);
   });
 
   it('leaves the opening balance of an account that starts after the check-in month intact', async () => {

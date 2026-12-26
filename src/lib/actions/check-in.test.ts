@@ -1,18 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
-import { createMockAccount, createMockInvestment, createMockSnapshot } from '@/test/mocks';
+import { createMockAccount, createMockDebt, createMockInvestment, createMockSnapshot } from '@/test/mocks';
 import type { CheckInEntry } from '@/types';
 import { getCheckInEntities, getCheckInExpected, getCheckInReminderStatus, saveMonthlyCheckIn } from './check-in';
 
 const h = vi.hoisted(() => ({
   auth: vi.fn(), accounts: vi.fn(), wealth: vi.fn(), snapshots: vi.fn(), project: vi.fn(),
-  prefs: vi.fn(), completedSession: vi.fn(),
+  prefs: vi.fn(), completedSession: vi.fn(), debts: vi.fn(),
   save: vi.fn(), tag: vi.fn(), Conflict: class CheckInConflictError extends Error {},
 }));
 vi.mock('@/lib/auth', () => ({ auth: h.auth }));
 vi.mock('@/lib/db/cached', () => ({
   cachedGetAccounts: h.accounts, cachedGetWealthData: h.wealth, cachedGetBalanceSnapshots: h.snapshots,
-  cachedGetUserPreferences: h.prefs, cachedGetLatestCompletedSession: h.completedSession,
+  cachedGetUserPreferences: h.prefs, cachedGetLatestCompletedSession: h.completedSession, cachedGetDebtsWithDetails: h.debts,
 }));
 vi.mock('@/lib/account-projection', () => ({ computeAccountProjection: h.project }));
 vi.mock('@/lib/db/reconciliation', () => ({ saveMonthlyCheckIn: h.save, CheckInConflictError: h.Conflict }));
@@ -87,6 +87,48 @@ describe('device check-in reminder status', () => {
 });
 
 describe('monthly check-in actions', () => {
+  const terms = {
+    startDate: addMonths(month, -6), anchorMonth: addMonths(month, -2),
+    installmentAmount: 100, remainingInstallments: 6, totalInstallments: 12,
+  };
+  const debt = {
+    ...createMockDebt({ ...terms, id: 'loan', name: 'Bike loan', debtType: 'fixed-installment', initialPrincipal: 800 }),
+    referenceRates: [], extraPayments: [],
+  };
+
+  it('only sends active identities in the first read, without terms, balances or history', async () => {
+    h.wealth.mockResolvedValue({ investments: [investment], receivables: [], debts: [debt] });
+    const active = await getCheckInEntities();
+    expect(active.data?.accounts).toStrictEqual([{ id: account.id, name: account.name, currency: account.currency }]);
+    expect(active.data?.debts).toStrictEqual([{ id: 'loan', name: 'Bike loan', currency: 'EUR' }]);
+  });
+
+  it('refreshes only the requested active loan in the reviewed currency and skips all cash projections', async () => {
+    h.debts.mockResolvedValue([debt, { ...debt, id: 'other' }, { ...debt, id: 'old', isArchived: true }]);
+    const result = await getCheckInExpected(month, { id: 'loan', currency: 'EUR' });
+    expect(Object.keys(result.data!)).toEqual(['debt:loan']);
+    expect(h.debts).toHaveBeenCalledExactlyOnceWith('alex');
+    expect((await getCheckInExpected(month, { id: 'loan', currency: 'USD' })).data).toEqual({});
+    expect((await getCheckInExpected(month, { id: 'old', currency: 'EUR' })).data).toEqual({});
+    expect((await getCheckInExpected(month, { id: '', currency: 'EUR' })).success).toBe(false);
+    for (const read of [h.project, h.accounts, h.wealth]) expect(read).not.toHaveBeenCalled();
+  });
+
+  it('returns persisted terms separately from the opening count only for current installment schedules', async () => {
+    h.accounts.mockResolvedValue([]);
+    h.wealth.mockResolvedValue({ investments: [], receivables: [], debts: [
+      debt, { ...debt, debtType: 'amortized', id: 'car', startDate: month },
+    ] });
+    h.snapshots.mockResolvedValue([createMockSnapshot({
+      entityType: 'debt', entityId: 'loan', actualBalance: -800, yearMonth: terms.anchorMonth,
+    })]);
+    const current = await getCheckInExpected(month);
+    expect(current.data?.['debt:loan']).toStrictEqual({ expected: 600, remainingInstallments: 4, installmentBaseline: terms });
+    expect(current.data?.['debt:car']).toStrictEqual({ expected: 800 });
+    expect((await getCheckInExpected(addMonths(month, -3))).data?.['debt:loan'])
+      .toStrictEqual({ expected: null, historyOnly: true });
+  });
+
   it('authenticates before reading or writing', async () => {
     h.auth.mockResolvedValue(null);
     expect((await getCheckInEntities()).success).toBe(false);
@@ -134,6 +176,9 @@ describe('monthly check-in actions', () => {
     const debt: CheckInEntry = { ...cash, entityType: 'debt' };
     for (const batch of [[], [cash, cash], [{ ...cash, entityId: '' }], [{ ...cash, actualBalance: NaN }],
       [{ ...cash, installmentAmount: 12 }], [{ ...debt, actualBalance: -1 }],
+      [{ ...debt, remainingInstallments: 3 }], [{ ...debt, installmentBaseline: terms }],
+      [{ ...debt, installmentBaseline: terms, remainingInstallments: 2, installmentAmount: 0 }],
+      [{ ...cash, installmentBaseline: terms, remainingInstallments: 1 }],
       [{ ...cash, entityType: 'receivable' as const, actualBalance: -1 }], [{ ...debt, remainingInstallments: 1.5 }]]) {
       expect((await saveMonthlyCheckIn(month, batch)).success).toBe(false);
     }
@@ -149,7 +194,7 @@ describe('monthly check-in actions', () => {
     h.save.mockRejectedValueOnce(new h.Conflict());
     expect((await saveMonthlyCheckIn(month, [cash])).success).toBe(false);
     expect(h.tag).not.toHaveBeenCalled();
-    const entries: CheckInEntry[] = [cash, { ...cash, entityType: 'debt', remainingInstallments: 0 }];
+    const entries: CheckInEntry[] = [cash, { ...cash, entityType: 'debt', installmentBaseline: terms, remainingInstallments: 0 }];
     expect(await saveMonthlyCheckIn(month, entries)).toEqual({ success: true, data: null });
     expect(h.save).toHaveBeenLastCalledWith('alex', month, entries);
     expect(h.tag.mock.calls.flat()).toEqual(['user:alex:reconciliation', 'user:alex:accounts', 'user:alex:debts']);

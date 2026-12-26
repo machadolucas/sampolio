@@ -7,7 +7,7 @@ import { auth } from '@/lib/auth';
 import { computeAccountProjection } from '@/lib/account-projection';
 import { isCheckInDue } from '@/lib/checkin-utils';
 import {
-  cachedGetAccounts, cachedGetBalanceSnapshots, cachedGetLatestCompletedSession,
+  cachedGetAccounts, cachedGetBalanceSnapshots, cachedGetDebtsWithDetails, cachedGetLatestCompletedSession,
   cachedGetUserPreferences, cachedGetWealthData,
 } from '@/lib/db/cached';
 import {
@@ -19,7 +19,9 @@ import { CheckInConflictError, saveMonthlyCheckIn as saveCheckIn } from '@/lib/d
 import { latestSnapshotsByEntity, snapshotEntityKey } from '@/lib/latest-snapshots';
 import { getCurrentYearMonth } from '@/lib/projection';
 import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
-import type { ApiResponse, BalanceSnapshot, CheckInEntry, Debt, FinancialAccount, InvestmentAccount, Receivable, YearMonth } from '@/types';
+import type {
+  ApiResponse, BalanceSnapshot, CheckInEntities, CheckInEntry, CheckInEstimate, CheckInIdentity, CheckInSaveResponse, YearMonth,
+} from '@/types';
 
 /** Whether the opted-in device should notify for its current month. */
 export async function getCheckInReminderStatus(
@@ -48,20 +50,14 @@ export async function getCheckInReminderStatus(
   }
 }
 
-export interface CheckInEntities {
-  accounts: FinancialAccount[];
-  investments: InvestmentAccount[];
-  receivables: Receivable[];
-  debts: Debt[];
-}
-
-/** Everything with a balance to confirm. */
+/** The month picker needs counts and identity, never schedules or payment history. */
 export async function getCheckInEntities(): Promise<ApiResponse<CheckInEntities>> {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     const [accounts, wealth] = await Promise.all([cachedGetAccounts(session.user.id), cachedGetWealthData(session.user.id)]);
-    const active = <T extends { isArchived: boolean }>(rows: T[]) => rows.filter((r) => !r.isArchived);
+    const active = (rows: (CheckInIdentity & { isArchived: boolean })[]) =>
+      rows.filter(r => !r.isArchived).map(({ id, name, currency }) => ({ id, name, currency }));
     return {
       success: true,
       data: {
@@ -77,33 +73,40 @@ export async function getCheckInEntities(): Promise<ApiResponse<CheckInEntities>
   }
 }
 
-export interface ExpectedBalance {
-  expected: number | null;
-  remainingInstallments?: number;
-  historyOnly?: boolean;
-}
+const loanRefreshSchema = z.object({ id: idSchema, currency: z.enum(CURRENCY_VALUES) });
 
 /**
  * Opening balances by type and id. A forecast cannot be run backwards from a
  * later anchor. Use a recorded opening for that month or leave the field blank.
  */
-export async function getCheckInExpected(yearMonth: YearMonth): Promise<ApiResponse<Record<string, ExpectedBalance>>> {
+export async function getCheckInExpected(
+  yearMonth: YearMonth, loan?: z.infer<typeof loanRefreshSchema>,
+): Promise<ApiResponse<Record<string, CheckInEstimate>>> {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     if (!yearMonthSchema.safeParse(yearMonth).success || yearMonth > getCurrentYearMonth()) {
       return { success: false, error: 'Choose the current month or an earlier month.' };
     }
+    const refresh = loanRefreshSchema.optional().safeParse(loan);
+    if (!refresh.success) return { success: false, error: 'Invalid loan.' };
+    const target = refresh.data;
     const userId = session.user.id;
+    // A changed installment plan should not require recalculating the cash
+    // forecasts or risk replacing any unrelated opening in the draft.
     const [accounts, wealth, snapshots] = await Promise.all([
-      cachedGetAccounts(userId), cachedGetWealthData(userId), cachedGetBalanceSnapshots(userId),
+      target ? [] : cachedGetAccounts(userId),
+      target ? cachedGetDebtsWithDetails(userId).then(debts => ({
+        investments: [], receivables: [], debts: debts.filter(d => d.id === target.id && d.currency === target.currency),
+      })) : cachedGetWealthData(userId),
+      cachedGetBalanceSnapshots(userId),
     ]);
     const latest = latestSnapshotsByEntity(snapshots);
     const recorded = new Map(snapshots.filter(s => s.yearMonth === yearMonth).map(s => [snapshotEntityKey(s.entityType, s.entityId), s]));
-    const result: Record<string, ExpectedBalance> = {};
+    const result: Record<string, CheckInEstimate> = {};
     const work = async (
       key: string, start: YearMonth,
-      compute: (anchor: BalanceSnapshot | null) => ExpectedBalance | Promise<ExpectedBalance>,
+      compute: (anchor: BalanceSnapshot | null) => CheckInEstimate | Promise<CheckInEstimate>,
     ) => {
       const anchor = latest[key] ?? null;
       if (yearMonth < start || (anchor && yearMonth < anchor.yearMonth)) {
@@ -133,7 +136,18 @@ export async function getCheckInExpected(yearMonth: YearMonth): Promise<ApiRespo
       }))),
       ...wealth.debts.filter(d => !d.isArchived).map(d => work(snapshotEntityKey('debt', d.id), d.startDate, anchor => {
         const state = expectedDebtState(d, d.referenceRates, d.extraPayments, anchor, yearMonth);
-        return { expected: state.principal, remainingInstallments: state.remainingInstallments };
+        if (d.debtType !== 'fixed-installment') return { expected: state.principal };
+        return {
+          expected: state.principal,
+          remainingInstallments: state.remainingInstallments,
+          installmentBaseline: {
+            startDate: d.startDate,
+            anchorMonth: anchor && anchor.yearMonth >= d.startDate ? anchor.yearMonth : null,
+            totalInstallments: d.totalInstallments ?? null,
+            remainingInstallments: d.remainingInstallments ?? null,
+            installmentAmount: d.installmentAmount ?? null,
+          },
+        };
       })),
     ]);
     return { success: true, data: result };
@@ -150,14 +164,22 @@ const entriesSchema = z.array(z.object({
   expectedBalance: z.number(),
   actualBalance: z.number(),
   remainingInstallments: z.number().int().nonnegative().optional(),
-  installmentAmount: z.number().nonnegative().optional(),
-}).refine(entry => entry.entityType === 'debt'
-  ? entry.actualBalance >= 0 && entry.expectedBalance >= 0
-  : entry.remainingInstallments === undefined && entry.installmentAmount === undefined
-    && (entry.entityType !== 'receivable' || entry.actualBalance >= 0),
-)).min(1).refine(rows => new Set(rows.map(r => snapshotEntityKey(r.entityType, r.entityId))).size === rows.length);
+  installmentAmount: z.number().positive().optional(),
+  installmentBaseline: z.object({
+    startDate: yearMonthSchema,
+    anchorMonth: yearMonthSchema.nullable(),
+    totalInstallments: z.number().int().nonnegative().nullable(),
+    remainingInstallments: z.number().int().nonnegative().nullable(),
+    installmentAmount: z.number().nonnegative().nullable(),
+  }).optional(),
+}).refine(entry => {
+  if (entry.entityType === 'debt' && (entry.actualBalance < 0 || entry.expectedBalance < 0)) return false;
+  if (entry.entityType === 'receivable' && entry.actualBalance < 0) return false;
+  if (entry.installmentBaseline) return entry.entityType === 'debt' && entry.remainingInstallments !== undefined;
+  return entry.remainingInstallments === undefined && entry.installmentAmount === undefined;
+})).min(1).refine(rows => new Set(rows.map(r => snapshotEntityKey(r.entityType, r.entityId))).size === rows.length);
 
-export async function saveMonthlyCheckIn(yearMonth: YearMonth, entries: CheckInEntry[]): Promise<ApiResponse<null>> {
+export async function saveMonthlyCheckIn(yearMonth: YearMonth, entries: CheckInEntry[]): Promise<CheckInSaveResponse> {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
@@ -175,6 +197,10 @@ export async function saveMonthlyCheckIn(yearMonth: YearMonth, entries: CheckInE
     return { success: true, data: null };
   } catch (error) {
     if (error instanceof CheckInConflictError) {
+      if (error.conflictingDebtId) return {
+        success: false, conflictingDebtId: error.conflictingDebtId,
+        error: 'The loan terms changed while you were checking in. No balances were saved.',
+      };
       return { success: false, error: 'Your accounts changed. Reopen the check-in to refresh your balances.' };
     }
     console.error('Monthly check-in error:', error);

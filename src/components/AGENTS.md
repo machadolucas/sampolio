@@ -111,7 +111,7 @@ Pieces of the `/overview` wealth dashboard:
 - `forecast-vs-actual-card.tsx` — `PlanCheckCard`: "Plan vs reality" (pure engine in `src/lib/forecast-vs-actual.ts`)
 
 ### `reconcile/`
-- `reconcile-wizard.tsx` — `CheckInForm` reads opening balances for each new dialog opening. Advanced mode offers Month → Balances → Review, with differences by currency. Simple mode goes straight to the current month. Clear a balance to skip it. The dialog guards unsaved balances and debt terms and blocks dismissal while saving. Only Save calls `saveMonthlyCheckIn` (see `docs/projections-and-reconciliation.md` §9).
+- `reconcile-wizard.tsx` — `CheckInForm` reads opening balances for each new dialog opening. Advanced mode offers Month → Balances → Review, with differences by currency. Simple mode goes straight to the current month. Clear a balance to skip it. Active fixed-installment rows show the projected count and payment controls, collapsed in Simple mode. `refreshLoan` replaces only a conflicting schedule and recomputes variance against any typed opening. The dialog guards unsaved balances and debt terms and blocks dismissal while saving. Only Save calls `saveMonthlyCheckIn` (see `docs/projections-and-reconciliation.md` §9).
 
 ### `ui/`
 Shared UI components:

@@ -97,7 +97,7 @@ one-off and recurring clears fields from the old schedule before applying the pa
 
 > **Expired overrides** (`maintenance.ts`): `removeExpiredOverrides` recomputes the user-scoped preview and moves an unchanged batch to trash in the same `inTx`. Reconciliation records stay intact.
 >
-> **Monthly check-in** (`reconciliation.ts`): `saveMonthlyCheckIn` scans existing snapshots once and writes openings, current fields and completion in one `inTx`. The current entity must still be active, owned and in the reviewed currency. Earlier history preserves newer fields. See `docs/projections-and-reconciliation.md` §9.
+> **Monthly check-in** (`reconciliation.ts`): `saveMonthlyCheckIn` scans existing snapshots once and writes openings, current fields and completion in one `inTx`. The current entity must still be active, owned and in the reviewed currency. `validateInstallmentOpening` compares the reviewed terms and anchor month to current state for active fixed loans. A conflict rolls back the batch and identifies the loan for review. Earlier history preserves newer fields. See `docs/projections-and-reconciliation.md` §9.
 >
 > **Balance snapshots** (`reconciliation.ts`): `createBalanceSnapshot(userId, entityType, entityId, yearMonth, expected, actual, source = 'manual', bankProvenance?)` upserts per entity/month (last write wins). `bankProvenance` sets the optional `balanceType` / `balanceAsOf` / `monthStartBalance` fields on a bank-sync snapshot; a write without it drops them. Semantics: `docs/projections-and-reconciliation.md` §3/§9.
 >

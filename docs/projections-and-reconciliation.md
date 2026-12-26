@@ -651,8 +651,8 @@ available-type balance) is never written at all — the previous anchor stays (s
      recorded manual opening or a bank snapshot's `monthStartBalance` when available.
      Saving a historical row preserves newer balances and loan terms.
    - Debt principal is entered as positive. Its variance is expected minus actual.
-     Advanced mode also offers remaining installments and installment amount for
-     debt rows that can update the current terms.
+     Fixed-installment loans show remaining payments at the opening, before that month’s payment. Both modes save the opening count.
+     Only an explicit edit sends a new payment amount. Amortized loans and historical openings have no installment controls.
 3. **Review and save.** Advanced mode groups differences by currency and lists edits
    and omissions. Simple mode saves directly from the balances screen. Every nonblank
    row is confirmed, even when unchanged. An entered balance without a forecast
@@ -661,8 +661,8 @@ available-type balance) is never written at all — the previous anchor stays (s
      function of the same name (`src/lib/db/reconciliation.ts`) checks ownership,
      active status and currency. One synchronous transaction upserts the manual
      snapshots, patches applicable entity fields and marks the session complete.
-     A failure rolls back the batch. A correction reuses the month's session and
-     snapshot ids. Independent successful same-month writes still follow §3.
+     A failure rolls back the batch. A changed installment schedule or anchor requires review. Reloading terms preserves typed balances and other drafts.
+     A correction reuses the month's session and snapshot ids. Independent successful same-month writes still follow §3.
    - The opening updates cash `startingBalance` (preserving `startingDate`),
      investment `currentValuation`, receivable `currentBalance` and debt
      `initialPrincipal` plus any supplied terms. Debt snapshots store negative
