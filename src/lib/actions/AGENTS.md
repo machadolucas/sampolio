@@ -27,7 +27,7 @@ sends `undefined` would silently keep the old value). After parsing, map the pre
 nulls with `clearNullsInPatch(patch, keys)` (`src/lib/patch-utils.ts`): a present `null`
 becomes `undefined`, which the DB layer's `{ ...stored, ...patch }` merge then clears,
 while an absent key stays absent so a toggle-only patch (`{ isActive: false }`) never
-clears unrelated fields. Used by `accounts.ts`, `investments.ts`, `recurring.ts`, `planned.ts`,
+clears unrelated fields. Used by `accounts.ts`, `debts.ts`, `investments.ts`, `recurring.ts`, `planned.ts`,
 `salary.ts`, and `taxed-income.ts` (a cleared custom rate makes the DB layer recompute the
 frozen net). Covered by `partial-updates.test.ts`.
 
@@ -38,11 +38,11 @@ frozen net). Covered by `partial-updates.test.ts`.
 | `bank-page.ts` / `cashflow-page.ts` / `split-page.ts` / `onboarding.ts` / `recap.ts` | Page reads | One request per page or step, like `dashboard-data.ts`; no tags of their own |
 | `spending.ts` / `search.ts` | Spending categories, search box | See `docs/spending.md` |
 | `undo.ts` | Undo | `undoDelete(undoId)` restores personal batches through `undoPersonalDelete`. Split entries delegate to `restoreSplitExpense` for a fresh membership check under the group lock. Only committed restores invalidate tags. |
-| `accounts.ts` | Cash accounts | CRUD with rolling durations or a fixed end month. `getCashAccountDetails` includes the balance source. |
+| `accounts.ts` | Cash accounts | CRUD with rolling durations or a fixed end month. `getCashAccountDetails` includes the balance source and snapshot month. |
 | `recurring.ts` | Recurring income/expenses | CRUD (scoped to account) |
 | `planned.ts` | One-off/repeating items | CRUD (scoped to account) |
 | `salary.ts` | Salary configurations | CRUD (scoped to account); every mutation also invalidates the account's `recurring` tag (the linked `Salary: {name}` recurring item is written by the DB layer); create/update/delete cascade-recompute salary-linked taxed incomes (`recomputeSalaryLinkedTaxedIncomes`, invalidating the `taxed-income` tag when rows changed) |
-| `investments.ts` | Investment accounts | `getInvestmentDetails` for the whole drawer, CRUD + contribution/withdrawal management (contribution writes also invalidate `user:{userId}:investments`, whose batch read embeds them) |
+| `investments.ts` | Investment accounts | `getInvestmentDetails` includes the latest opening amount and month alongside the starting valuation. CRUD + contribution/withdrawal management (contribution writes also invalidate `user:{userId}:investments`, whose batch read embeds them) |
 | `debts.ts` | Debts/liabilities | `getDebtDetails` includes rates, payments, the latest opening and a principal baseline computed across all debt snapshots. CRUD + reference rates + extra payments (child writes also invalidate `user:{userId}:debts`) |
 | `receivables.ts` | Receivables | CRUD, `getReceivableDetails` for the whole drawer, and repayment recording. Explicit blank text and zero expected payment clear optional values on edit. |
 | `taxed-income.ts` | Bonuses/holiday pay | CRUD (scoped to account) |

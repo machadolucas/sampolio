@@ -6,17 +6,17 @@ import { createReceivable, createRepayment, getReceivableDetails, updateReceivab
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
-import { getCashAccountDetails } from '@/lib/actions/accounts';
-import { getInvestmentDetails } from '@/lib/actions/investments';
-import { getDebtDetails } from '@/lib/actions/debts';
+import { getCashAccountDetails, updateAccount } from '@/lib/actions/accounts';
+import { getInvestmentDetails, updateInvestmentAccount } from '@/lib/actions/investments';
+import { getDebtDetails, updateDebt } from '@/lib/actions/debts';
 import { calculateDebtAmortization } from '@/lib/wealth-projection';
 import { createMockAccount, createMockDebt, createMockInvestment, createMockSnapshot, createMockReceivable } from '@/test/mocks';
 import type { ReceivableDetail } from '@/types';
 import { EntityListDrawer } from './entity-list-drawer';
 
-vi.mock('@/lib/actions/accounts', () => ({ getCashAccountDetails: vi.fn() }));
-vi.mock('@/lib/actions/debts', () => ({ getDebtDetails: vi.fn() }));
-vi.mock('@/lib/actions/investments', () => ({ getInvestmentDetails: vi.fn() }));
+vi.mock('@/lib/actions/accounts', () => ({ getCashAccountDetails: vi.fn(), updateAccount: vi.fn() }));
+vi.mock('@/lib/actions/debts', () => ({ getDebtDetails: vi.fn(), updateDebt: vi.fn() }));
+vi.mock('@/lib/actions/investments', () => ({ getInvestmentDetails: vi.fn(), updateInvestmentAccount: vi.fn() }));
 vi.mock('@/lib/wealth-projection', async importOriginal => {
     const actual = await importOriginal<typeof import('@/lib/wealth-projection')>();
     return { ...actual, calculateDebtAmortization: vi.fn(actual.calculateDebtAmortization) };
@@ -125,6 +125,24 @@ describe('receivables in EntityListDrawer', () => {
         })));
     });
 
+    it('refreshes a receivable balance and currency lock without losing an open name edit', async () => {
+        vi.mocked(getReceivableDetails).mockResolvedValueOnce({ success: true, data: [
+            { ...receivable, hasCheckIns: false, openingMonth: null, currentBalance: 1000 },
+        ] });
+        vi.mocked(updateReceivable).mockResolvedValue({ success: true });
+        render(renderDrawer());
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit Loan to Alex' }));
+        fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Shared deposit' } });
+        expect(screen.getByLabelText('Currency')).toBeEnabled();
+        await act(async () => notifyDataChanged());
+        await waitFor(() => expect(screen.getByLabelText('Currency')).toBeDisabled());
+        expect(screen.getByRole('dialog', { name: 'Edit Receivable' })).toHaveTextContent(
+            `${formatCurrency(500, 'EUR')} remaining · Based on the ${formatYearMonth(openingMonth)} check-in`,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        await waitFor(() => expect(updateReceivable).toHaveBeenCalledWith('loan', { name: 'Shared deposit' }));
+    });
+
     it('only offers to record a repayment for a started, active receivable', async () => {
         const futureMonth = addMonths(currentMonth, 1);
         vi.mocked(getReceivableDetails).mockResolvedValue({ success: true, data: [
@@ -190,6 +208,7 @@ describe('direct entity creation', () => {
 describe('scoped entity lists', () => {
     const cash = {
         ...createMockAccount({ id: 'cash', name: 'Everyday', startingBalance: 900 }),
+        latestSnapshotMonth: currentMonth,
         balance: { amount: 0, asOf: currentMonth, source: 'check-in' as const },
     };
     const list = (category: 'cash' | 'debts' | 'investments', editEntityId?: string) =>
@@ -227,10 +246,90 @@ describe('scoped entity lists', () => {
         expect(screen.queryByLabelText('Account Name')).not.toBeInTheDocument();
     });
 
+    it('saves only the rename when a new cash opening arrives while editing', async () => {
+        const original = {
+            ...cash, startingDate: startDate, latestSnapshotMonth: null,
+            balance: { amount: 900, asOf: startDate, source: 'starting' as const },
+        };
+        vi.mocked(getCashAccountDetails)
+            .mockResolvedValueOnce({ success: true, data: [original] })
+            .mockResolvedValue({ success: true, data: [{ ...cash, startingDate: startDate, startingBalance: 0 }] });
+        vi.mocked(updateAccount).mockResolvedValue({ success: true });
+        render(list('cash', cash.id));
+        fireEvent.change(await screen.findByLabelText('Account Name'), { target: { value: 'Shared bills' } });
+        expect(screen.getByLabelText('Starting Balance')).toBeEnabled();
+        await act(async () => notifyDataChanged());
+        await waitFor(() => expect(getCashAccountDetails).toHaveBeenCalledTimes(2));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        await waitFor(() => expect(updateAccount).toHaveBeenCalledWith(cash.id, { name: 'Shared bills' }));
+    });
+
+    it('keeps the edited cash amount visible until the user accepts a newer opening', async () => {
+        const original = {
+            ...cash, startingDate: startDate, latestSnapshotMonth: null,
+            balance: { amount: 900, asOf: startDate, source: 'starting' as const },
+        };
+        vi.mocked(getCashAccountDetails)
+            .mockResolvedValueOnce({ success: true, data: [original] })
+            .mockResolvedValue({ success: true, data: [{ ...cash, startingDate: startDate, startingBalance: 0 }] });
+        vi.mocked(updateAccount).mockResolvedValue({ success: true });
+        render(list('cash', cash.id));
+        fireEvent.change(await screen.findByLabelText('Account Name'), { target: { value: 'My bank' } });
+        changeNumber(screen.getByLabelText('Starting Balance'), '750');
+        await act(async () => notifyDataChanged());
+        const keep = await screen.findByRole('button', { name: 'Keep recorded balance' });
+        expect(screen.getByLabelText('Starting Balance')).toHaveDisplayValue(/750,00/);
+        expect(screen.getByLabelText('Currency')).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Keep the recorded balance');
+        expect(updateAccount).not.toHaveBeenCalled();
+        fireEvent.click(keep);
+        expect(screen.queryByLabelText('Starting Balance')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        await waitFor(() => expect(updateAccount).toHaveBeenCalledWith(cash.id, { name: 'My bank' }));
+    });
+
+    it('distinguishes a checked investment from its starting valuation and preserves untouched precision', async () => {
+        const fund = {
+            ...createMockInvestment({ id: 'fund', startingValuation: 1000.125, valuationDate: startDate,
+                currentValuation: 1300, annualGrowthRate: 4.125 }),
+            latestOpening: { yearMonth: openingMonth, actualBalance: 1300 }, contributions: [],
+        };
+        vi.mocked(getInvestmentDetails).mockResolvedValue({ success: true, data: [fund] });
+        vi.mocked(updateInvestmentAccount).mockResolvedValue({ success: true });
+        render(list('investments', fund.id));
+        fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Index fund' } });
+        for (const label of ['Expected Annual Growth Rate', 'Starting Valuation']) {
+            const field = screen.getByLabelText(label);
+            fireEvent.focus(field);
+            fireEvent.blur(field);
+        }
+        expect(screen.getByLabelText('Starting Valuation')).toHaveDisplayValue(/1\s?000,125/);
+        expect(screen.getByLabelText('Expected Annual Growth Rate')).toHaveDisplayValue('4,125');
+        expect(screen.getByText(/Latest check-in/)).toHaveTextContent(formatYearMonth(openingMonth));
+        expect(screen.getByLabelText('Currency')).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        await waitFor(() => expect(updateInvestmentAccount).toHaveBeenCalledWith('fund', { name: 'Index fund' }));
+    });
+
+    it('can rename a paid-off debt without sending a zero principal or changing any terms', async () => {
+        const debt = {
+            ...createMockDebt({ id: 'debt', name: 'Loan', initialPrincipal: 0, startDate }),
+            extraPayments: [], referenceRates: [], principalBase: 900,
+            latestSnapshot: createMockSnapshot({ entityType: 'debt', entityId: 'debt', yearMonth: currentMonth, actualBalance: 0 }),
+        };
+        vi.mocked(getDebtDetails).mockResolvedValue({ success: true, data: [debt] });
+        vi.mocked(updateDebt).mockResolvedValue({ success: true });
+        render(list('debts', 'debt'));
+        fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Paid loan' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        await waitFor(() => expect(updateDebt).toHaveBeenCalledWith('debt', { name: 'Paid loan' }));
+    });
+
     it('retries a searched investment and explains an unavailable hit after a successful read', async () => {
         vi.mocked(getInvestmentDetails).mockResolvedValueOnce({ success: false }).mockResolvedValueOnce({
             success: true,
-            data: [{ ...createMockInvestment({ name: 'Other portfolio', currentValuation: 0 }), contributions: [] }],
+            data: [{ ...createMockInvestment({ name: 'Other portfolio', currentValuation: 0 }), contributions: [], latestOpening: null }],
         });
         render(list('investments', 'missing'));
         const retry = await screen.findByRole('button', { name: 'Retry' });

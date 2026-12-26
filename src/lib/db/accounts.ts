@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type { FinancialAccount, CreateAccountRequest, UpdateAccountRequest } from '@/types';
 import { getMonthsBetween } from '@/lib/projection';
 import { isYearMonth } from '@/lib/safe-id';
+import { assertEditableBalanceHistory } from './edit-history';
 import { assertSafeId } from './encryption';
 import { getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
@@ -79,7 +80,8 @@ export async function updateAccount(
   updates: UpdateAccountRequest
 ): Promise<FinancialAccount | null> {
   return inTx(() => {
-    const account = getDoc<FinancialAccount>(finAccount, key(userId, accountId));
+    const accountKey = key(userId, accountId);
+    const account = getDoc<FinancialAccount>(finAccount, accountKey);
     if (!account) {
       return null;
     }
@@ -109,7 +111,13 @@ export async function updateAccount(
       validateHorizon(updatedAccount);
     }
 
-    putDoc(finAccount, key(userId, accountId), updatedAccount);
+    assertEditableBalanceHistory(accountKey, 'cash-account', {
+      currencyChanged: updatedAccount.currency !== account.currency,
+      startMonth: account.startingDate,
+      nextStartMonth: updatedAccount.startingDate,
+      balanceChanged: updatedAccount.startingBalance !== account.startingBalance,
+    });
+    putDoc(finAccount, accountKey, updatedAccount);
     return updatedAccount;
   });
 }

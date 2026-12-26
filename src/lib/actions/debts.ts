@@ -5,6 +5,7 @@ import { CURRENCY_VALUES } from '@/lib/constants';
 import { auth } from '@/lib/auth';
 import {
   createDebt as dbCreateDebt,
+  DebtScheduleError,
   updateDebt as dbUpdateDebt,
   deleteDebt as dbDeleteDebt,
   setReferenceRate as dbSetReferenceRate,
@@ -20,6 +21,9 @@ import {
 import { getDebtOriginalPrincipal } from '@/lib/debt-utils';
 import { latestSnapshotsByEntity, snapshotEntityKey } from '@/lib/latest-snapshots';
 import { updateTag } from '@/lib/cache-tags';
+import { clearNullsInPatch } from '@/lib/patch-utils';
+import { EditHistoryConflictError } from '@/lib/db/edit-history';
+import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
 import type { ApiResponse, Debt, DebtDetail, DebtReferenceRate, DebtExtraPayment, Deleted } from '@/types';
 
 const createDebtSchema = z.object({
@@ -28,7 +32,7 @@ const createDebtSchema = z.object({
   currency: z.enum(CURRENCY_VALUES),
   debtType: z.enum(['amortized', 'fixed-installment']),
   initialPrincipal: z.number().positive('Initial principal must be positive'),
-  startDate: z.string().regex(/^\d{4}-\d{2}$/, 'Invalid date format (YYYY-MM)'),
+  startDate: yearMonthSchema,
   // Amortized loan fields
   interestModelType: z.enum(['none', 'fixed', 'variable']).optional(),
   fixedInterestRate: z.number().min(0).max(100).optional(),
@@ -43,6 +47,7 @@ const createDebtSchema = z.object({
 });
 
 const updateDebtSchema = createDebtSchema.partial().extend({
+  description: z.string().nullish(),
   isArchived: z.boolean().optional(),
   remainingInstallments: z.number().int().min(0).optional(),
 });
@@ -114,6 +119,7 @@ export async function createDebt(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof DebtScheduleError) return { success: false, error: error.message };
     console.error('Create debt error:', error);
     return { success: false, error: 'Failed to create debt' };
   }
@@ -129,7 +135,8 @@ export async function updateDebt(
       return { success: false, error: 'Unauthorized' };
     }
 
-    const validated = updateDebtSchema.parse(data);
+    idSchema.parse(debtId);
+    const validated = clearNullsInPatch(updateDebtSchema.parse(data), ['description']);
     const debt = await dbUpdateDebt(session.user.id, debtId, validated);
 
     if (!debt) {
@@ -142,6 +149,7 @@ export async function updateDebt(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof EditHistoryConflictError || error instanceof DebtScheduleError) return { success: false, error: error.message };
     console.error('Update debt error:', error);
     return { success: false, error: 'Failed to update debt' };
   }

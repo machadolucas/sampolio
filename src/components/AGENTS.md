@@ -152,7 +152,7 @@ Rule: a shared component that calls a mutating server action announces success i
 after its cache barrier (`docs/architecture.md` §13). Return the refetch promise
 from subscriptions so changes during a read queue another round. Guard initial
 and manually triggered reads against stale responses; preserve loaded content
-and form drafts. `EntityListDrawer` refreshes the list underneath the form and keeps the row captured at edit time in the form.
+and form drafts. `EntityListDrawer` refreshes the list and read-only balance sources while retaining the row captured at edit time. The four parent forms use `src/lib/entity-edit-patches.ts` to submit only changes from that row. Keep saved precision on blur (`editDecimals`) and use explicit clears for optional fields.
 
 `CheckinNotifier` in the same layout uses the shared session and opts into
 foreground checks only for accounts with reminders and browser notifications

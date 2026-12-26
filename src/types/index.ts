@@ -152,6 +152,7 @@ export interface CashBalance {
 
 export interface CashAccountDetail extends FinancialAccount {
   balance: CashBalance;
+  latestSnapshotMonth: YearMonth | null;
 }
 
 export interface RecurringItem {
@@ -585,6 +586,7 @@ export interface InvestmentAccount {
 
 export interface InvestmentDetail extends InvestmentAccount {
   contributions: InvestmentContribution[];
+  latestOpening: Pick<BalanceSnapshot, 'yearMonth' | 'actualBalance'> | null;
 }
 
 export interface InvestmentContribution {

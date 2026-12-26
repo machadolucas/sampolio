@@ -8,6 +8,7 @@ import type {
   CreateInvestmentContributionRequest,
   UpdateInvestmentContributionRequest,
 } from '@/types';
+import { assertEditableBalanceHistory } from './edit-history';
 import { assertSafeId } from './encryption';
 import { getDoc, inTx, listDocs, listRows, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
@@ -134,7 +135,8 @@ export async function updateInvestmentAccount(
   updates: UpdateInvestmentAccountRequest
 ): Promise<InvestmentAccount | null> {
   return inTx(() => {
-    const investment = getDoc<InvestmentAccount>(investmentTable, investmentKey(userId, investmentId));
+    const key = investmentKey(userId, investmentId);
+    const investment = getDoc<InvestmentAccount>(investmentTable, key);
     if (!investment) {
       return null;
     }
@@ -145,7 +147,12 @@ export async function updateInvestmentAccount(
       updatedAt: new Date().toISOString(),
     };
 
-    putDoc(investmentTable, investmentKey(userId, investmentId), updatedInvestment);
+    assertEditableBalanceHistory(key, 'investment', {
+      currencyChanged: updatedInvestment.currency !== investment.currency,
+      startMonth: investment.valuationDate,
+      nextStartMonth: updatedInvestment.valuationDate,
+    });
+    putDoc(investmentTable, key, updatedInvestment);
     return updatedInvestment;
   });
 }

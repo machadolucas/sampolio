@@ -167,6 +167,11 @@ the cache key and include the reconciliation and receivables tags. In `receivabl
 the write transaction. Changing currency with recorded history or moving the start
 past a repayment or check-in is rejected by `updateReceivable`.
 
+Cash, debt and investment update transactions call `assertEditableBalanceHistory` in
+`edit-history.ts` before writing. It checks user, entity type and ID against the
+current snapshots only when currency, start month or an opening amount needs
+validation. `EditHistoryConflictError` carries a user-facing correction.
+
 A reader that background work reaches (projections, spending) is exported through
 `backgroundSafe(cachedFn, directFn)` (`read-mode.ts`): `'use cache'` throws outside a request, so
 inside `withoutCache()` it reads the database directly.

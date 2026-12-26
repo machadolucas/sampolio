@@ -1,5 +1,21 @@
 import type { BalanceSnapshot, Debt, DebtAmortizationRow, YearMonth } from '@/types';
 
+type RepaymentSchedule = Pick<Debt, 'debtType' | 'monthlyPayment' | 'installmentAmount' | 'totalInstallments'>;
+
+/** Require complete schedules on creation and changes, while leaving metadata
+ * edits available for historical debts with missing payment terms. */
+export function debtScheduleError(next: RepaymentSchedule, previous?: Debt | null): string | null {
+  const sameType = next.debtType === previous?.debtType;
+  if (next.debtType === 'amortized') {
+    if (sameType && (next.monthlyPayment ?? 0) === (previous.monthlyPayment ?? 0)) return null;
+    return (next.monthlyPayment ?? 0) > 0 ? null : 'Enter a monthly payment greater than zero.';
+  }
+  if (sameType && (next.installmentAmount ?? 0) === (previous.installmentAmount ?? 0)
+    && (next.totalInstallments ?? 0) === (previous.totalInstallments ?? 0)) return null;
+  return (next.installmentAmount ?? 0) > 0 && Number.isInteger(next.totalInstallments) && (next.totalInstallments ?? 0) > 0
+    ? null : 'Enter a positive installment amount and a whole number of installments.';
+}
+
 export interface DebtPayoffInfo {
   percentPaid: number; // 0-100
   amountPaid: number;

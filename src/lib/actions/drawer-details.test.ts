@@ -35,12 +35,12 @@ it('returns active and archived cash rows with their actual balance provenance',
   const archived = createMockAccount({ id: 'old', isArchived: true, startingBalance: 42 });
   h.accounts.mockResolvedValue([account, archived]);
   h.latest.mockResolvedValue({
-    'cash-account:cash': createMockSnapshot({ actualBalance: 0, source: 'bank-sync', balanceAsOf: '2026-02-04' }),
+    'cash-account:cash': createMockSnapshot({ yearMonth: '2026-02', actualBalance: 0, source: 'bank-sync', balanceAsOf: '2026-02-04' }),
     'debt:old': createMockSnapshot({ entityType: 'debt', actualBalance: -820 }),
   });
   expect(await getCashAccountDetails()).toEqual({ success: true, data: [
-    { ...account, balance: { amount: 0, source: 'bank', asOf: '2026-02-04' } },
-    { ...archived, balance: { amount: 42, source: 'starting', asOf: archived.startingDate } },
+    { ...account, latestSnapshotMonth: '2026-02', balance: { amount: 0, source: 'bank', asOf: '2026-02-04' } },
+    { ...archived, latestSnapshotMonth: null, balance: { amount: 42, source: 'starting', asOf: archived.startingDate } },
   ] });
   expect(h.auth).toHaveBeenCalledOnce();
   expect(h.accounts).toHaveBeenCalledExactlyOnceWith('alex');
@@ -50,11 +50,19 @@ it('returns active and archived cash rows with their actual balance provenance',
 
 it('reads investments including inactive contributions without unrelated data', async () => {
   const rows = [
-    { ...createMockInvestment({ currentValuation: 0 }), contributions: [createMockContribution({ isActive: false })] },
-    { ...createMockInvestment({ isArchived: true }), contributions: [] },
+    { ...createMockInvestment({ id: 'fund', currentValuation: 0 }), contributions: [createMockContribution({ isActive: false })] },
+    { ...createMockInvestment({ id: 'archived', isArchived: true }), contributions: [] },
   ];
   h.investments.mockResolvedValue(rows);
-  expect(await getInvestmentDetails()).toEqual({ success: true, data: rows });
+  h.latest.mockResolvedValue({
+    'investment:fund': createMockSnapshot({ entityType: 'investment', yearMonth: '2026-04', actualBalance: 0 }),
+    'debt:archived': createMockSnapshot({ entityType: 'debt', actualBalance: -820 }),
+  });
+  expect(await getInvestmentDetails()).toEqual({ success: true, data: [
+    { ...rows[0], latestOpening: { yearMonth: '2026-04', actualBalance: 0 } },
+    { ...rows[1], latestOpening: null },
+  ] });
+  expect(h.latest).toHaveBeenCalledExactlyOnceWith('alex');
   expect(h.auth).toHaveBeenCalledOnce();
   expect(h.investments).toHaveBeenCalledExactlyOnceWith('alex');
   expect(h.debts).not.toHaveBeenCalled();

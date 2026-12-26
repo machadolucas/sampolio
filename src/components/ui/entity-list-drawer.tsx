@@ -21,8 +21,9 @@ import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { MdAccountBalanceWallet, MdBarChart, MdGroup, MdCreditCard, MdAdd, MdCheck, MdDelete, MdInfo, MdVisibility, MdVisibilityOff } from 'react-icons/md';
 import { formatCurrency, formatDate, formatYearMonth, formatRate, LOCALE, CURRENCIES, FREQUENCIES, PLANNING_HORIZONS } from '@/lib/constants';
 import { getCurrentYearMonth, addMonths, resolveAnchor } from '@/lib/projection';
+import { cashEditPatch, debtEditPatch, investmentEditPatch, receivableEditPatch } from '@/lib/entity-edit-patches';
 import { isYearMonth } from '@/lib/safe-id';
-import { getDebtPayoffInfo } from '@/lib/debt-utils';
+import { debtScheduleError, getDebtPayoffInfo } from '@/lib/debt-utils';
 import { calculateDebtAmortization } from '@/lib/wealth-projection';
 import { DebtProgressCard, displayPaidPercent } from '@/components/ui/debt-progress-card';
 import { useAppContext } from '@/components/layout/app-layout';
@@ -70,10 +71,8 @@ import type {
     CashAccountDetail,
     InvestmentDetail,
     FinancialAccount,
-    InvestmentAccount,
     InvestmentContribution,
     ReceivableDetail,
-    Debt,
     DebtDetail,
     Currency,
     Frequency,
@@ -109,6 +108,43 @@ type FormCallbacks = {
     onCancel: () => void;
 };
 
+// NumberField reparses its formatted text on blur. Preserve extra decimal
+// places from imports or bank data even when the user simply tabs through.
+function editDecimals(stored?: number, usual = 2) {
+    return stored != null && Number(stored.toFixed(usual)) !== stored ? 20 : usual;
+}
+
+function CurrencyField({ value, onChange, recorded }: {
+    value: Currency; onChange: (currency: Currency) => void; recorded?: Currency;
+}) {
+    const id = useId();
+    return (
+        <div className="flex flex-col gap-1">
+            <label htmlFor={id} className="font-medium text-sm">Currency</label>
+            <Dropdown inputId={id} value={value} onChange={(e) => { if (e.value !== null) onChange(e.value); }}
+                options={CURRENCIES} optionLabel="label" optionValue="value" disabled={!!recorded && value === recorded} />
+            {recorded && (value === recorded
+                ? <HelpTip text="Recorded balances use this currency." />
+                : <p role="alert" className="text-sm text-destructive">A balance was recorded in {recorded}. Select {recorded} to keep your other edits.</p>)}
+        </div>
+    );
+}
+
+function RecordedBalance({ label, hint, onKeep }: { label: string; hint: string; onKeep?: () => void }) {
+    return (
+        <div className="rounded-lg border border-border p-3 text-sm [overflow-wrap:anywhere]" aria-live="polite">
+            <p className="font-medium">{label}</p>
+            <p className="mt-1 text-muted-foreground">{hint}</p>
+            {onKeep && (
+                <>
+                    <p className="mt-2">A balance was recorded while you were editing. Keep it to save your other changes.</p>
+                    <Button type="button" className="mt-2" label="Keep recorded balance" outlined onClick={onKeep} />
+                </>
+            )}
+        </div>
+    );
+}
+
 // The localized fields commit on blur. useFormSubmit dispatches on the next
 // tick, so two submissions can be queued before disabled controls repaint.
 function useEntitySave({ isSaving, onSavingChange, onSave }: Omit<FormCallbacks, 'onCancel'>) {
@@ -141,11 +177,11 @@ function useEntitySave({ isSaving, onSavingChange, onSave }: Omit<FormCallbacks,
     return { error, setError, save };
 }
 
-function AccountForm({ account, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { account: FinancialAccount | null }) {
+function AccountForm({ account, current = account, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { account: CashAccountDetail | null; current?: CashAccountDetail | null }) {
     const uid = useId();
     const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [name, setName] = useState(account?.name || '');
-    const [currency, setCurrency] = useState(account?.currency || 'EUR');
+    const [currency, setCurrency] = useState<Currency>(account?.currency || 'EUR');
     const [startingBalance, setStartingBalance] = useState(account?.startingBalance || 0);
     const [startingDate, setStartingDate] = useState(account?.startingDate || getCurrentYearMonth());
     const [planningHorizonMonths, setPlanningHorizonMonths] = useState(account?.customEndDate ? -1 : account?.planningHorizonMonths ?? 36);
@@ -153,17 +189,20 @@ function AccountForm({ account, isSaving, onSavingChange, onSave, onCancel }: Fo
     // Hidden by default — the start month is auto-managed. Only auto-expand for an
     // existing account whose start month isn't the current month (e.g. backfilled history).
     const [showAdvanced, setShowAdvanced] = useState(!!account && account.startingDate !== getCurrentYearMonth());
+    const anchored = current?.latestSnapshotMonth && current.latestSnapshotMonth >= current.startingDate;
+    const balanceConflict = anchored && account && startingBalance !== account.startingBalance;
 
     const handleSubmit = async () => {
         if (isSaving) return;
         if (!name.trim()) { setError('Account name is required.'); return; }
+        if (balanceConflict) { setError('Keep the recorded balance before saving.'); return; }
         if (!isYearMonth(startingDate)) { setError('Choose a history start month.'); return; }
         if (planningHorizonMonths === -1 && (!isYearMonth(customEndDate) || customEndDate < startingDate)) {
             setError('Choose an end month on or after the history start month.');
             return;
         }
         const payload = {
-            name: name.trim(), currency: currency as Currency, startingBalance, startingDate,
+            name: name.trim(), currency, startingBalance, startingDate,
             // Older backups can carry both a rolling duration and a custom date.
             planningHorizonMonths: planningHorizonMonths === -1 && account?.customEndDate === customEndDate
                 ? account.planningHorizonMonths : planningHorizonMonths,
@@ -172,7 +211,7 @@ function AccountForm({ account, isSaving, onSavingChange, onSave, onCancel }: Fo
         // On update a switch away from a custom end date sends `null` so it is
         // cleared (an `undefined` key is dropped in transit and kept as-is).
         await save(() => account
-            ? updateAccount(account.id, { ...payload, customEndDate: payload.customEndDate ?? null })
+            ? updateAccount(account.id, cashEditPatch(account, payload))
             : createAccount(payload), account ? 'Account updated successfully' : 'Account created successfully');
     };
 
@@ -181,7 +220,7 @@ function AccountForm({ account, isSaving, onSavingChange, onSave, onCancel }: Fo
 
     return (
         <form className="space-y-4" onSubmit={onFormSubmit} noValidate>
-            <Message severity="info" text="A cash account represents a bank account or wallet. It's the starting point for tracking your income, expenses, and balance projections." className="w-full" />
+            {!account && <Message severity="info" text="Track a bank account or wallet and project its balance over time." className="w-full" />}
             {error && <Message severity="error" text={error} className="w-full" />}
 
             <div className="flex flex-col gap-1">
@@ -190,17 +229,19 @@ function AccountForm({ account, isSaving, onSavingChange, onSave, onCancel }: Fo
                 <HelpTip text="Give your account a memorable name to easily identify it." />
             </div>
 
-            <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-currency`} className="font-medium text-sm">Currency</label>
-                <Dropdown inputId={`${uid}-currency`} value={currency} onChange={(e) => { if (e.value !== null) setCurrency(e.value); }} options={CURRENCIES} optionLabel="label" optionValue="value" placeholder="Select currency" />
-                <HelpTip text="The currency used for all amounts in this account." />
-            </div>
+            <CurrencyField value={currency} onChange={setCurrency} recorded={current?.latestSnapshotMonth ? current.currency : undefined} />
 
-            <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-starting-balance`} className="font-medium text-sm">Starting Balance</label>
-                <InputNumber inputId={`${uid}-starting-balance`} value={startingBalance} onValueChange={(e) => setStartingBalance(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Current account balance" />
-                <HelpTip text="Your current account balance. Projections are calculated from this amount." />
-            </div>
+            {anchored && current && <RecordedBalance label={cashSubtitle(current, current.balance)}
+                hint={current.balance.source === 'bank' ? 'Bank sync updates this balance. A manual check-in applies until the next sync.' : 'Use Monthly check-in to update the opening balance.'}
+                onKeep={balanceConflict ? () => { setStartingBalance(account.startingBalance); setError(''); } : undefined} />}
+            {(!anchored || balanceConflict) && (
+                <div className="flex flex-col gap-1">
+                    <label htmlFor={`${uid}-starting-balance`} className="font-medium text-sm">Starting Balance</label>
+                    <InputNumber inputId={`${uid}-starting-balance`} value={startingBalance} onValueChange={(e) => setStartingBalance(e.value || 0)}
+                        maxFractionDigits={editDecimals(account?.startingBalance)} mode="currency" currency={currency} locale="fi-FI" placeholder="Opening balance" />
+                    <HelpTip text="The opening balance for the history start month. A later check-in or bank sync updates the forecast." />
+                </div>
+            )}
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-planning-horizon`} className="font-medium text-sm">Planning Horizon</label>
@@ -236,7 +277,7 @@ function AccountForm({ account, isSaving, onSavingChange, onSave, onCancel }: Fo
     );
 }
 
-function InvestmentForm({ investment, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { investment: InvestmentAccount | null }) {
+function InvestmentForm({ investment, current = investment, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { investment: InvestmentDetail | null; current?: InvestmentDetail | null }) {
     const uid = useId();
     const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [name, setName] = useState(investment?.name || '');
@@ -249,9 +290,9 @@ function InvestmentForm({ investment, isSaving, onSavingChange, onSave, onCancel
     const handleSubmit = async () => {
         if (isSaving) return;
         if (!name.trim()) { setError('Investment name is required.'); return; }
-        const payload = { name, description: description || undefined, currency, startingValuation, valuationDate, annualGrowthRate };
+        const payload = { name: name.trim(), description: description || undefined, currency, startingValuation, valuationDate, annualGrowthRate };
         await save(() => investment
-            ? updateInvestmentAccount(investment.id, { ...payload, description: payload.description ?? null })
+            ? updateInvestmentAccount(investment.id, investmentEditPatch(investment, payload))
             : createInvestmentAccount(payload), investment ? 'Investment updated successfully' : 'Investment created successfully');
     };
 
@@ -260,7 +301,7 @@ function InvestmentForm({ investment, isSaving, onSavingChange, onSave, onCancel
 
     return (
         <form className="space-y-4" onSubmit={onFormSubmit} noValidate>
-            <Message severity="info" text="Track an investment such as stocks, ETFs, or a retirement fund. Set the expected annual growth rate and the app will project its future value." className="w-full" />
+            {!investment && <Message severity="info" text="Set a starting value and growth rate to project the future value of your investment." className="w-full" />}
             {error && <Message severity="error" text={error} className="w-full" />}
 
             <div className="flex flex-col gap-1">
@@ -274,25 +315,31 @@ function InvestmentForm({ investment, isSaving, onSavingChange, onSave, onCancel
                 <InputTextarea id={`${uid}-description-optional`} placeholder="Additional notes about this investment" value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
             </div>
 
+            <CurrencyField value={currency} onChange={setCurrency} recorded={current?.latestOpening ? current.currency : undefined} />
+
+            {current?.latestOpening && (
+                <RecordedBalance
+                    label={`Latest check-in · ${formatYearMonth(current.latestOpening.yearMonth)} · ${formatCurrency(current.latestOpening.actualBalance, current.currency)}`}
+                    hint={current.latestOpening.yearMonth >= current.valuationDate
+                        ? 'The forecast starts from this opening. Use Monthly check-in to update it.'
+                        : 'This check-in predates the starting valuation, so the forecast uses the starting valuation.'}
+                />
+            )}
+
             <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-currency`} className="font-medium text-sm">Currency</label>
-                <Dropdown inputId={`${uid}-currency`} value={currency} onChange={(e) => { if (e.value !== null) setCurrency(e.value); }} options={CURRENCIES} optionLabel="label" optionValue="value" />
+                <label htmlFor={`${uid}-current-valuation`} className="font-medium text-sm">{investment ? 'Starting Valuation' : 'Current Valuation'}</label>
+                <InputNumber inputId={`${uid}-current-valuation`} value={startingValuation} maxFractionDigits={editDecimals(investment?.startingValuation)} onValueChange={(e) => setStartingValuation(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Value at the start" />
+                <HelpTip text="The value at the start of the selected month." />
             </div>
 
             <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-current-valuation`} className="font-medium text-sm">Current Valuation</label>
-                <InputNumber inputId={`${uid}-current-valuation`} value={startingValuation} onValueChange={(e) => setStartingValuation(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Current total value" />
-                <HelpTip text="The current market value of this investment." />
-            </div>
-
-            <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-valuation-date`} className="font-medium text-sm">Valuation Date</label>
-                <MonthPicker inputId={`${uid}-valuation-date`} value={valuationDate} onChange={setValuationDate} placeholder="When was this valued?" helpText="The month when the valuation was last updated." />
+                <label htmlFor={`${uid}-valuation-date`} className="font-medium text-sm">Starting Month</label>
+                <MonthPicker inputId={`${uid}-valuation-date`} value={valuationDate} onChange={setValuationDate} placeholder="When was this valued?" helpText="The month this investment history begins." />
             </div>
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-expected-annual-growth`} className="font-medium text-sm">Expected Annual Growth Rate</label>
-                <InputNumber inputId={`${uid}-expected-annual-growth`} value={annualGrowthRate} onValueChange={(e) => setAnnualGrowthRate(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={2} placeholder="e.g., 7" />
+                <InputNumber inputId={`${uid}-expected-annual-growth`} value={annualGrowthRate} onValueChange={(e) => setAnnualGrowthRate(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={editDecimals(investment?.annualGrowthRate, 3)} placeholder="e.g., 7" />
                 <HelpTip text="Use 0% to see how contributions and withdrawals alone affect your balance." />
             </div>
 
@@ -452,7 +499,7 @@ function describeReceivableBalance(receivable: ReceivableDetail, currentMonth: s
         : `${remaining} · Based on the original amount and recorded repayments`;
 }
 
-function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { receivable: ReceivableDetail | null }) {
+function ReceivableForm({ receivable, current = receivable, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { receivable: ReceivableDetail | null; current?: ReceivableDetail | null }) {
     const uid = useId();
     const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [name, setName] = useState(receivable?.name || '');
@@ -464,7 +511,7 @@ function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel
     const [annualInterestRate, setAnnualInterestRate] = useState(receivable?.annualInterestRate ?? null);
     const [expectedMonthlyRepayment, setExpectedMonthlyRepayment] = useState(receivable?.expectedMonthlyRepayment ?? null);
     const [note, setNote] = useState(receivable?.note || '');
-    const currencyLocked = !!receivable && (receivable.hasCheckIns || receivable.repayments.length > 0);
+    const currencyLocked = !!current && (current.hasCheckIns || current.repayments.length > 0);
 
     const handleSubmit = async () => {
         if (isSaving) return;
@@ -476,7 +523,7 @@ function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel
             annualInterestRate: hasInterest ? annualInterestRate ?? 0 : 0,
             expectedMonthlyRepayment: expectedMonthlyRepayment ?? 0,
         };
-        await save(() => receivable ? updateReceivable(receivable.id, payload) : createReceivable(payload), receivable ? 'Receivable updated' : 'Receivable added');
+        await save(() => receivable ? updateReceivable(receivable.id, receivableEditPatch(receivable, payload)) : createReceivable(payload), receivable ? 'Receivable updated' : 'Receivable added');
     };
 
     useDialogDraft({ name, description, currency, initialPrincipal, startDate, hasInterest, annualInterestRate, expectedMonthlyRepayment, note });
@@ -484,8 +531,8 @@ function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel
 
     return (
         <form className="space-y-4" onSubmit={onFormSubmit} noValidate>
-            {receivable ? (
-                <p className="text-sm text-muted-foreground">{describeReceivableBalance(receivable, getCurrentYearMonth())}</p>
+            {current ? (
+                <p className="text-sm text-muted-foreground">{describeReceivableBalance(current, getCurrentYearMonth())}</p>
             ) : (
                 <p className="text-sm text-muted-foreground">Track money you expect to get back, such as a loan to a friend or a rental deposit.</p>
             )}
@@ -502,15 +549,11 @@ function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel
                 <InputTextarea id={`${uid}-description-optional`} placeholder="Additional details or notes" value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
             </div>
 
-            <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-currency`} className="font-medium text-sm">Currency</label>
-                <Dropdown inputId={`${uid}-currency`} value={currency} onChange={(e) => { if (e.value !== null) setCurrency(e.value); }} options={CURRENCIES} optionLabel="label" optionValue="value" disabled={currencyLocked} />
-                {currencyLocked && <HelpTip text="Recorded repayments and check-ins use this currency." />}
-            </div>
+            <CurrencyField value={currency} onChange={setCurrency} recorded={currencyLocked ? current?.currency : undefined} />
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-initial-principal`} className="font-medium text-sm">Original amount owed</label>
-                <InputNumber inputId={`${uid}-initial-principal`} value={initialPrincipal} onValueChange={(e) => setInitialPrincipal(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Total amount owed to you" />
+                <InputNumber inputId={`${uid}-initial-principal`} value={initialPrincipal} maxFractionDigits={editDecimals(receivable?.initialPrincipal)} onValueChange={(e) => setInitialPrincipal(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Total amount owed to you" />
                 <HelpTip text="The total original amount that was lent or is owed to you." />
             </div>
 
@@ -528,14 +571,14 @@ function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel
             {hasInterest && (
                 <div className="flex flex-col gap-1">
                     <label htmlFor={`${uid}-annual-interest-rate`} className="font-medium text-sm">Annual Interest Rate</label>
-                    <InputNumber inputId={`${uid}-annual-interest-rate`} value={annualInterestRate} onValueChange={(e) => setAnnualInterestRate(e.value ?? null)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={3} placeholder="e.g., 5" />
+                    <InputNumber inputId={`${uid}-annual-interest-rate`} value={annualInterestRate} onValueChange={(e) => setAnnualInterestRate(e.value ?? null)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={editDecimals(receivable?.annualInterestRate, 3)} placeholder="e.g., 5" />
                     <HelpTip text="The yearly interest rate applied to the outstanding balance." />
                 </div>
             )}
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-expected-monthly-repayment`} className="font-medium text-sm">Expected Monthly Repayment</label>
-                <InputNumber inputId={`${uid}-expected-monthly-repayment`} value={expectedMonthlyRepayment} onValueChange={(e) => setExpectedMonthlyRepayment(e.value ?? null)} mode="currency" currency={currency} locale="fi-FI" placeholder="How much do you expect per month?" />
+                <InputNumber inputId={`${uid}-expected-monthly-repayment`} value={expectedMonthlyRepayment} maxFractionDigits={editDecimals(receivable?.expectedMonthlyRepayment)} onValueChange={(e) => setExpectedMonthlyRepayment(e.value ?? null)} mode="currency" currency={currency} locale="fi-FI" placeholder="How much do you expect per month?" />
                 <HelpTip text="Expected repayments reduce the amount owed in the forecast. Add expected deposits in Cashflow to include them in your cash forecast." />
             </div>
 
@@ -617,7 +660,7 @@ const INTEREST_MODELS = [
     { label: 'Variable Rate', value: 'variable' },
 ];
 
-function DebtForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { debt: Debt | null }) {
+function DebtForm({ debt, current = debt, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { debt: DebtDetail | null; current?: DebtDetail | null }) {
     const uid = useId();
     const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [name, setName] = useState(debt?.name || '');
@@ -632,20 +675,25 @@ function DebtForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCall
     const [monthlyPayment, setMonthlyPayment] = useState(debt?.monthlyPayment || 0);
     const [installmentAmount, setInstallmentAmount] = useState(debt?.installmentAmount || 0);
     const [totalInstallments, setTotalInstallments] = useState(debt?.totalInstallments || 0);
+    const opening = current?.latestSnapshot && current.latestSnapshot.yearMonth >= current.startDate ? current.latestSnapshot : null;
+    const balanceConflict = opening && debt && initialPrincipal !== debt.initialPrincipal;
 
     const handleSubmit = async () => {
         if (isSaving) return;
         if (!name.trim()) { setError('Debt name is required.'); return; }
+        if (balanceConflict) { setError('Keep the recorded balance before saving.'); return; }
+        const scheduleError = debtScheduleError({ debtType, monthlyPayment, installmentAmount, totalInstallments }, debt);
+        if (scheduleError) { setError(scheduleError); return; }
         const payload = {
-            name, description: description || undefined, currency, debtType, initialPrincipal, startDate,
+            name: name.trim(), description: description || undefined, currency, debtType, initialPrincipal, startDate,
             interestModelType: debtType === 'amortized' ? interestModelType : undefined,
-            fixedInterestRate: interestModelType === 'fixed' ? fixedInterestRate : undefined,
-            referenceRateMargin: interestModelType === 'variable' ? referenceRateMargin : undefined,
+            fixedInterestRate: debtType === 'amortized' && interestModelType === 'fixed' ? fixedInterestRate : undefined,
+            referenceRateMargin: debtType === 'amortized' && interestModelType === 'variable' ? referenceRateMargin : undefined,
             monthlyPayment: debtType === 'amortized' ? monthlyPayment || undefined : undefined,
             installmentAmount: debtType === 'fixed-installment' ? installmentAmount || undefined : undefined,
             totalInstallments: debtType === 'fixed-installment' ? totalInstallments || undefined : undefined,
         };
-        await save(() => debt ? updateDebt(debt.id, payload) : createDebt(payload), debt ? 'Debt updated successfully' : 'Debt created successfully');
+        await save(() => debt ? updateDebt(debt.id, debtEditPatch(debt, payload)) : createDebt(payload), debt ? 'Debt updated successfully' : 'Debt created successfully');
     };
 
     useDialogDraft({ name, description, currency, debtType, initialPrincipal, startDate, interestModelType, fixedInterestRate, referenceRateMargin, monthlyPayment, installmentAmount, totalInstallments });
@@ -653,7 +701,7 @@ function DebtForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCall
 
     return (
         <form className="space-y-4" onSubmit={onFormSubmit} noValidate>
-            <Message severity="info" text="Track a debt like a mortgage, car loan, or personal loan. The app will project how the balance decreases over time as you make payments." className="w-full" />
+            {!debt && <Message severity="info" text="Enter the loan balance and repayment terms to project how much you will owe each month." className="w-full" />}
             {error && <Message severity="error" text={error} className="w-full" />}
 
             <div className="flex flex-col gap-1">
@@ -667,10 +715,7 @@ function DebtForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCall
                 <InputTextarea id={`${uid}-description-optional`} placeholder="Additional notes about this debt" value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
             </div>
 
-            <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-currency`} className="font-medium text-sm">Currency</label>
-                <Dropdown inputId={`${uid}-currency`} value={currency} onChange={(e) => { if (e.value !== null) setCurrency(e.value); }} options={CURRENCIES} optionLabel="label" optionValue="value" />
-            </div>
+            <CurrencyField value={currency} onChange={setCurrency} recorded={current?.latestSnapshot ? current.currency : undefined} />
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-debt-type`} className="font-medium text-sm">Debt Type</label>
@@ -680,11 +725,18 @@ function DebtForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCall
                     : 'A fixed installment debt is repaid in equal payments of a set amount, without interest calculations. Common for buy-now-pay-later or interest-free plans.'} />
             </div>
 
-            <div className="flex flex-col gap-1">
-                <label htmlFor={`${uid}-initial-principal`} className="font-medium text-sm">Initial Principal</label>
-                <InputNumber inputId={`${uid}-initial-principal`} value={initialPrincipal} onValueChange={(e) => setInitialPrincipal(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Total amount borrowed" />
-                <HelpTip text="The total amount originally borrowed or currently owed." />
-            </div>
+            {opening && current && <RecordedBalance
+                label={`Latest check-in · ${formatYearMonth(opening.yearMonth)} · ${formatCurrency(Math.abs(opening.actualBalance), current.currency)}`}
+                hint="Use Monthly check-in to update the outstanding principal."
+                onKeep={balanceConflict ? () => { setInitialPrincipal(debt.initialPrincipal); setError(''); } : undefined} />}
+            {(!opening || balanceConflict) && (
+                <div className="flex flex-col gap-1">
+                    <label htmlFor={`${uid}-initial-principal`} className="font-medium text-sm">Initial Principal</label>
+                    <InputNumber inputId={`${uid}-initial-principal`} value={initialPrincipal} maxFractionDigits={editDecimals(debt?.initialPrincipal)}
+                        onValueChange={(e) => setInitialPrincipal(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Balance at the start" />
+                    <HelpTip text="The amount owed at the start of the selected month, before any payments." />
+                </div>
+            )}
 
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-start-date`} className="font-medium text-sm">Start Date</label>
@@ -701,20 +753,20 @@ function DebtForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCall
                     {interestModelType === 'fixed' && (
                         <div className="flex flex-col gap-1">
                             <label htmlFor={`${uid}-fixed-interest-rate`} className="font-medium text-sm">Fixed Interest Rate</label>
-                            <InputNumber inputId={`${uid}-fixed-interest-rate`} value={fixedInterestRate} onValueChange={(e) => setFixedInterestRate(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={3} placeholder="e.g. 3,5" />
+                            <InputNumber inputId={`${uid}-fixed-interest-rate`} value={fixedInterestRate} onValueChange={(e) => setFixedInterestRate(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={editDecimals(debt?.fixedInterestRate, 3)} placeholder="e.g. 3,5" />
                             <HelpTip text="The annual interest rate. E.g., 3.5% means you pay 3.5% of remaining balance per year." />
                         </div>
                     )}
                     {interestModelType === 'variable' && (
                         <div className="flex flex-col gap-1">
                             <label htmlFor={`${uid}-reference-rate-margin`} className="font-medium text-sm">Reference Rate Margin</label>
-                            <InputNumber inputId={`${uid}-reference-rate-margin`} value={referenceRateMargin} onValueChange={(e) => setReferenceRateMargin(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={3} placeholder="e.g. 1,5" />
+                            <InputNumber inputId={`${uid}-reference-rate-margin`} value={referenceRateMargin} onValueChange={(e) => setReferenceRateMargin(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={editDecimals(debt?.referenceRateMargin, 3)} placeholder="e.g. 1,5" />
                             <HelpTip text="The margin added on top of the reference rate (e.g., Euribor + this margin = your actual rate). Set reference rates per month in the expanded details." />
                         </div>
                     )}
                     <div className="flex flex-col gap-1">
                         <label htmlFor={`${uid}-monthly-payment`} className="font-medium text-sm">Monthly Payment</label>
-                        <InputNumber inputId={`${uid}-monthly-payment`} value={monthlyPayment} onValueChange={(e) => setMonthlyPayment(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Regular monthly payment" />
+                        <InputNumber inputId={`${uid}-monthly-payment`} value={monthlyPayment} maxFractionDigits={editDecimals(debt?.monthlyPayment)} onValueChange={(e) => setMonthlyPayment(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Regular monthly payment" />
                         <HelpTip text="The fixed amount you pay each month (principal + interest). Check your loan agreement for this value." />
                     </div>
                 </>
@@ -724,13 +776,15 @@ function DebtForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCall
                 <>
                     <div className="flex flex-col gap-1">
                         <label htmlFor={`${uid}-installment-amount`} className="font-medium text-sm">Installment Amount</label>
-                        <InputNumber inputId={`${uid}-installment-amount`} value={installmentAmount} onValueChange={(e) => setInstallmentAmount(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Amount per installment" />
+                        <InputNumber inputId={`${uid}-installment-amount`} value={installmentAmount} maxFractionDigits={editDecimals(debt?.installmentAmount)} onValueChange={(e) => setInstallmentAmount(e.value || 0)} mode="currency" currency={currency} locale="fi-FI" placeholder="Amount per installment" />
                         <HelpTip text="The fixed amount for each installment payment." />
                     </div>
                     <div className="flex flex-col gap-1">
                         <label htmlFor={`${uid}-total-installments`} className="font-medium text-sm">Total Installments</label>
                         <InputNumber inputId={`${uid}-total-installments`} value={totalInstallments} onValueChange={(e) => setTotalInstallments(e.value || 0)} placeholder="e.g., 12" />
-                        <HelpTip text="The total number of installment payments (e.g., 12 for a 12-month plan)." />
+                        <HelpTip text={opening && current?.debtType === 'fixed-installment' && current.remainingInstallments != null
+                            ? `Original count. The forecast uses ${current.remainingInstallments} remaining at the ${formatYearMonth(opening.yearMonth)} check-in. Update the remaining count in Monthly check-in.`
+                            : "The total number of installment payments (e.g., 12 for a 12-month plan)."} />
                     </div>
                 </>
             )}
@@ -833,12 +887,12 @@ function ExtraPaymentForm({ debtId, currency, isSaving, onSavingChange, onSave, 
 
 type FormState =
     | { kind: 'none' }
-    | { kind: 'account'; account: FinancialAccount | null }
-    | { kind: 'investment'; investment: InvestmentAccount | null }
+    | { kind: 'account'; account: CashAccountDetail | null }
+    | { kind: 'investment'; investment: InvestmentDetail | null }
     | { kind: 'contribution'; investmentId: string; contribution: InvestmentContribution | null; currency: Currency }
     | { kind: 'receivable'; receivable: ReceivableDetail | null }
     | { kind: 'repayment'; receivable: ReceivableDetail }
-    | { kind: 'debt'; debt: Debt | null }
+    | { kind: 'debt'; debt: DebtDetail | null }
     | { kind: 'referenceRate'; debtId: string }
     | { kind: 'extraPayment'; debtId: string; currency: Currency };
 
@@ -1148,7 +1202,7 @@ function EntityDrawer({ visible, category, onClose, onRefresh = notifyDataChange
                     return (
                         <div key={inv.id}>
                             <ItemCard name={inv.name}
-                                subtitle={`${formatCurrency(inv.currentValuation ?? inv.startingValuation, inv.currency)} · ${inv.annualGrowthRate}% annual`}
+                                subtitle={`${formatCurrency(inv.currentValuation ?? inv.startingValuation, inv.currency)} · ${formatRate(inv.annualGrowthRate, 3)} annual`}
                                 tags={inv.isArchived ? [{ label: 'Archived', severity: 'warning' as const }] : []}
                                 onEdit={() => setFormState({ kind: 'investment', investment: inv })}
                                 onArchive={() => handleArchive(inv.id, !inv.isArchived)} isArchived={inv.isArchived}
@@ -1329,12 +1383,20 @@ function EntityDrawer({ visible, category, onClose, onRefresh = notifyDataChange
             {/* Form Dialog */}
             <Dialog header={formTitle} visible={visible && formState.kind !== 'none'} onHide={handleFormCancel} style={{ width: '500px' }} modal closable={!isSaving} closeOnEscape={!isSaving}>
                 <fieldset disabled={isSaving} aria-busy={isSaving} className="min-w-0">
-                    {formState.kind === 'account' && <AccountForm account={formState.account} {...formCallbacks} />}
-                    {formState.kind === 'investment' && <InvestmentForm investment={formState.investment} {...formCallbacks} />}
+                    {formState.kind === 'account' && <AccountForm account={formState.account}
+                        current={details?.category === 'cash' ? details.items.find(row => row.id === formState.account?.id) : undefined}
+                        {...formCallbacks} />}
+                    {formState.kind === 'investment' && <InvestmentForm investment={formState.investment}
+                        current={details?.category === 'investments' ? details.items.find(row => row.id === formState.investment?.id) : undefined}
+                        {...formCallbacks} />}
                     {formState.kind === 'contribution' && <ContributionForm investmentId={formState.investmentId} contribution={formState.contribution} currency={formState.currency} {...formCallbacks} />}
-                    {formState.kind === 'receivable' && <ReceivableForm receivable={formState.receivable} {...formCallbacks} />}
+                    {formState.kind === 'receivable' && <ReceivableForm receivable={formState.receivable}
+                        current={details?.category === 'receivables' ? details.items.find(row => row.id === formState.receivable?.id) : undefined}
+                        {...formCallbacks} />}
                     {formState.kind === 'repayment' && <RepaymentForm receivable={formState.receivable} {...formCallbacks} />}
-                    {formState.kind === 'debt' && <DebtForm debt={formState.debt} {...formCallbacks} />}
+                    {formState.kind === 'debt' && <DebtForm debt={formState.debt}
+                        current={details?.category === 'debts' ? details.items.find(row => row.id === formState.debt?.id) : undefined}
+                        {...formCallbacks} />}
                     {formState.kind === 'referenceRate' && <ReferenceRateForm debtId={formState.debtId} {...formCallbacks} />}
                     {formState.kind === 'extraPayment' && <ExtraPaymentForm debtId={formState.debtId} currency={formState.currency} {...formCallbacks} />}
                 </fieldset>

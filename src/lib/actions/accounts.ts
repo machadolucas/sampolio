@@ -14,7 +14,9 @@ import { cachedGetAccounts, cachedGetAccountById, cachedGetLatestSnapshotsByEnti
 import { describeCashBalance } from '@/lib/wealth-assembly';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
-import { yearMonthSchema } from '@/lib/schemas/id.schema';
+import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
+import { snapshotEntityKey } from '@/lib/latest-snapshots';
+import { EditHistoryConflictError } from '@/lib/db/edit-history';
 import type { ApiResponse, CashAccountDetail, FinancialAccount, Deleted } from '@/types';
 
 const accountHorizonSchema = z.union([
@@ -68,7 +70,11 @@ export async function getCashAccountDetails(...args: unknown[]): Promise<ApiResp
       cachedGetAccounts(session.user.id),
       cachedGetLatestSnapshotsByEntity(session.user.id),
     ]);
-    return { success: true, data: accounts.map(a => ({ ...a, balance: describeCashBalance(a, snapshots) })) };
+    return { success: true, data: accounts.map(a => ({
+      ...a,
+      balance: describeCashBalance(a, snapshots),
+      latestSnapshotMonth: snapshots[snapshotEntityKey('cash-account', a.id)]?.yearMonth ?? null,
+    })) };
   } catch (error) {
     console.error('Get cash balances error:', error);
     return { success: false, error: 'Failed to fetch balances' };
@@ -127,6 +133,7 @@ export async function updateAccount(
       return { success: false, error: 'Unauthorized' };
     }
 
+    idSchema.parse(accountId);
     const parsedData = updateAccountSchema.parse(data);
     // Only keys the caller sent are touched; `null` clears the custom end date.
     const updateData = clearNullsInPatch(parsedData, ['customEndDate']);
@@ -143,6 +150,7 @@ export async function updateAccount(
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
     if (error instanceof AccountHorizonError) return { success: false, error: error.message };
+    if (error instanceof EditHistoryConflictError) return { success: false, error: error.message };
     console.error('Update account error:', error);
     return { success: false, error: 'Failed to update account' };
   }

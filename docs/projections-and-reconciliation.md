@@ -175,6 +175,10 @@ Genesis per entity type: cash account `startingDate`/`startingBalance`; investme
 `valuationDate`/`startingValuation`; receivable `startDate`/`initialPrincipal`; debt
 `startDate`/`initialPrincipal` (with `negate`).
 
+Account edits preserve the currency of check-ins and bank snapshots and cannot move the start month past a previously eligible opening.
+Use Monthly check-in to update an anchored cash or debt balance. The next bank sync can supersede a manual cash opening in the same month.
+Investment edits change the starting valuation separately from the latest check-in.
+
 **What a snapshot's balance means** (`src/lib/live-anchor.ts` header, `BalanceSnapshot` in
 `src/types/index.ts`):
 
@@ -523,7 +527,11 @@ keeps its first row for a duplicate month. The entity calculations anchor on
   `principal = monthlyPayment − interest`. `fixed-installment` debts: pay
   `installmentAmount` while installments remain — the remaining count starts from the
   reconciled `debt.remainingInstallments` when anchored, else `totalInstallments`.
-  `DebtExtraPayment`s add principal in their month.
+  `DebtExtraPayment`s add principal in their month. For new or changed payment
+  schedules, `debtScheduleError` in `src/lib/debt-utils.ts` requires a positive
+  monthly payment or a positive installment amount and whole count. Switching
+  to installments initializes the remaining count from the new total. Older
+  incomplete schedules still allow name and description changes.
 
 Per month, `WealthProjectionMonth` carries exactly: `cashAccountsTotal`/`Breakdown`,
 `investmentsTotal`/`Breakdown`, `receivablesTotal`/`Breakdown` and

@@ -660,9 +660,31 @@ test('cash accounts preserve a custom end month through reload', async ({ page }
   await list.getByRole('button', { name: `Edit ${title}` }).click();
   const edit = page.getByRole('dialog', { name: 'Edit Account' });
   await expect(edit.getByLabel('Custom End Date', { exact: true })).toHaveValue(month);
+  const nextEnd = `${new Date().getFullYear() + 3}-09`;
+  const renamed = title + ' renamed';
+  await edit.getByLabel('Account Name').fill(renamed);
+  const other = await page.context().newPage();
+  try {
+    await other.goto('/overview');
+    await other.getByRole('button', { name: 'Cash: view details', exact: true }).click();
+    await other.getByRole('button', { name: `Edit ${title}` }).click();
+    const second = other.getByRole('dialog', { name: 'Edit Account' });
+    await second.getByLabel('Custom End Date', { exact: true }).fill(nextEnd);
+    await second.getByRole('button', { name: 'Save Changes' }).click();
+    await expect(second).toBeHidden();
+  } finally {
+    await other.close();
+  }
+  await expect(edit.getByLabel('Account Name')).toHaveValue(renamed);
+  await edit.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(list.getByText(renamed, { exact: true })).toBeVisible();
+  await page.reload();
+  await open.click();
+  await list.getByRole('button', { name: `Edit ${renamed}` }).click();
+  await expect(edit.getByLabel('Custom End Date', { exact: true })).toHaveValue(nextEnd);
   await edit.getByRole('button', { name: 'Cancel' }).click();
-  await list.getByRole('button', { name: `Delete ${title}` }).click();
-  await page.getByRole('alertdialog', { name: `Delete ${title}?` }).getByRole('button', { name: 'Delete' }).click();
+  await list.getByRole('button', { name: `Delete ${renamed}` }).click();
+  await page.getByRole('alertdialog', { name: `Delete ${renamed}?` }).getByRole('button', { name: 'Delete' }).click();
   await expect(list.getByText(title)).toHaveCount(0);
 });
 
@@ -676,6 +698,8 @@ test('debt details label projections and retain payment notes without overflowin
   const form = page.getByRole('dialog', { name: 'New Debt' });
   await form.getByLabel('Name', { exact: true }).fill(title);
   await form.getByLabel('Initial Principal', { exact: true }).fill('1000');
+  await form.getByRole('button', { name: 'Create Debt' }).click();
+  await expect(form.getByRole('alert')).toContainText('monthly payment greater than zero');
   await form.getByLabel('Monthly Payment', { exact: true }).fill('100');
   await form.getByRole('button', { name: 'Create Debt' }).click();
   const expand = list.getByRole('button', { name: `Show Details for ${title}` });
@@ -716,11 +740,12 @@ test('investment edits keep zero growth and custom contribution schedules', asyn
   await form.getByRole('button', { name: 'Create Investment' }).click();
   await list.getByRole('button', { name: `Edit ${title}` }).click();
   const edit = page.getByRole('dialog', { name: 'Edit Investment', exact: true });
+  await expect(edit.getByLabel('Starting Valuation')).toHaveValue(/1.*200,00/);
   await expect(edit.getByLabel('Expected Annual Growth Rate')).toHaveValue(/^0,0/);
   await edit.getByLabel('Name', { exact: true }).fill(title + ' renamed');
   await edit.getByRole('button', { name: 'Save Changes' }).click();
   await expect(list.getByText(title + ' renamed')).toBeVisible();
-  await expect(list).toContainText('0% annual');
+  await expect(list).toContainText('0,00 % annual');
   await list.getByRole('button', { name: 'Show Contributions' }).click();
   await list.getByRole('button', { name: 'Add Contribution' }).click();
   const row = page.getByRole('dialog', { name: 'New Contribution' });

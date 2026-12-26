@@ -15,7 +15,10 @@ import {
 import {
   cachedGetInvestmentsWithContributions,
   cachedGetInvestmentAccountById,
+  cachedGetLatestSnapshotsByEntity,
 } from '@/lib/db/cached';
+import { EditHistoryConflictError } from '@/lib/db/edit-history';
+import { snapshotEntityKey } from '@/lib/latest-snapshots';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
 import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
@@ -72,7 +75,15 @@ export async function getInvestmentDetails(...args: unknown[]): Promise<ApiRespo
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
     if (!z.tuple([]).safeParse(args).success) return { success: false, error: 'Invalid request' };
-    return { success: true, data: await cachedGetInvestmentsWithContributions(session.user.id) };
+    const [investments, snapshots] = await Promise.all([
+      cachedGetInvestmentsWithContributions(session.user.id),
+      cachedGetLatestSnapshotsByEntity(session.user.id),
+    ]);
+    return { success: true, data: investments.map(investment => {
+      const latest = snapshots[snapshotEntityKey('investment', investment.id)];
+      const latestOpening = latest ? { yearMonth: latest.yearMonth, actualBalance: latest.actualBalance } : null;
+      return { ...investment, latestOpening };
+    }) };
   } catch (error) {
     console.error('Get investment details error:', error);
     return { success: false, error: 'Failed to load investments and contributions.' };
@@ -147,6 +158,7 @@ export async function updateInvestmentAccount(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof EditHistoryConflictError) return { success: false, error: error.message };
     console.error('Update investment account error:', error);
     return { success: false, error: 'Failed to update investment account' };
   }

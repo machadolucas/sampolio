@@ -6,6 +6,8 @@ import type {
   CreateDebtRequest,
   UpdateDebtRequest,
 } from '@/types';
+import { assertEditableBalanceHistory } from './edit-history';
+import { debtScheduleError } from '@/lib/debt-utils';
 import { assertSafeId } from './encryption';
 import { getDoc, inTx, listDocs, listRows, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
@@ -62,7 +64,11 @@ export async function getDebtById(userId: string, debtId: string): Promise<Debt 
   return getDoc<Debt>(debtTable, debtKey(userId, debtId));
 }
 
+export class DebtScheduleError extends Error {}
+
 export async function createDebt(userId: string, data: CreateDebtRequest): Promise<Debt> {
+  const scheduleError = debtScheduleError(data);
+  if (scheduleError) throw new DebtScheduleError(scheduleError);
   const id = uuidv4();
   const now = new Date().toISOString();
 
@@ -103,7 +109,8 @@ export async function updateDebt(
   updates: UpdateDebtRequest
 ): Promise<Debt | null> {
   return inTx(() => {
-    const debt = getDoc<Debt>(debtTable, debtKey(userId, debtId));
+    const key = debtKey(userId, debtId);
+    const debt = getDoc<Debt>(debtTable, key);
     if (!debt) {
       return null;
     }
@@ -114,7 +121,32 @@ export async function updateDebt(
       updatedAt: new Date().toISOString(),
     };
 
-    putDoc(debtTable, debtKey(userId, debtId), updatedDebt);
+    const scheduleError = debtScheduleError(updatedDebt, debt);
+    if (scheduleError) throw new DebtScheduleError(scheduleError);
+    // A previous schedule may have left a reconciled count. It must not
+    // override the new plan when switching back to installment payments.
+    if (updatedDebt.debtType !== debt.debtType) {
+      if (updatedDebt.debtType === 'fixed-installment') {
+        updatedDebt.remainingInstallments = updatedDebt.totalInstallments;
+        updatedDebt.interestModelType = 'none';
+        delete updatedDebt.monthlyPayment;
+        delete updatedDebt.referenceRateMargin;
+        delete updatedDebt.fixedInterestRate;
+        delete updatedDebt.rateResetFrequency;
+      } else {
+        delete updatedDebt.installmentAmount;
+        delete updatedDebt.remainingInstallments;
+        delete updatedDebt.totalInstallments;
+      }
+    }
+
+    assertEditableBalanceHistory(key, 'debt', {
+      currencyChanged: updatedDebt.currency !== debt.currency,
+      startMonth: debt.startDate,
+      nextStartMonth: updatedDebt.startDate,
+      balanceChanged: updatedDebt.initialPrincipal !== debt.initialPrincipal,
+    });
+    putDoc(debtTable, key, updatedDebt);
     return updatedDebt;
   });
 }
