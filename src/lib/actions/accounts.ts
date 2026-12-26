@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { CURRENCY_VALUES } from '@/lib/constants';
 import { auth } from '@/lib/auth';
 import {
+  AccountHorizonError,
+  MAX_ACCOUNT_HORIZON_MONTHS,
   createAccount as dbCreateAccount,
   updateAccount as dbUpdateAccount,
   deleteAccount as dbDeleteAccount,
@@ -12,24 +14,30 @@ import { cachedGetAccounts, cachedGetAccountById, cachedGetLatestSnapshotsByEnti
 import { describeCashBalance, type CashBalance } from '@/lib/wealth-assembly';
 import { updateTag } from '@/lib/cache-tags';
 import { clearNullsInPatch } from '@/lib/patch-utils';
+import { yearMonthSchema } from '@/lib/schemas/id.schema';
 import type { ApiResponse, FinancialAccount, Deleted } from '@/types';
+
+const accountHorizonSchema = z.union([
+  z.literal(-1),
+  z.number().int().min(1).max(MAX_ACCOUNT_HORIZON_MONTHS),
+]);
 
 const createAccountSchema = z.object({
   name: z.string().min(1, 'Name is required'),
   currency: z.enum(CURRENCY_VALUES),
   startingBalance: z.number(),
-  startingDate: z.string().regex(/^\d{4}-\d{2}$/, 'Invalid date format (YYYY-MM)'),
-  planningHorizonMonths: z.number().min(1).max(600),
-  customEndDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+  startingDate: yearMonthSchema,
+  planningHorizonMonths: accountHorizonSchema,
+  customEndDate: yearMonthSchema.optional(),
 });
 
 const updateAccountSchema = z.object({
   name: z.string().min(1).optional(),
   currency: z.enum(CURRENCY_VALUES).optional(),
   startingBalance: z.number().optional(),
-  startingDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
-  planningHorizonMonths: z.number().min(1).max(600).optional(),
-  customEndDate: z.string().regex(/^\d{4}-\d{2}$/).optional().nullable(),
+  startingDate: yearMonthSchema.optional(),
+  planningHorizonMonths: accountHorizonSchema.optional(),
+  customEndDate: yearMonthSchema.nullish(),
   isArchived: z.boolean().optional(),
 });
 
@@ -102,6 +110,7 @@ export async function createAccount(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof AccountHorizonError) return { success: false, error: error.message };
     console.error('Create account error:', error);
     return { success: false, error: 'Failed to create account' };
   }
@@ -132,6 +141,7 @@ export async function updateAccount(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof AccountHorizonError) return { success: false, error: error.message };
     console.error('Update account error:', error);
     return { success: false, error: 'Failed to update account' };
   }

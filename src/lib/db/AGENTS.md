@@ -62,6 +62,11 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 
 `user-data.ts` groups the user-scoped tables the way the old sub-directories were (`USER_DATA_GROUPS`: `accounts` includes every account's items, `bank` all four bank tables, …); backup replace mode (`data-transfer.ts`) and "Start fresh" (`resetMyData`) delete by group, hard delete removes them all.
 
+`accounts.ts` validates changed cash horizons against the merged account inside
+`updateAccount`. In `investments.ts`, contribution creation and updates check the
+active parent and the resulting schedule in one transaction. Switching between
+one-off and recurring clears fields from the old schedule before applying the patch.
+
 ### Adding an entity table (the pattern)
 
 1. Add the table to `sqlite/schema/finance.ts` (`userId` + keys + `data`, `seq` if order matters; add it to `USER_SCOPED_TABLES` / `FINANCE_TABLES` and, if user-owned, a `USER_DATA_GROUPS` group), run `pnpm db:generate --name <change>`, read the SQL (additive only), commit `drizzle/`. drizzle-kit only generates — it cannot open the keyed DB.

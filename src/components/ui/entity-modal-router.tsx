@@ -105,6 +105,8 @@ export function EntityModalRouter({
         const category = entityToCategory[entityType];
         return (
             <EntityListDrawer
+                key={`${category}:${drawerState.mode}:${editItemId ?? ''}`}
+                createOnly={drawerState.mode === 'create'}
                 visible={visible}
                 category={category}
                 onClose={onClose}

@@ -193,7 +193,7 @@ export function SubEntityList({
 }: {
   title?: string;
   items: { id: string; label: string; detail: string; inactive?: boolean }[];
-  onAdd: () => void;
+  onAdd?: () => void;
   onEditItem?: (id: string) => void;
   onDeleteItem: (id: string) => void;
   addLabel: string;
@@ -204,15 +204,17 @@ export function SubEntityList({
         <span className="text-xs font-semibold text-muted-foreground">
           {title || addLabel.replace('Add ', '')}
         </span>
-        <Button
-          icon={<MdAdd />}
-          size="small"
-          text
-          onClick={onAdd}
-          tooltip={addLabel}
-          tooltipOptions={{ position: 'top' }}
-          aria-label={addLabel}
-        />
+        {onAdd && (
+          <Button
+            icon={<MdAdd />}
+            size="small"
+            text
+            onClick={onAdd}
+            tooltip={addLabel}
+            tooltipOptions={{ position: 'top' }}
+            aria-label={addLabel}
+          />
+        )}
       </div>
       {items.length === 0 ? (
         <p className="text-xs text-muted-foreground">None yet</p>
@@ -225,7 +227,7 @@ export function SubEntityList({
             >
               <div className="flex-1 min-w-0">
                 <span>{item.label}</span>
-                <span className="ml-2 text-muted-foreground">{item.detail}</span>
+                <span className="ml-2 text-muted-foreground [overflow-wrap:anywhere]">{item.detail}</span>
                 {item.inactive && (
                   <Tag
                     value="Inactive"

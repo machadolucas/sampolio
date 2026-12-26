@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { isYearMonth } from '@/lib/safe-id';
 import type {
   InvestmentAccount,
   InvestmentContribution,
@@ -8,7 +9,7 @@ import type {
   UpdateInvestmentContributionRequest,
 } from '@/types';
 import { assertSafeId } from './encryption';
-import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
+import { getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
 import { moveToTrash } from './trash';
 import { investment as investmentTable, investmentContribution } from './sqlite/schema';
 
@@ -24,6 +25,47 @@ const contributionKey = (userId: string, investmentId: string, contributionId: s
   ...contributionScope(userId, investmentId),
   id: assertSafeId(contributionId),
 });
+
+export class InvestmentContributionError extends Error {}
+
+function assertActiveInvestment(userId: string, investmentId: string): void {
+  const investment = getDoc<InvestmentAccount>(investmentTable, investmentKey(userId, investmentId));
+  if (!investment || investment.isArchived) {
+    throw new InvestmentContributionError('This investment is unavailable. Reopen an active investment before making changes.');
+  }
+}
+
+function validateContributionSchedule(
+  contribution: InvestmentContribution,
+  previous?: InvestmentContribution,
+): void {
+  const { kind, scheduledDate, frequency, customIntervalMonths, startDate, endDate } = contribution;
+  if (kind === 'one-off') {
+    if (!isYearMonth(scheduledDate)) {
+      throw new InvestmentContributionError('Choose a month for the one-off contribution or withdrawal.');
+    }
+    return;
+  }
+
+  if (!isYearMonth(startDate) || !frequency) {
+    throw new InvestmentContributionError('Choose a start month and frequency for the recurring contribution or withdrawal.');
+  }
+  if (endDate && (!isYearMonth(endDate) || endDate < startDate)) {
+    throw new InvestmentContributionError('Choose an end month on or after the start month.');
+  }
+  if (frequency !== 'custom') return;
+
+  // Old custom entries with no interval project monthly. Keep that schedule
+  // when editing an unrelated field, but require an interval for a new schedule.
+  if (customIntervalMonths == null && previous?.kind === 'recurring' && previous.frequency === 'custom' &&
+      previous.customIntervalMonths == null && previous.startDate === startDate && previous.endDate === endDate) {
+    return;
+  }
+  if (customIntervalMonths === undefined || !Number.isInteger(customIntervalMonths) ||
+      customIntervalMonths < 1 || customIntervalMonths > 1200) {
+    throw new InvestmentContributionError('Choose a whole number from 1 to 1200 for the custom interval.');
+  }
+}
 
 // ============================================================
 // INVESTMENT ACCOUNTS CRUD
@@ -126,28 +168,30 @@ export async function createContribution(
   investmentId: string,
   data: CreateInvestmentContributionRequest
 ): Promise<InvestmentContribution> {
-  const id = uuidv4();
-  const now = new Date().toISOString();
-
-  const contribution: InvestmentContribution = {
-    id,
-    investmentAccountId: investmentId,
-    type: data.type,
-    kind: data.kind,
-    amount: data.amount,
-    scheduledDate: data.scheduledDate,
-    frequency: data.frequency,
-    customIntervalMonths: data.customIntervalMonths,
-    startDate: data.startDate,
-    endDate: data.endDate,
-    isActive: data.isActive ?? true,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  putDoc(investmentContribution, contributionKey(userId, investmentId, id), contribution);
-
-  return contribution;
+  return inTx(() => {
+    assertActiveInvestment(userId, investmentId);
+    const id = uuidv4();
+    const now = new Date().toISOString();
+    const contribution: InvestmentContribution = {
+      id,
+      investmentAccountId: investmentId,
+      type: data.type,
+      kind: data.kind,
+      amount: data.amount,
+      description: data.description,
+      scheduledDate: data.scheduledDate,
+      frequency: data.frequency,
+      customIntervalMonths: data.customIntervalMonths,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      isActive: data.isActive ?? true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    validateContributionSchedule(contribution);
+    putDoc(investmentContribution, contributionKey(userId, investmentId, id), contribution);
+    return contribution;
+  });
 }
 
 export async function updateContribution(
@@ -157,18 +201,32 @@ export async function updateContribution(
   updates: UpdateInvestmentContributionRequest
 ): Promise<InvestmentContribution | null> {
   return inTx(() => {
+    assertActiveInvestment(userId, investmentId);
     const key = contributionKey(userId, investmentId, contributionId);
     const contribution = getDoc<InvestmentContribution>(investmentContribution, key);
     if (!contribution) {
       return null;
     }
 
+    // When the kind changes, only the patch supplies the new schedule.
+    // Older rows can still carry fields from a previously selected kind.
+    const scheduleFromFormerKind = updates.kind && updates.kind !== contribution.kind
+      ? {
+          scheduledDate: undefined,
+          frequency: undefined,
+          customIntervalMonths: undefined,
+          startDate: undefined,
+          endDate: undefined,
+        }
+      : {};
     const updatedContribution: InvestmentContribution = {
       ...contribution,
+      ...scheduleFromFormerKind,
       ...updates,
       updatedAt: new Date().toISOString(),
     };
 
+    validateContributionSchedule(updatedContribution, contribution);
     putDoc(investmentContribution, key, updatedContribution);
     return updatedContribution;
   });

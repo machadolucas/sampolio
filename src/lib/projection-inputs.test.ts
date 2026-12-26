@@ -36,7 +36,7 @@ import {
   shouldActualizeAnchorMonth,
   taggedSpendForMonth,
 } from './projection-inputs';
-import { calculateProjection, resolveAnchor } from './projection';
+import { addMonths, calculateProjection, MAX_MONTH_ITERATIONS, resolveAnchor } from './projection';
 import { computeAccountProjection } from './account-projection';
 import { calculateRetrospective } from './retrospective';
 import {
@@ -433,6 +433,10 @@ describe('R5-4: a manual current-month opening is advanced by the booked rows it
 });
 
 describe('computeCardBillTransfersForAccount horizon', () => {
+  const forecastCard = {
+    ...connection.linkedAccounts[1], statementDay: 20, paymentDueDay: 10, expectedMonthlySpend: 100,
+  };
+
   it('keeps the working card and warns Cashflow if a second ledger fails', async () => {
     const card = { ...connection.linkedAccounts[1], statementDay: 20, paymentDueDay: 10, lastStatementBalance: 75 };
     mocks.getBankConnections.mockResolvedValue([{ ...connection, linkedAccounts: [card, { ...card, id: 'broken' }] }]);
@@ -454,17 +458,7 @@ describe('computeCardBillTransfersForAccount horizon', () => {
   });
 
   it('stops forecast bills at the optional end month', async () => {
-    const cardConnection = {
-      id: 'conn-1',
-      aspspName: 'Test Bank',
-      linkedAccounts: [
-        {
-          id: 'link-card', accountRole: 'credit-card', linkedFinancialAccountId: 'acc', isExcluded: false,
-          name: 'Visa', statementDay: 20, paymentDueDay: 10, expectedMonthlySpend: 100,
-        },
-      ],
-    } as unknown as BankConnection;
-    mocks.getBankConnections.mockResolvedValue([cardConnection]);
+    mocks.getBankConnections.mockResolvedValue([{ ...connection, linkedAccounts: [forecastCard] }]);
     mocks.getBankTransactions.mockResolvedValue([]);
     const full = await computeCardBillTransfersForAccount('user-alex', 'acc', account, [], []);
     const capped = await computeCardBillTransfersForAccount('user-alex', 'acc', account, [], [], undefined, '2026-10');
@@ -476,6 +470,29 @@ describe('computeCardBillTransfersForAccount horizon', () => {
     expect(capped.filter((t) => t.basis !== 'forecast')).toEqual(full.filter((t) => t.basis !== 'forecast'));
     const cappedDec = await computeCardBillTransfersForAccount('user-alex', 'acc', account, [], [], undefined, '2026-12');
     expect(forecasts(cappedDec).map((t) => t.yearMonth)).toEqual(['2026-12']);
+  });
+
+  it.each([-1, 1])('forecasts through the stored custom end for a horizon of %i months', async (planningHorizonMonths) => {
+    mocks.getBankConnections.mockResolvedValue([{ ...connection, linkedAccounts: [forecastCard] }]);
+    mocks.getBankTransactions.mockResolvedValue([]);
+    const customAccount = { ...account, planningHorizonMonths, customEndDate: '2027-02' };
+    const forecastMonths = async (endDate?: string) => {
+      const bills = await computeCardBillTransfersForAccount('user-alex', 'acc', customAccount, [], [], undefined, endDate);
+      return bills.filter((bill) => bill.basis === 'forecast').map((bill) => bill.yearMonth);
+    };
+    expect(await forecastMonths()).toEqual(['2026-12', '2027-01', '2027-02']);
+    expect(await forecastMonths('2027-01')).toEqual(['2026-12', '2027-01']);
+    expect(await forecastMonths('2027-06')).toEqual(['2026-12', '2027-01', '2027-02']);
+  });
+
+  it('caps an imported custom end date at the projection safety limit', async () => {
+    mocks.getBankConnections.mockResolvedValue([{ ...connection, linkedAccounts: [forecastCard] }]);
+    mocks.getBankTransactions.mockResolvedValue([]);
+    const importedAccount = { ...account, planningHorizonMonths: -1, customEndDate: '9999-12' };
+    const bills = await computeCardBillTransfersForAccount('user-alex', 'acc', importedAccount, [], []);
+    const forecasts = bills.filter((bill) => bill.basis === 'forecast');
+    expect(forecasts.length).toBeLessThanOrEqual(MAX_MONTH_ITERATIONS);
+    expect(forecasts.at(-1)?.yearMonth).toBe(addMonths('2026-09', MAX_MONTH_ITERATIONS));
   });
 });
 

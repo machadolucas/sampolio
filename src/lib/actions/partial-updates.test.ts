@@ -27,7 +27,7 @@ import { updateTag } from 'next/cache';
 import { updateRecurringItem } from './recurring';
 import { updatePlannedItem } from './planned';
 import { createSalaryConfig, updateSalaryConfig, deleteSalaryConfig } from './salary';
-import { updateAccount } from './accounts';
+import { createAccount as createAccountAction, updateAccount } from './accounts';
 import { updateTaxedIncome } from './taxed-income';
 import { createTaxedIncome } from '@/lib/db/taxed-income';
 import { createAccount, getAccountById } from '@/lib/db/accounts';
@@ -183,7 +183,54 @@ describe('partial update actions preserve fields that were not sent', () => {
 
     const cleared = await updateAccount(accountId, { isArchived: false, customEndDate: null });
     expect(cleared.success).toBe(true);
+    expect(await getAccountById(userId, accountId)).toMatchObject({ isArchived: false, planningHorizonMonths: 36 });
     expect((await getAccountById(userId, accountId))?.customEndDate).toBeUndefined();
+  });
+
+  it('account: changes between rolling and custom horizons and preserves a legacy custom date on a partial edit', async () => {
+    const created = await createAccountAction({
+      name: 'Alex custom plan', currency: 'EUR', startingBalance: 1000, startingDate: '2026-03',
+      planningHorizonMonths: -1, customEndDate: '2026-03',
+    });
+    expect(created.data).toMatchObject({ planningHorizonMonths: -1, customEndDate: '2026-03' });
+    const id = created.data!.id;
+
+    const withFallback = await updateAccount(id, { planningHorizonMonths: 24 });
+    expect(withFallback.data).toMatchObject({ planningHorizonMonths: 24, customEndDate: '2026-03' });
+
+    const rolling = await updateAccount(id, { planningHorizonMonths: 12, customEndDate: null });
+    expect(rolling.data?.planningHorizonMonths).toBe(12);
+    expect(rolling.data?.customEndDate).toBeUndefined();
+
+    const custom = await updateAccount(id, { planningHorizonMonths: -1, customEndDate: '2026-09' });
+    expect(custom.data).toMatchObject({ planningHorizonMonths: -1, customEndDate: '2026-09' });
+  });
+
+  it.each([
+    { customEndDate: undefined },
+    { customEndDate: '2026-13' },
+    { customEndDate: '2025-12' },
+    { customEndDate: '2076-01' },
+    { startingDate: '2026-00' },
+  ])('account: rejects an invalid custom projection range at creation (%j)', async (patch) => {
+    const result = await createAccountAction({
+      name: 'Alex invalid plan', currency: 'EUR', startingBalance: 0, startingDate: '2026-01',
+      planningHorizonMonths: -1, customEndDate: '2026-03', ...patch,
+    });
+    expect(result.success).toBe(false);
+    expect(updateTag).not.toHaveBeenCalled();
+  });
+
+  it('account: rejects a merged range with its end before the start without changing the stored row', async () => {
+    const existing = await createAccount(userId, {
+      name: 'Alex dated plan', currency: 'EUR', startingBalance: 0, startingDate: '2026-01',
+      planningHorizonMonths: -1, customEndDate: '2026-03',
+    });
+    expect(await updateAccount(existing.id, { startingDate: '2026-04' })).toMatchObject({ success: false });
+    expect(await updateAccount(existing.id, { customEndDate: '2025-12' })).toMatchObject({ success: false });
+    expect(await updateAccount(existing.id, { planningHorizonMonths: -1, customEndDate: null })).toMatchObject({ success: false });
+    expect(await getAccountById(userId, existing.id)).toEqual(existing);
+    expect(updateTag).not.toHaveBeenCalled();
   });
 
   it('taxed income: a toggle keeps endDate/rates, null clears them and the net follows', async () => {

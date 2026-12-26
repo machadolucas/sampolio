@@ -27,7 +27,7 @@ sends `undefined` would silently keep the old value). After parsing, map the pre
 nulls with `clearNullsInPatch(patch, keys)` (`src/lib/patch-utils.ts`): a present `null`
 becomes `undefined`, which the DB layer's `{ ...stored, ...patch }` merge then clears,
 while an absent key stays absent so a toggle-only patch (`{ isActive: false }`) never
-clears unrelated fields. Used by `accounts.ts`, `recurring.ts`, `planned.ts`,
+clears unrelated fields. Used by `accounts.ts`, `investments.ts`, `recurring.ts`, `planned.ts`,
 `salary.ts`, and `taxed-income.ts` (a cleared custom rate makes the DB layer recompute the
 frozen net). Covered by `partial-updates.test.ts`.
 
@@ -38,7 +38,7 @@ frozen net). Covered by `partial-updates.test.ts`.
 | `bank-page.ts` / `cashflow-page.ts` / `split-page.ts` / `onboarding.ts` / `recap.ts` | Page reads | One request per page or step, like `dashboard-data.ts`; no tags of their own |
 | `spending.ts` / `search.ts` | Spending categories, search box | See `docs/spending.md` |
 | `undo.ts` | Undo | `undoDelete(undoId)` for 24 h; a personal delete returns `ApiResponse<Deleted>` from its DB function's `moveToTrash` |
-| `accounts.ts` | Cash accounts | CRUD |
+| `accounts.ts` | Cash accounts | CRUD with rolling durations or a fixed end month |
 | `recurring.ts` | Recurring income/expenses | CRUD (scoped to account) |
 | `planned.ts` | One-off/repeating items | CRUD (scoped to account) |
 | `salary.ts` | Salary configurations | CRUD (scoped to account); every mutation also invalidates the account's `recurring` tag (the linked `Salary: {name}` recurring item is written by the DB layer); create/update/delete cascade-recompute salary-linked taxed incomes (`recomputeSalaryLinkedTaxedIncomes`, invalidating the `taxed-income` tag when rows changed) |

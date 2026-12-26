@@ -33,6 +33,7 @@ import {
   addMonths,
   compareYearMonths,
   getCurrentYearMonth,
+  MAX_MONTH_ITERATIONS,
   isRecurringItemActiveInMonth,
   getPlannedRepeatingOccurrences,
   resolveAnchor,
@@ -44,6 +45,7 @@ import {
   type TripTransfer,
   dateInMonth,
 } from '@/lib/projection';
+import { isYearMonth } from '@/lib/safe-id';
 import { calculateMortgageProjection, getMortgageStartDate } from '@/lib/mortgage-projection';
 import { computeBudgetTransfers, hydrateBudgetFundingFromTrips, tripIdsFundedByActiveBudgets } from '@/lib/budget-utils';
 import { goalInjectsIntoCashflow } from '@/lib/goal-utils';
@@ -453,11 +455,17 @@ export async function computeCardBillTransfersForAccount(
   try {
     const connections = await bankData.connections();
     const currentYM = getCurrentYearMonth();
-    const planHorizonEnd = addMonths(currentYM, Math.max(account.planningHorizonMonths ?? 120, 1));
+    // Backups can carry custom horizons longer than the current action allows.
+    // Bound forecast work independently, using the core projection's limit.
+    const safetyEnd = addMonths(currentYM, MAX_MONTH_ITERATIONS);
+    const rollingMonths = Math.min(Math.max(account.planningHorizonMonths ?? 120, 1), MAX_MONTH_ITERATIONS);
+    const planHorizonEnd = isYearMonth(account.customEndDate)
+      ? account.customEndDate
+      : addMonths(currentYM, rollingMonths);
     // A caller whose projection stops at `endDate` (e.g. the Home glance's
     // current month) needs no forecast bills past it.
-    const horizonEnd =
-      endDate && compareYearMonths(endDate, planHorizonEnd) < 0 ? endDate : planHorizonEnd;
+    const cappedEnd = endDate && compareYearMonths(endDate, planHorizonEnd) < 0 ? endDate : planHorizonEnd;
+    const horizonEnd = compareYearMonths(cappedEnd, safetyEnd) < 0 ? cappedEnd : safetyEnd;
 
     const cardLinks = connections.flatMap((conn) =>
       conn.linkedAccounts

@@ -68,6 +68,7 @@ import {
 } from '@/lib/actions/debts';
 import { getSnapshotsForEntity } from '@/lib/actions/reconciliation';
 import type {
+    ApiResponse,
     BalanceSnapshot,
     FinancialAccount,
     InvestmentAccount,
@@ -90,6 +91,8 @@ interface EntityListDrawerProps {
     onClose: () => void;
     onRefresh?: () => void;
     editEntityId?: string;
+    /** Layout-level Add shortcuts go straight to the form, without loading a list. */
+    createOnly?: boolean;
 }
 
 const categoryConfig = {
@@ -101,43 +104,81 @@ const categoryConfig = {
 
 // ──── Form Components ────
 
-function AccountForm({ account, onSave, onCancel }: {
-    account: FinancialAccount | null;
+type FormCallbacks = {
+    isSaving: boolean;
+    onSavingChange: (saving: boolean) => void;
     onSave: () => void;
     onCancel: () => void;
-}) {
-    const uid = useId();
+};
+
+// The localized fields commit on blur. useFormSubmit dispatches on the next
+// tick, so two submissions can be queued before disabled controls repaint.
+function useEntitySave({ isSaving, onSavingChange, onSave }: Omit<FormCallbacks, 'onCancel'>) {
     const toast = useToast();
+    const [error, setError] = useState('');
+    const pending = useRef(false);
+    const save = async (action: () => Promise<ApiResponse<unknown>>, success: string) => {
+        if (isSaving || pending.current) return;
+        pending.current = true;
+        setError('');
+        onSavingChange(true);
+        try {
+            const result = await action();
+            if (!result.success) {
+                const message = result.error || 'Please try again.';
+                setError(message);
+                toast.error('Could not save', message);
+                pending.current = false;
+                return;
+            }
+            toast.success(success);
+            onSave();
+        } catch {
+            const message = 'Could not confirm the save. Check the list before trying again.';
+            setError(message);
+            toast.error('Could not confirm the save');
+            pending.current = false;
+        } finally { onSavingChange(false); }
+    };
+    return { error, setError, save };
+}
+
+function AccountForm({ account, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { account: FinancialAccount | null }) {
+    const uid = useId();
+    const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [name, setName] = useState(account?.name || '');
     const [currency, setCurrency] = useState(account?.currency || 'EUR');
     const [startingBalance, setStartingBalance] = useState(account?.startingBalance || 0);
     const [startingDate, setStartingDate] = useState(account?.startingDate || getCurrentYearMonth());
-    const [planningHorizonMonths, setPlanningHorizonMonths] = useState(account?.planningHorizonMonths || 36);
+    const [planningHorizonMonths, setPlanningHorizonMonths] = useState(account?.customEndDate ? -1 : account?.planningHorizonMonths ?? 36);
     const [customEndDate, setCustomEndDate] = useState(account?.customEndDate || '');
     // Hidden by default — the start month is auto-managed. Only auto-expand for an
     // existing account whose start month isn't the current month (e.g. backfilled history).
     const [showAdvanced, setShowAdvanced] = useState(!!account && account.startingDate !== getCurrentYearMonth());
-    const [error, setError] = useState('');
-    const [isSaving, setIsSaving] = useState(false);
 
     const handleSubmit = async () => {
+        if (isSaving) return;
         if (!name.trim()) { setError('Account name is required.'); return; }
-        setError('');
-        setIsSaving(true);
-        try {
-            const payload = { name, currency: currency as Currency, startingBalance, startingDate, planningHorizonMonths, customEndDate: planningHorizonMonths === -1 ? customEndDate : undefined };
-            // On update a switch away from a custom end date sends `null` so it is
-            // cleared (an `undefined` key is dropped in transit and kept as-is).
-            const result = account
-                ? await updateAccount(account.id, { ...payload, customEndDate: payload.customEndDate ?? null })
-                : await createAccount(payload);
-            if (!result.success) { setError(result.error || 'Failed to save'); return; }
-            toast.success('Success', account ? 'Account updated successfully' : 'Account created successfully');
-            onSave();
-        } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
+        if (!isYearMonth(startingDate)) { setError('Choose a history start month.'); return; }
+        if (planningHorizonMonths === -1 && (!isYearMonth(customEndDate) || customEndDate < startingDate)) {
+            setError('Choose an end month on or after the history start month.');
+            return;
+        }
+        const payload = {
+            name: name.trim(), currency: currency as Currency, startingBalance, startingDate,
+            // Older backups can carry both a rolling duration and a custom date.
+            planningHorizonMonths: planningHorizonMonths === -1 && account?.customEndDate === customEndDate
+                ? account.planningHorizonMonths : planningHorizonMonths,
+            customEndDate: planningHorizonMonths === -1 ? customEndDate : undefined,
+        };
+        // On update a switch away from a custom end date sends `null` so it is
+        // cleared (an `undefined` key is dropped in transit and kept as-is).
+        await save(() => account
+            ? updateAccount(account.id, { ...payload, customEndDate: payload.customEndDate ?? null })
+            : createAccount(payload), account ? 'Account updated successfully' : 'Account created successfully');
     };
 
-    useDialogDraft({ name, currency, startingBalance, startingDate, planningHorizonMonths, customEndDate, showAdvanced });
+    useDialogDraft({ name, currency, startingBalance, startingDate, planningHorizonMonths, customEndDate: planningHorizonMonths === -1 ? customEndDate : null });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -172,12 +213,12 @@ function AccountForm({ account, onSave, onCancel }: {
             {planningHorizonMonths === -1 && (
                 <div className="flex flex-col gap-1">
                     <label htmlFor={`${uid}-custom-end-date`} className="font-medium text-sm">Custom End Date</label>
-                    <MonthPicker inputId={`${uid}-custom-end-date`} value={customEndDate} onChange={setCustomEndDate} placeholder="Projection end date" helpText="The last month to include in projections." />
+                    <MonthPicker inputId={`${uid}-custom-end-date`} value={customEndDate} onChange={setCustomEndDate} placeholder="Projection end date" helpText="The last month to include, up to 50 years from the history start month. This date stays fixed after each check-in." />
                 </div>
             )}
 
             <div>
-                <button type="button" onClick={() => setShowAdvanced(v => !v)} className="text-sm text-accent-500 hover:underline transition-colors duration-150 active:text-accent-700">
+                <button type="button" onClick={() => setShowAdvanced(v => !v)} aria-expanded={showAdvanced} className="min-h-11 text-sm font-medium text-primary hover:underline">
                     {showAdvanced ? 'Hide advanced options' : 'Advanced options'}
                 </button>
             </div>
@@ -190,36 +231,30 @@ function AccountForm({ account, onSave, onCancel }: {
             )}
 
             <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} />
+                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
                 <Button label={account ? 'Save Changes' : 'Create Account'} icon={account ? <MdCheck /> : <MdAdd />} loading={isSaving} type="submit" />
             </div>
         </form>
     );
 }
 
-function InvestmentForm({ investment, onSave, onCancel }: { investment: InvestmentAccount | null; onSave: () => void; onCancel: () => void; }) {
+function InvestmentForm({ investment, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { investment: InvestmentAccount | null }) {
     const uid = useId();
-    const toast = useToast();
+    const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [name, setName] = useState(investment?.name || '');
     const [description, setDescription] = useState(investment?.description || '');
     const [currency, setCurrency] = useState<Currency>(investment?.currency || 'EUR');
     const [startingValuation, setStartingValuation] = useState(investment?.startingValuation || 0);
     const [valuationDate, setValuationDate] = useState(investment?.valuationDate || getCurrentYearMonth());
-    const [annualGrowthRate, setAnnualGrowthRate] = useState(investment?.annualGrowthRate || 7);
-    const [error, setError] = useState('');
-    const [isSaving, setIsSaving] = useState(false);
+    const [annualGrowthRate, setAnnualGrowthRate] = useState(investment?.annualGrowthRate ?? 7);
 
     const handleSubmit = async () => {
+        if (isSaving) return;
         if (!name.trim()) { setError('Investment name is required.'); return; }
-        setError('');
-        setIsSaving(true);
-        try {
-            const payload = { name, description: description || undefined, currency, startingValuation, valuationDate, annualGrowthRate };
-            const result = investment ? await updateInvestmentAccount(investment.id, payload) : await createInvestmentAccount(payload);
-            if (!result.success) { setError(result.error || 'Failed to save'); return; }
-            toast.success('Success', investment ? 'Investment updated successfully' : 'Investment created successfully');
-            onSave();
-        } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
+        const payload = { name, description: description || undefined, currency, startingValuation, valuationDate, annualGrowthRate };
+        await save(() => investment
+            ? updateInvestmentAccount(investment.id, { ...payload, description: payload.description ?? null })
+            : createInvestmentAccount(payload), investment ? 'Investment updated successfully' : 'Investment created successfully');
     };
 
     useDialogDraft({ name, description, currency, startingValuation, valuationDate, annualGrowthRate });
@@ -260,23 +295,34 @@ function InvestmentForm({ investment, onSave, onCancel }: { investment: Investme
             <div className="flex flex-col gap-1">
                 <label htmlFor={`${uid}-expected-annual-growth`} className="font-medium text-sm">Expected Annual Growth Rate</label>
                 <InputNumber inputId={`${uid}-expected-annual-growth`} value={annualGrowthRate} onValueChange={(e) => setAnnualGrowthRate(e.value || 0)} suffix=" %" locale="fi-FI" minFractionDigits={1} maxFractionDigits={2} placeholder="e.g., 7" />
-                <HelpTip text="The average yearly return you expect. Historical stock market average is ~7%. Use a conservative estimate." />
+                <HelpTip text="Use 0% to see how contributions and withdrawals alone affect your balance." />
             </div>
 
             <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} />
+                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
                 <Button label={investment ? 'Save Changes' : 'Create Investment'} icon={investment ? <MdCheck /> : <MdAdd />} loading={isSaving} type="submit" />
             </div>
         </form>
     );
 }
 
+function contributionDetail(row: InvestmentContribution) {
+    const interval = row.customIntervalMonths ?? 1;
+    const frequency = row.frequency === 'custom'
+        ? interval === 1 ? 'Monthly' : `Every ${interval} months`
+        : FREQUENCIES.find(f => f.value === row.frequency)?.label;
+    const timing = row.kind === 'one-off'
+        ? row.scheduledDate
+        : `${frequency ?? 'Recurring'} from ${row.startDate}${row.endDate ? ' through ' + row.endDate : ''}`;
+    return [timing, row.description].filter(Boolean).join(' · ');
+}
+
 const CONTRIBUTION_TYPES = [{ label: 'Contribution', value: 'contribution' }, { label: 'Withdrawal', value: 'withdrawal' }];
 const CONTRIBUTION_KINDS = [{ label: 'One-off', value: 'one-off' }, { label: 'Recurring', value: 'recurring' }];
 
-function ContributionForm({ investmentId, contribution, currency, onSave, onCancel }: { investmentId: string; contribution: InvestmentContribution | null; currency: Currency; onSave: () => void; onCancel: () => void; }) {
+function ContributionForm({ investmentId, contribution, currency, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { investmentId: string; contribution: InvestmentContribution | null; currency: Currency }) {
     const uid = useId();
-    const toast = useToast();
+    const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [contribType, setContribType] = useState<'contribution' | 'withdrawal'>(contribution?.type || 'contribution');
     const [contribKind, setContribKind] = useState<'one-off' | 'recurring'>(contribution?.kind || 'one-off');
     const [amount, setAmount] = useState(contribution?.amount || 0);
@@ -284,31 +330,45 @@ function ContributionForm({ investmentId, contribution, currency, onSave, onCanc
     const [startDate, setStartDate] = useState(contribution?.startDate || getCurrentYearMonth());
     const [endDate, setEndDate] = useState(contribution?.endDate || '');
     const [frequency, setFrequency] = useState<Frequency>(contribution?.frequency || 'monthly');
+    const [customIntervalMonths, setCustomIntervalMonths] = useState<number | null>(
+        contribution?.customIntervalMonths ?? (contribution?.frequency === 'custom' ? 1 : null)
+    );
+    const hasCustomInterval = contribKind === 'recurring' && frequency === 'custom';
     const [description, setDescription] = useState(contribution?.description || '');
     const [isActive, setIsActive] = useState(contribution?.isActive ?? true);
-    const [error, setError] = useState('');
-    const [isSaving, setIsSaving] = useState(false);
 
     const handleSubmit = async () => {
-        setError('');
-        setIsSaving(true);
-        try {
-            const payload = {
-                type: contribType, kind: contribKind, amount,
-                scheduledDate: contribKind === 'one-off' ? scheduledDate : undefined,
-                startDate: contribKind === 'recurring' ? startDate : undefined,
-                endDate: contribKind === 'recurring' && endDate ? endDate : undefined,
-                frequency: contribKind === 'recurring' ? frequency : undefined,
-                description: description || undefined, isActive,
-            };
-            const result = contribution ? await updateContribution(investmentId, contribution.id, payload) : await createContribution(investmentId, payload);
-            if (!result.success) { setError(result.error || 'Failed to save'); return; }
-            toast.success('Success', contribution ? 'Contribution updated' : 'Contribution added');
-            onSave();
-        } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
+        if (isSaving) return;
+        if (amount <= 0) { setError('Enter an amount greater than zero.'); return; }
+        if (contribKind === 'one-off' && !isYearMonth(scheduledDate)) { setError('Choose a scheduled month.'); return; }
+        if (contribKind === 'recurring' && (!isYearMonth(startDate) || (endDate && endDate < startDate))) {
+            setError('Choose a start month and an optional end month on or after it.');
+            return;
+        }
+        if (hasCustomInterval && (!customIntervalMonths || !Number.isInteger(customIntervalMonths) || customIntervalMonths < 1 || customIntervalMonths > 1200)) {
+            setError('Enter a whole number of months from 1 to 1200.');
+            return;
+        }
+        const payload = {
+            type: contribType, kind: contribKind, amount,
+            scheduledDate: contribKind === 'one-off' ? scheduledDate : undefined,
+            startDate: contribKind === 'recurring' ? startDate : undefined,
+            endDate: contribKind === 'recurring' && endDate ? endDate : undefined,
+            frequency: contribKind === 'recurring' ? frequency : undefined,
+            customIntervalMonths: hasCustomInterval ? customIntervalMonths ?? undefined : undefined,
+            description: description.trim() || undefined, isActive,
+        };
+        await save(() => contribution
+            ? updateContribution(investmentId, contribution.id, {
+                ...payload,
+                endDate: payload.endDate ?? null,
+                customIntervalMonths: payload.customIntervalMonths ?? null,
+                description: payload.description ?? null,
+            })
+            : createContribution(investmentId, payload), contribution ? 'Contribution updated' : 'Contribution added');
     };
 
-    useDialogDraft({ contribType, contribKind, amount, scheduledDate, startDate, endDate, frequency, description, isActive });
+    useDialogDraft({ contribType, contribKind, amount, scheduledDate, startDate, endDate, frequency, customIntervalMonths, description, isActive });
     const onFormSubmit = useFormSubmit(handleSubmit, { disabled: isSaving });
 
     return (
@@ -345,6 +405,15 @@ function ContributionForm({ investmentId, contribution, currency, onSave, onCanc
                         <label htmlFor={`${uid}-frequency`} className="font-medium text-sm">Frequency</label>
                         <Dropdown inputId={`${uid}-frequency`} value={frequency} onChange={(e) => { if (e.value !== null) setFrequency(e.value); }} options={FREQUENCIES} optionLabel="label" optionValue="value" />
                     </div>
+                    {hasCustomInterval && (
+                        <div className="flex flex-col gap-1">
+                            <label htmlFor={`${uid}-interval-months`} className="font-medium text-sm">Interval (months)</label>
+                            <InputNumber inputId={`${uid}-interval-months`} value={customIntervalMonths}
+                                onValueChange={e => setCustomIntervalMonths(e.value)} locale="fi-FI"
+                                useGrouping={false} min={1} max={1200} maxFractionDigits={0} placeholder="e.g., 6" />
+                            <HelpTip text="The first payment falls in the start month. Enter 6 to repeat every six months." />
+                        </div>
+                    )}
                     <div className="flex flex-col gap-1">
                         <label htmlFor={`${uid}-start-date`} className="font-medium text-sm">Start Date</label>
                         <MonthPicker inputId={`${uid}-start-date`} value={startDate} onChange={setStartDate} placeholder="First occurrence" helpText="The month the recurring contribution begins." />
@@ -362,25 +431,18 @@ function ContributionForm({ investmentId, contribution, currency, onSave, onCanc
             </div>
 
             <div className="flex items-center gap-2">
-                <Checkbox inputId="contribActive" checked={isActive} onChange={(e) => setIsActive(e.checked ?? true)} />
-                <label htmlFor="contribActive" className="text-sm">Active</label>
+                <Checkbox inputId={`${uid}-active`} checked={isActive} onChange={(e) => setIsActive(e.checked ?? true)} />
+                <label htmlFor={`${uid}-active`} className="text-sm">Active</label>
                 <Tooltip content="Inactive contributions are paused and won't affect projections"><button type="button" aria-label="More information" className="inline-flex min-h-11 min-w-11 items-center justify-center"><MdInfo className="contribActiveHelp text-xs opacity-50 cursor-help" /></button></Tooltip>
             </div>
 
             <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} />
+                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
                 <Button label={contribution ? 'Save' : 'Create'} icon={contribution ? <MdCheck /> : <MdAdd />} loading={isSaving} type="submit" />
             </div>
         </form>
     );
 }
-
-type ReceivableFormCallbacks = {
-    isSaving: boolean;
-    onSavingChange: (saving: boolean) => void;
-    onSave: () => void;
-    onCancel: () => void;
-};
 
 function describeReceivableBalance(receivable: ReceivableDetail, currentMonth: string) {
     if (isYearMonth(receivable.startDate) && receivable.startDate > currentMonth) {
@@ -392,9 +454,9 @@ function describeReceivableBalance(receivable: ReceivableDetail, currentMonth: s
         : `${remaining} · Based on the original amount and recorded repayments`;
 }
 
-function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel }: ReceivableFormCallbacks & { receivable: ReceivableDetail | null }) {
+function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { receivable: ReceivableDetail | null }) {
     const uid = useId();
-    const toast = useToast();
+    const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [name, setName] = useState(receivable?.name || '');
     const [description, setDescription] = useState(receivable?.description || '');
     const [currency, setCurrency] = useState<Currency>(receivable?.currency || 'EUR');
@@ -404,7 +466,6 @@ function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel
     const [annualInterestRate, setAnnualInterestRate] = useState(receivable?.annualInterestRate ?? null);
     const [expectedMonthlyRepayment, setExpectedMonthlyRepayment] = useState(receivable?.expectedMonthlyRepayment ?? null);
     const [note, setNote] = useState(receivable?.note || '');
-    const [error, setError] = useState('');
     const currencyLocked = !!receivable && (receivable.hasCheckIns || receivable.repayments.length > 0);
 
     const handleSubmit = async () => {
@@ -412,28 +473,12 @@ function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel
         if (!name.trim()) { setError('Name is required.'); return; }
         if (initialPrincipal <= 0) { setError('Enter an original amount greater than zero.'); return; }
         if (!isYearMonth(startDate)) { setError('Choose a start month.'); return; }
-        setError('');
-        onSavingChange(true);
-        try {
-            const payload = {
-                name: name.trim(), description, currency, initialPrincipal, startDate, hasInterest, note,
-                annualInterestRate: hasInterest ? annualInterestRate ?? 0 : 0,
-                expectedMonthlyRepayment: expectedMonthlyRepayment ?? 0,
-            };
-            const result = receivable ? await updateReceivable(receivable.id, payload) : await createReceivable(payload);
-            if (!result.success) {
-                const message = result.error || 'Please try again.';
-                setError(message);
-                toast.error('Could not save receivable', message);
-                return;
-            }
-            toast.success(receivable ? 'Receivable updated' : 'Receivable added');
-            onSave();
-        } catch {
-            const message = 'Could not confirm the save. Check your connection.';
-            setError(message);
-            toast.error('Could not save receivable', message);
-        } finally { onSavingChange(false); }
+        const payload = {
+            name: name.trim(), description, currency, initialPrincipal, startDate, hasInterest, note,
+            annualInterestRate: hasInterest ? annualInterestRate ?? 0 : 0,
+            expectedMonthlyRepayment: expectedMonthlyRepayment ?? 0,
+        };
+        await save(() => receivable ? updateReceivable(receivable.id, payload) : createReceivable(payload), receivable ? 'Receivable updated' : 'Receivable added');
     };
 
     useDialogDraft({ name, description, currency, initialPrincipal, startDate, hasInterest, annualInterestRate, expectedMonthlyRepayment, note });
@@ -509,14 +554,13 @@ function ReceivableForm({ receivable, isSaving, onSavingChange, onSave, onCancel
     );
 }
 
-function RepaymentForm({ receivable, isSaving, onSavingChange, onSave, onCancel }: ReceivableFormCallbacks & { receivable: ReceivableDetail }) {
+function RepaymentForm({ receivable, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { receivable: ReceivableDetail }) {
     const uid = useId();
-    const toast = useToast();
+    const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const currentMonth = getCurrentYearMonth();
     const [date, setDate] = useState<string | null>(currentMonth);
     const [amount, setAmount] = useState<number | null>(null);
     const [description, setDescription] = useState('');
-    const [error, setError] = useState('');
     const { currency, openingMonth, startDate } = receivable;
     const dateIsValid = isYearMonth(date) && date >= startDate && date <= currentMonth;
 
@@ -524,23 +568,7 @@ function RepaymentForm({ receivable, isSaving, onSavingChange, onSave, onCancel 
         if (isSaving) return;
         if (!dateIsValid) { setError('Choose a month between the start month and this month.'); return; }
         if (amount === null || amount <= 0) { setError('Enter a repayment amount greater than zero.'); return; }
-        setError('');
-        onSavingChange(true);
-        try {
-            const result = await createRepayment(receivable.id, { date, amount, currency, description: description.trim() || undefined });
-            if (!result.success) {
-                const message = result.error || 'Please try again.';
-                setError(message);
-                toast.error('Could not record repayment', message);
-                return;
-            }
-            toast.success('Repayment recorded');
-            onSave();
-        } catch {
-            const message = 'Could not confirm the save. Check the repayment history before trying again.';
-            setError(message);
-            toast.error('Could not confirm repayment', message);
-        } finally { onSavingChange(false); }
+        await save(() => createRepayment(receivable.id, { date, amount, currency, description: description.trim() || undefined }), 'Repayment recorded');
     };
 
     useDialogDraft({ date, amount, description });
@@ -591,9 +619,9 @@ const INTEREST_MODELS = [
     { label: 'Variable Rate', value: 'variable' },
 ];
 
-function DebtForm({ debt, onSave, onCancel }: { debt: Debt | null; onSave: () => void; onCancel: () => void; }) {
+function DebtForm({ debt, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { debt: Debt | null }) {
     const uid = useId();
-    const toast = useToast();
+    const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [name, setName] = useState(debt?.name || '');
     const [description, setDescription] = useState(debt?.description || '');
     const [currency, setCurrency] = useState<Currency>(debt?.currency || 'EUR');
@@ -606,28 +634,20 @@ function DebtForm({ debt, onSave, onCancel }: { debt: Debt | null; onSave: () =>
     const [monthlyPayment, setMonthlyPayment] = useState(debt?.monthlyPayment || 0);
     const [installmentAmount, setInstallmentAmount] = useState(debt?.installmentAmount || 0);
     const [totalInstallments, setTotalInstallments] = useState(debt?.totalInstallments || 0);
-    const [error, setError] = useState('');
-    const [isSaving, setIsSaving] = useState(false);
 
     const handleSubmit = async () => {
+        if (isSaving) return;
         if (!name.trim()) { setError('Debt name is required.'); return; }
-        setError('');
-        setIsSaving(true);
-        try {
-            const payload = {
-                name, description: description || undefined, currency, debtType, initialPrincipal, startDate,
-                interestModelType: debtType === 'amortized' ? interestModelType : undefined,
-                fixedInterestRate: interestModelType === 'fixed' ? fixedInterestRate : undefined,
-                referenceRateMargin: interestModelType === 'variable' ? referenceRateMargin : undefined,
-                monthlyPayment: debtType === 'amortized' ? monthlyPayment || undefined : undefined,
-                installmentAmount: debtType === 'fixed-installment' ? installmentAmount || undefined : undefined,
-                totalInstallments: debtType === 'fixed-installment' ? totalInstallments || undefined : undefined,
-            };
-            const result = debt ? await updateDebt(debt.id, payload) : await createDebt(payload);
-            if (!result.success) { setError(result.error || 'Failed to save'); return; }
-            toast.success('Success', debt ? 'Debt updated successfully' : 'Debt created successfully');
-            onSave();
-        } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
+        const payload = {
+            name, description: description || undefined, currency, debtType, initialPrincipal, startDate,
+            interestModelType: debtType === 'amortized' ? interestModelType : undefined,
+            fixedInterestRate: interestModelType === 'fixed' ? fixedInterestRate : undefined,
+            referenceRateMargin: interestModelType === 'variable' ? referenceRateMargin : undefined,
+            monthlyPayment: debtType === 'amortized' ? monthlyPayment || undefined : undefined,
+            installmentAmount: debtType === 'fixed-installment' ? installmentAmount || undefined : undefined,
+            totalInstallments: debtType === 'fixed-installment' ? totalInstallments || undefined : undefined,
+        };
+        await save(() => debt ? updateDebt(debt.id, payload) : createDebt(payload), debt ? 'Debt updated successfully' : 'Debt created successfully');
     };
 
     useDialogDraft({ name, description, currency, debtType, initialPrincipal, startDate, interestModelType, fixedInterestRate, referenceRateMargin, monthlyPayment, installmentAmount, totalInstallments });
@@ -718,30 +738,23 @@ function DebtForm({ debt, onSave, onCancel }: { debt: Debt | null; onSave: () =>
             )}
 
             <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} />
+                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
                 <Button label={debt ? 'Save Changes' : 'Create Debt'} icon={debt ? <MdCheck /> : <MdAdd />} loading={isSaving} type="submit" />
             </div>
         </form>
     );
 }
 
-function ReferenceRateForm({ debtId, onSave, onCancel }: { debtId: string; onSave: () => void; onCancel: () => void; }) {
+function ReferenceRateForm({ debtId, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { debtId: string }) {
     const uid = useId();
-    const toast = useToast();
+    const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [yearMonth, setYearMonth] = useState(getCurrentYearMonth());
     const [rate, setRate] = useState(0);
-    const [error, setError] = useState('');
-    const [isSaving, setIsSaving] = useState(false);
 
     const handleSubmit = async () => {
-        setError('');
-        setIsSaving(true);
-        try {
-            const result = await setReferenceRate(debtId, yearMonth, rate);
-            if (!result.success) { setError(result.error || 'Failed to save'); return; }
-            toast.success('Success', 'Reference rate added');
-            onSave();
-        } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
+        if (isSaving) return;
+        if (!isYearMonth(yearMonth)) { setError('Choose a month for the reference rate.'); return; }
+        await save(() => setReferenceRate(debtId, yearMonth, rate), 'Reference rate added');
     };
 
     useDialogDraft({ yearMonth, rate });
@@ -764,31 +777,25 @@ function ReferenceRateForm({ debtId, onSave, onCancel }: { debtId: string; onSav
             </div>
 
             <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} />
+                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
                 <Button label="Add Rate" icon={<MdAdd />} loading={isSaving} type="submit" />
             </div>
         </form>
     );
 }
 
-function ExtraPaymentForm({ debtId, currency, onSave, onCancel }: { debtId: string; currency: Currency; onSave: () => void; onCancel: () => void; }) {
+function ExtraPaymentForm({ debtId, currency, isSaving, onSavingChange, onSave, onCancel }: FormCallbacks & { debtId: string; currency: Currency }) {
     const uid = useId();
-    const toast = useToast();
+    const { error, setError, save } = useEntitySave({ isSaving, onSavingChange, onSave });
     const [date, setDate] = useState(getCurrentYearMonth());
     const [amount, setAmount] = useState(0);
     const [description, setDescription] = useState('');
-    const [error, setError] = useState('');
-    const [isSaving, setIsSaving] = useState(false);
 
     const handleSubmit = async () => {
-        setError('');
-        setIsSaving(true);
-        try {
-            const result = await createExtraPayment(debtId, { date, amount, description: description || undefined });
-            if (!result.success) { setError(result.error || 'Failed to save'); return; }
-            toast.success('Success', 'Extra payment recorded');
-            onSave();
-        } catch { setError('An error occurred.'); } finally { setIsSaving(false); }
+        if (isSaving) return;
+        if (!isYearMonth(date)) { setError('Choose a payment month.'); return; }
+        if (amount <= 0) { setError('Enter an amount greater than zero.'); return; }
+        await save(() => createExtraPayment(debtId, { date, amount, description: description || undefined }), 'Extra payment recorded');
     };
 
     useDialogDraft({ date, amount, description });
@@ -815,7 +822,7 @@ function ExtraPaymentForm({ debtId, currency, onSave, onCancel }: { debtId: stri
             </div>
 
             <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} />
+                <Button type="button" label="Cancel" severity="secondary" outlined onClick={onCancel} disabled={isSaving} />
                 <Button label="Add Payment" icon={<MdAdd />} loading={isSaving} type="submit" />
             </div>
         </form>
@@ -849,7 +856,16 @@ function cashSubtitle(account: FinancialAccount, balance: CashBalance | undefine
     return `${formatCurrency(balance.amount, account.currency)} · ${origin}`;
 }
 
-export function EntityListDrawer({ visible, category, onClose, onRefresh, editEntityId }: EntityListDrawerProps) {
+function newEntityForm(category: EntityCategory): FormState {
+    switch (category) {
+        case 'cash': return { kind: 'account', account: null };
+        case 'investments': return { kind: 'investment', investment: null };
+        case 'receivables': return { kind: 'receivable', receivable: null };
+        case 'debts': return { kind: 'debt', debt: null };
+    }
+}
+
+export function EntityListDrawer({ visible, category, onClose, onRefresh, editEntityId, createOnly = false }: EntityListDrawerProps) {
     const config = categoryConfig[category];
     const toast = useToast();
     const announceDeleted = useUndoToast();
@@ -859,8 +875,9 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
 
     const [isLoading, setIsLoading] = useState(false);
     const [showArchived, setShowArchived] = useState(false);
-    const [formState, setFormState] = useState<FormState>({ kind: 'none' });
-    const [isSavingReceivable, setIsSavingReceivable] = useState(false);
+    const [listForm, setFormState] = useState<FormState>({ kind: 'none' });
+    const formState = createOnly ? newEntityForm(category) : listForm;
+    const [isSaving, onSavingChange] = useState(false);
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const fetchGeneration = useRef(0);
     const loadedCategories = useRef(new Set<EntityCategory>());
@@ -962,9 +979,9 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     }, [category]);
 
     useEffect(() => {
-        if (visible) void fetchData();
+        if (visible && !createOnly) void fetchData();
         else fetchGeneration.current++;
-    }, [visible, fetchData]);
+    }, [visible, createOnly, fetchData]);
 
     useDataRefresh(() => {
         if (visible && formState.kind === 'none') return fetchData();
@@ -993,15 +1010,26 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     }, [editEntityId, isLoading, category, accounts, investments, receivables, debts, formState.kind]);
 
     const handleFormSave = async () => {
-        if (formState.kind === 'receivable' && !formState.receivable) setShowArchived(false);
+        if (createOnly) {
+            onClose();
+            onRefresh?.();
+            return;
+        }
+        if ((formState.kind === 'account' && !formState.account)
+            || (formState.kind === 'investment' && !formState.investment)
+            || (formState.kind === 'receivable' && !formState.receivable)
+            || (formState.kind === 'debt' && !formState.debt)) setShowArchived(false);
         setFormState({ kind: 'none' });
         await fetchData();
         onRefresh?.();
     };
 
     const handleFormCancel = () => {
-        if (!isSavingReceivable) setFormState({ kind: 'none' });
+        if (isSaving) return;
+        if (createOnly) onClose();
+        else setFormState({ kind: 'none' });
     };
+    const formCallbacks = { isSaving, onSavingChange, onSave: handleFormSave, onCancel: handleFormCancel };
 
     const handleArchive = async (id: string, archive: boolean) => {
         try {
@@ -1142,9 +1170,10 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
                             {isExpanded && (
                                 <div className="animate-fade-in">
                                 <SubEntityList
-                                    items={invContribs.map(c => ({ id: c.id, label: `${c.type === 'contribution' ? '+' : '-'}${formatCurrency(c.amount, inv.currency)}`, detail: c.kind === 'one-off' ? c.scheduledDate || '' : `${c.frequency} from ${c.startDate}`, inactive: !c.isActive }))}
-                                    onAdd={() => setFormState({ kind: 'contribution', investmentId: inv.id, contribution: null, currency: inv.currency })}
-                                    onEditItem={(subId) => { const c = invContribs.find(x => x.id === subId); if (c) setFormState({ kind: 'contribution', investmentId: inv.id, contribution: c, currency: inv.currency }); }}
+                                    title="Contributions and withdrawals"
+                                    items={invContribs.map(c => ({ id: c.id, label: `${c.type === 'contribution' ? '+' : '-'}${formatCurrency(c.amount, inv.currency)}`, detail: contributionDetail(c), inactive: !c.isActive }))}
+                                    onAdd={inv.isArchived ? undefined : () => setFormState({ kind: 'contribution', investmentId: inv.id, contribution: null, currency: inv.currency })}
+                                    onEditItem={inv.isArchived ? undefined : (subId) => { const c = invContribs.find(x => x.id === subId); if (c) setFormState({ kind: 'contribution', investmentId: inv.id, contribution: c, currency: inv.currency }); }}
                                     onDeleteItem={(subId) => handleDeleteSubEntity(inv.id, subId, 'contribution')}
                                     addLabel="Add Contribution"
                                 />
@@ -1270,14 +1299,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
         }
     };
 
-    const openCreateForm = () => {
-        switch (category) {
-            case 'cash': setFormState({ kind: 'account', account: null }); break;
-            case 'investments': setFormState({ kind: 'investment', investment: null }); break;
-            case 'receivables': setFormState({ kind: 'receivable', receivable: null }); break;
-            case 'debts': setFormState({ kind: 'debt', debt: null }); break;
-        }
-    };
+    const openCreateForm = () => setFormState(newEntityForm(category));
 
     const formTitle = (() => {
         switch (formState.kind) {
@@ -1303,7 +1325,7 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
     return (
         <>
             <Sidebar
-                visible={visible}
+                visible={visible && !createOnly}
                 onHide={onClose}
                 position="right"
                 header={sidebarHeader}
@@ -1332,15 +1354,17 @@ export function EntityListDrawer({ visible, category, onClose, onRefresh, editEn
             </Sidebar>
 
             {/* Form Dialog */}
-            <Dialog header={formTitle} visible={formState.kind !== 'none'} onHide={handleFormCancel} style={{ width: '500px' }} modal closable={!isSavingReceivable} closeOnEscape={!isSavingReceivable}>
-                {formState.kind === 'account' && <AccountForm account={formState.account} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'investment' && <InvestmentForm investment={formState.investment} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'contribution' && <ContributionForm investmentId={formState.investmentId} contribution={formState.contribution} currency={formState.currency} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'receivable' && <ReceivableForm receivable={formState.receivable} isSaving={isSavingReceivable} onSavingChange={setIsSavingReceivable} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'repayment' && <RepaymentForm receivable={formState.receivable} isSaving={isSavingReceivable} onSavingChange={setIsSavingReceivable} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'debt' && <DebtForm debt={formState.debt} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'referenceRate' && <ReferenceRateForm debtId={formState.debtId} onSave={handleFormSave} onCancel={handleFormCancel} />}
-                {formState.kind === 'extraPayment' && <ExtraPaymentForm debtId={formState.debtId} currency={formState.currency} onSave={handleFormSave} onCancel={handleFormCancel} />}
+            <Dialog header={formTitle} visible={visible && formState.kind !== 'none'} onHide={handleFormCancel} style={{ width: '500px' }} modal closable={!isSaving} closeOnEscape={!isSaving}>
+                <fieldset disabled={isSaving} aria-busy={isSaving} className="min-w-0">
+                    {formState.kind === 'account' && <AccountForm account={formState.account} {...formCallbacks} />}
+                    {formState.kind === 'investment' && <InvestmentForm investment={formState.investment} {...formCallbacks} />}
+                    {formState.kind === 'contribution' && <ContributionForm investmentId={formState.investmentId} contribution={formState.contribution} currency={formState.currency} {...formCallbacks} />}
+                    {formState.kind === 'receivable' && <ReceivableForm receivable={formState.receivable} {...formCallbacks} />}
+                    {formState.kind === 'repayment' && <RepaymentForm receivable={formState.receivable} {...formCallbacks} />}
+                    {formState.kind === 'debt' && <DebtForm debt={formState.debt} {...formCallbacks} />}
+                    {formState.kind === 'referenceRate' && <ReferenceRateForm debtId={formState.debtId} {...formCallbacks} />}
+                    {formState.kind === 'extraPayment' && <ExtraPaymentForm debtId={formState.debtId} currency={formState.currency} {...formCallbacks} />}
+                </fieldset>
             </Dialog>
         </>
     );

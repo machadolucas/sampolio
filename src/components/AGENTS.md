@@ -47,7 +47,7 @@ Entity create/edit forms:
 - `users-modal.tsx` — Admin user management (incl. a Passkeys count column and a per-user **Remove passkeys** action in the edit dialog)
 - `index.ts` — Barrel exports for all modals
 
-Investment / debt / receivable create-edit forms are no longer standalone modal files — they are rendered from `ui/entity-list-drawer.tsx` (routed via `ui/entity-modal-router.tsx`).
+`ui/entity-modal-router.tsx` passes `createOnly` to `ui/entity-list-drawer.tsx` for direct Add actions. These open the form without a list read and return to the opener. Manage and balance tiles open the list. The forms share `useEntitySave` to handle pending writes, retries and feedback.
 
 ### `mortgage/`
 Shared-mortgage UI: `mortgage-setup-wizard.tsx`, `mortgage-ledger-table.tsx`, `mortgage-charts.tsx`, `mortgage-sankey.tsx`, `mortgage-history-strips.tsx`, `mortgage-extra-payments.tsx`, `mortgage-panels.tsx`, `mortgage-dialogs.tsx`, `mortgage-terms-dialog.tsx`, `mortgage-month-explainer.tsx` (the step-by-step "How is this calculated?" sheet; `docs/mortgage.md` §6), `mortgage-reconcile-dialog.tsx`, `mortgage-import-dialog.tsx`.
@@ -111,7 +111,7 @@ Pieces of the `/overview` wealth dashboard:
 
 ### `ui/`
 Shared UI components:
-- `command-palette.tsx` — Cmd+K command palette with search, navigation, and action commands (incl. `action-demo-mode` toggle)
+- `command-palette.tsx` — Cmd+K command palette with search, navigation, and action commands (incl. `action-demo-mode` toggle). Global shortcuts yield to open Base UI dialogs and confirmations.
 - `jiggle-reorder.tsx` — shared iOS-style jiggle-mode reorder primitive (`useJiggleReorder` hook + `JiggleModeBar` pill); long-press → mode, drag/arrow-keys reorder; wobble on `[data-jiggle-inner]`, drag on `[data-jiggle-item]`; pure math in `src/lib/reorder-utils.ts`. Used by /split (group list), /bank (account-picker), and Settings → General (`settings/mobile-nav-card.tsx` bottom-nav tab preview). See `docs/architecture.md` §17 Motion guidance.
 - `user-avatar.tsx` — `<UserAvatar>`: renders a user's avatar image (from `/api/avatars/[userId]`) or initials on a deterministic `getAvatarColor` hsl hash (`src/lib/avatar-utils.ts`), with `contrastTextColor` (`src/lib/color-contrast.ts`) selecting a readable foreground. Profiles resolved via the `useUserProfiles` hook (`src/lib/hooks/use-user-profiles.ts`, module cache + inflight dedup).
 - `avatar-editor-dialog.tsx` — `AvatarEditorDialog`: drop/paste/browse → EXIF-normalized ≤2048px source → `react-easy-crop` round crop + zoom (lazy-loaded dependency) → 256×256 WebP q0.85 (JPEG fallback), saved via `updateMyAvatar` / admin `updateUser`.

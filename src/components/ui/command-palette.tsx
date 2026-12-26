@@ -269,22 +269,26 @@ export function CommandPalette({
     }, [query, allCommands, onQuickAdd, appContext?.demoMasked]);
 
     // Older results stay while the next ones load, unless they can't match.
-    const dataCommands: Command[] = searchText.length < 2 || !searchText.startsWith(found.query.slice(0, 2)) ? [] : found.results.map((r) => ({
-        id: r.key,
-        label: r.title,
-        description: [
-            r.kind,
-            r.amount !== undefined && r.currency && formatCurrency(r.amount, r.currency),
-            r.date && formatDate(r.date),
-        ].filter(Boolean).join(' · '),
-        type: 'search' as CommandType,
-        icon: <MdSearch />,
-        action: () => {
-            if (r.href) router.push(r.href);
-            else if (r.drawer) appContext?.openDrawer({ mode: 'edit', ...r.drawer });
-        },
-    }));
-    const filteredCommands = [...matchingCommands, ...dataCommands];
+    const filteredCommands = useMemo(() => {
+        if (!isOpen) return [];
+        if (searchText.length < 2 || !searchText.startsWith(found.query.slice(0, 2))) return matchingCommands;
+        const dataCommands: Command[] = found.results.map((r) => ({
+            id: r.key,
+            label: r.title,
+            description: [
+                r.kind,
+                r.amount !== undefined && r.currency && formatCurrency(r.amount, r.currency),
+                r.date && formatDate(r.date),
+            ].filter(Boolean).join(' · '),
+            type: 'search' as CommandType,
+            icon: <MdSearch />,
+            action: () => {
+                if (r.href) router.push(r.href);
+                else if (r.drawer) appContext?.openDrawer({ mode: 'edit', ...r.drawer });
+            },
+        }));
+        return [...matchingCommands, ...dataCommands];
+    }, [isOpen, matchingCommands, searchText, found, router, appContext]);
 
     const executeCommand = useCallback((command: Command) => {
         switch (command.type) {
@@ -510,35 +514,19 @@ export function useCommandPalette(shortcuts?: {
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
-            // Don't handle shortcuts when typing in inputs
+            if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || !['k', 'm', 'i', 'e'].includes(e.key)) return;
             const target = e.target as HTMLElement;
             const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
-
-            if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-                e.preventDefault();
-                setIsOpen(prev => !prev);
-                return;
-            }
-
-            // Only handle other shortcuts when not in an input
-            if (isInput) return;
-
-            if ((e.metaKey || e.ctrlKey) && e.key === 'm') {
-                e.preventDefault();
-                shortcuts?.onReconcile?.();
-                return;
-            }
-
-            if ((e.metaKey || e.ctrlKey) && e.key === 'i') {
-                e.preventDefault();
-                shortcuts?.onAddIncome?.();
-                return;
-            }
-
-            if ((e.metaKey || e.ctrlKey) && e.key === 'e') {
-                e.preventDefault();
-                shortcuts?.onAddExpense?.();
-                return;
+            if (isInput && e.key !== 'k') return;
+            e.preventDefault();
+            // Keep global actions from replacing a draft or bypassing a confirmation.
+            // The palette itself is not a Base UI dialog, so its toggle still works.
+            if (document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open]')) return;
+            switch (e.key) {
+                case 'k': setIsOpen(prev => !prev); break;
+                case 'm': shortcuts?.onReconcile?.(); break;
+                case 'i': shortcuts?.onAddIncome?.(); break;
+                case 'e': shortcuts?.onAddExpense?.(); break;
             }
         };
 

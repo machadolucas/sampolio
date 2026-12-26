@@ -2,7 +2,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/providers/theme-provider';
-import { createRepayment, getReceivableDetails, updateReceivable } from '@/lib/actions/receivables';
+import { createReceivable, createRepayment, getReceivableDetails, updateReceivable } from '@/lib/actions/receivables';
 import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { createMockReceivable } from '@/test/mocks';
@@ -130,5 +130,51 @@ describe('receivables in EntityListDrawer', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archived' }));
         expect(screen.getByText('Loan to Sam')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /record repayment/i })).not.toBeInTheDocument();
+    });
+});
+
+describe('direct entity creation', () => {
+    it.each([
+        ['cash', 'New Account'],
+        ['investments', 'New Investment'],
+        ['receivables', 'New Receivable'],
+        ['debts', 'New Debt'],
+    ] as const)('opens the %s form without a list', async (category, title) => {
+        const close = vi.fn();
+        const refresh = vi.fn();
+        render(<ThemeProvider><EntityListDrawer category={category} visible createOnly onClose={close} onRefresh={refresh} /></ThemeProvider>);
+        expect(await screen.findByRole('dialog', { name: title })).toBeVisible();
+        expect(screen.getAllByRole('dialog')).toHaveLength(1);
+        expect(getReceivableDetails).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(close).toHaveBeenCalledOnce();
+        expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it('sends one pending mutation, keeps a rejected draft and refreshes only on success', async () => {
+        const close = vi.fn();
+        const refresh = vi.fn();
+        const pending = Promise.withResolvers<Awaited<ReturnType<typeof createReceivable>>>();
+        vi.mocked(createReceivable).mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ success: true, data: receivable });
+        render(<ThemeProvider><EntityListDrawer category="receivables" visible createOnly onClose={close} onRefresh={refresh} /></ThemeProvider>);
+        const name = await screen.findByLabelText('Name');
+        fireEvent.change(name, { target: { value: 'Deposit' } });
+        changeNumber(screen.getByLabelText('Original amount owed'), '180');
+        const submit = screen.getByRole('button', { name: 'Create Receivable' });
+        fireEvent.click(submit);
+        fireEvent.click(submit);
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled());
+        expect(screen.queryByRole('button', { name: 'Close dialog' })).not.toBeInTheDocument();
+        expect(createReceivable).toHaveBeenCalledOnce();
+        pending.resolve({ success: false, error: 'Could not save your balance.' });
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not save your balance.');
+        expect(name).toHaveValue('Deposit');
+        expect(close).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Create Receivable' }));
+        await waitFor(() => expect(close).toHaveBeenCalledOnce());
+        expect(createReceivable).toHaveBeenCalledTimes(2);
+        expect(refresh).toHaveBeenCalledOnce();
+        expect(getReceivableDetails).not.toHaveBeenCalled();
     });
 });

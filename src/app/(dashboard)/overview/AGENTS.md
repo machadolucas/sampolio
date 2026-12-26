@@ -82,10 +82,9 @@ Tested in `src/components/overview/wealth-distribution.test.tsx` (jsdom).
 Copy via `plainTerm`/`helpText` (`planCheck`, `overPlan`/`underPlan`/`onPlan`, `lastMonthBaseline`, `paidOfPlanned`). Returns `null` only when there's neither a retrospective nor an actualized month (manual accounts); otherwise empty views render an `EmptyState`. It is the sole card in the chart grid's right column, with a full-width text "View month details" button → `/cashflow` beneath it.
 
 ### Quick Action Buttons
-Floating action buttons for common operations:
-- Add Income, Add Expense — opens `CashflowItemModal`
-- Add Receivable — opens receivable form in drawer
-- Add Debt — opens debt form in drawer
+The Quick actions toolbar opens `CashflowItemModal` for Add Income and Add Expense.
+Add Receivable and Add Debt go directly to their forms via `EntityModalRouter`.
+Balance tiles still open the list for that category.
 
 ### Last Reconciled Date
 Shows when data was last reconciled. Clicking opens the reconciliation wizard.

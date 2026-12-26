@@ -10,6 +10,7 @@ import {
   createContribution as dbCreateContribution,
   updateContribution as dbUpdateContribution,
   deleteContribution as dbDeleteContribution,
+  InvestmentContributionError,
 } from '@/lib/db/investments';
 import {
   cachedGetInvestmentAccounts,
@@ -17,6 +18,8 @@ import {
   cachedGetContributions,
 } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
+import { clearNullsInPatch } from '@/lib/patch-utils';
+import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
 import type { ApiResponse, InvestmentAccount, InvestmentContribution, Deleted } from '@/types';
 
 const createInvestmentSchema = z.object({
@@ -24,28 +27,42 @@ const createInvestmentSchema = z.object({
   description: z.string().optional(),
   currency: z.enum(CURRENCY_VALUES),
   startingValuation: z.number().min(0, 'Starting valuation must be non-negative'),
-  valuationDate: z.string().regex(/^\d{4}-\d{2}$/, 'Invalid date format (YYYY-MM)'),
+  valuationDate: yearMonthSchema,
   annualGrowthRate: z.number().min(-100).max(1000, 'Growth rate must be reasonable'),
 });
 
 const updateInvestmentSchema = createInvestmentSchema.partial().extend({
+  description: z.string().optional().nullable(),
   isArchived: z.boolean().optional(),
 });
 
+const contributionFrequency = z.enum(['monthly', 'quarterly', 'yearly', 'custom']);
+const contributionInterval = z.number().int().min(1).max(1200);
 const createContributionSchema = z.object({
   type: z.enum(['contribution', 'withdrawal']),
   kind: z.enum(['one-off', 'recurring']),
   amount: z.number().positive('Amount must be positive'),
   description: z.string().optional(),
-  scheduledDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
-  frequency: z.enum(['monthly', 'quarterly', 'yearly', 'custom']).optional(),
-  customIntervalMonths: z.number().positive().optional(),
-  startDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
-  endDate: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+  scheduledDate: yearMonthSchema.optional(),
+  frequency: contributionFrequency.optional(),
+  customIntervalMonths: contributionInterval.optional(),
+  startDate: yearMonthSchema.optional(),
+  endDate: yearMonthSchema.optional(),
   isActive: z.boolean().optional(),
 });
 
-const updateContributionSchema = createContributionSchema.partial();
+const updateContributionSchema = createContributionSchema.partial().extend({
+  description: z.string().optional().nullable(),
+  scheduledDate: yearMonthSchema.optional().nullable(),
+  frequency: contributionFrequency.optional().nullable(),
+  customIntervalMonths: contributionInterval.optional().nullable(),
+  startDate: yearMonthSchema.optional().nullable(),
+  endDate: yearMonthSchema.optional().nullable(),
+});
+
+const contributionClearableFields = [
+  'description', 'scheduledDate', 'frequency', 'customIntervalMonths', 'startDate', 'endDate',
+] as const;
 
 // ============================================================
 // INVESTMENT ACCOUNTS ACTIONS
@@ -120,7 +137,8 @@ export async function updateInvestmentAccount(
       return { success: false, error: 'Unauthorized' };
     }
 
-    const validated = updateInvestmentSchema.parse(data);
+    idSchema.parse(investmentId);
+    const validated = clearNullsInPatch(updateInvestmentSchema.parse(data), ['description']);
     const investment = await dbUpdateInvestmentAccount(session.user.id, investmentId, validated);
 
     if (!investment) {
@@ -185,6 +203,7 @@ export async function createContribution(
       return { success: false, error: 'Unauthorized' };
     }
 
+    idSchema.parse(investmentId);
     const validated = createContributionSchema.parse(data);
     const contribution = await dbCreateContribution(session.user.id, investmentId, validated);
 
@@ -196,6 +215,7 @@ export async function createContribution(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof InvestmentContributionError) return { success: false, error: error.message };
     console.error('Create contribution error:', error);
     return { success: false, error: 'Failed to create contribution' };
   }
@@ -212,7 +232,9 @@ export async function updateContribution(
       return { success: false, error: 'Unauthorized' };
     }
 
-    const validated = updateContributionSchema.parse(data);
+    idSchema.parse(investmentId);
+    idSchema.parse(contributionId);
+    const validated = clearNullsInPatch(updateContributionSchema.parse(data), contributionClearableFields);
     const contribution = await dbUpdateContribution(
       session.user.id,
       investmentId,
@@ -232,6 +254,7 @@ export async function updateContribution(
     if (error instanceof z.ZodError) {
       return { success: false, error: error.issues[0]?.message ?? 'Validation error' };
     }
+    if (error instanceof InvestmentContributionError) return { success: false, error: error.message };
     console.error('Update contribution error:', error);
     return { success: false, error: 'Failed to update contribution' };
   }

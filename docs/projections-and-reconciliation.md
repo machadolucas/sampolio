@@ -65,7 +65,12 @@ calculateProjection(
 - **Month list** (`generateMonthList`): starts at the anchor month; ends at
   `account.customEndDate` if set, else `anchor + planningHorizonMonths − 1` — a rolling
   horizon measured from the anchor, so the forward window never shrinks between
-  check-ins. The list is capped at `MAX_MONTH_ITERATIONS` (2400 months, exported from
+  check-ins. For a fixed end month, `AccountForm` sends `planningHorizonMonths: -1`
+  and a calendar month. `validateHorizon` in `src/lib/db/accounts.ts` checks the
+  merged dates when the range changes. The first and last months count toward
+  the 600-month maximum. A stored custom end takes precedence over any rolling
+  duration. Clearing the end alone on a `-1` account restores the 36-month default.
+  The list is capped at `MAX_MONTH_ITERATIONS` (2400 months, exported from
   `src/lib/projection.ts`), which also bounds occurrence expansion
   (`getPlannedRepeatingOccurrences` requires every step to advance) and the budget month
   ranges (`monthRange` in `src/lib/budget-utils.ts`); the wealth sub-engines
@@ -297,10 +302,11 @@ decode each ledger at most once.
     pro-rated over the fraction of the cycle still ahead — real transactions drive the
     number and the flat estimate only fills the not-yet-elapsed remainder. Labeled
     "(cycle in progress)" in the cashflow line.
-  - **Forecast bills** (`basis: 'forecast'`) for every due month after that, up to
-    `currentMonth + max(planningHorizonMonths ?? 120, 1)` — or the caller's earlier
-    `endDate` (the optional last parameter of `computeCardBillTransfersForAccount`; real
-    and open-cycle bills are always kept): amount =
+  - **Forecast bills** (`basis: 'forecast'`) run through the account's custom end
+    month when set, otherwise through `currentMonth + max(planningHorizonMonths ?? 120, 1)`.
+    `computeCardBillTransfersForAccount` caps the range at the caller's earlier
+    `endDate` and at `MAX_MONTH_ITERATIONS` months ahead. Real and open-cycle bills
+    are always kept. The amount equals
     `taggedSpendForMonth` (expenses tagged with this card, see below) for the cycle's
     spend month (`due − 1` month when `paymentDueDay <= statementDay`, else `due`) + the
     card's `expectedMonthlySpend` buffer; always `isEstimate: true`, labeled "(estimate)".
@@ -500,8 +506,11 @@ keeps its first row for a duplicate month. The entity calculations anchor on
 
 - **Investments** (`calculateInvestmentProjection`): monthly growth rate =
   `(1 + annualGrowthRate/100)^(1/12) − 1`; each month adds growth + contributions −
-  withdrawals (one-off or recurring `InvestmentContribution`s with the standard interval
-  logic).
+  withdrawals. A one-off uses `scheduledDate`. Recurring contributions start
+  in `startDate` and run through the optional `endDate` inclusive. Custom schedules
+  repeat every `customIntervalMonths` months (1–1200). A legacy custom schedule
+  without an interval continues monthly. Zero annual growth keeps contributions
+  and withdrawals as the only modeled changes.
 - **Receivables** (`calculateReceivableProjection`): monthly interest =
   `annualInterestRate/100/12` when `hasInterest`; a month uses the recorded repayments
   if any. Expected repayments apply only from the requested forecast start onward.
