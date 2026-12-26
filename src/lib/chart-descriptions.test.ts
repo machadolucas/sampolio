@@ -288,15 +288,15 @@ describe('describeScenario', () => {
         { yearMonth: '2026-07', endingBalance: 1000 },
         { yearMonth: '2026-08', endingBalance: 1200 },
     ];
-    it('reports a better-off difference and staying above zero', () => {
+    it('reports the higher month-end account balance and allows zero', () => {
         const mod = [
-            { yearMonth: '2026-07', endingBalance: 1000 },
+            { yearMonth: '2026-07', endingBalance: 0 },
             { yearMonth: '2026-08', endingBalance: 1500 },
         ];
         const text = describeScenario(cur, mod, fmt).join(' ');
-        expect(text).toContain('better off');
-        expect(text).toContain('€300'); // 1500 - 1200
-        expect(text).toContain('above zero');
+        expect(text).toContain("this account's balance is €300 higher");
+        expect(text).toContain('lowest month-end balance is €0 in July 2026');
+        expect(text).toContain('at or above zero');
     });
     it('warns when the modified run dips below zero', () => {
         const mod = [
@@ -304,8 +304,11 @@ describe('describeScenario', () => {
             { yearMonth: '2026-08', endingBalance: -500 },
         ];
         const text = describeScenario(cur, mod, fmt).join(' ');
-        expect(text).toContain('worse off');
-        expect(text).toContain('drops below zero in August 2026');
+        expect(text).toContain("this account's balance is €1700 lower");
+        expect(text).toContain('first month projected to end below zero with the changes is August 2026');
+    });
+    it('reports no difference when the two final balances are equal', () => {
+        expect(describeScenario(cur, cur, fmt)[0]).toContain('same in both plans');
     });
     it('handles no changes', () => {
         expect(describeScenario([], [], fmt)[0]).toContain('Add a change');

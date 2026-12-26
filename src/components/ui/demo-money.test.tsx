@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApplyChanges } from '@/components/playground/apply-changes';
 import { ToastProvider, useToast } from '@/components/providers/toast-provider';
 import { DEMO_MODE_STORAGE_KEY, setDemoMask } from '@/lib/demo-mode';
 import { useDeviceBoolean } from '@/lib/hooks/use-device-boolean';
-import { createMockRecurringItem } from '@/test/mocks';
+import type { ScenarioChangeReview } from '@/lib/scenario-utils';
 import { ConfirmDialog, requestConfirmation } from './confirmation';
 import { DemoMoney } from './demo-money';
 
@@ -14,16 +14,9 @@ const TestDemoContext = createContext(false);
 vi.mock('@/components/layout/app-layout', () => ({
   useAppContext: () => ({ demoMasked: useContext(TestDemoContext) }),
 }));
-const updateRecurring = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/actions/recurring', () => ({
-  createRecurringItem: vi.fn(),
-  updateRecurringItem: updateRecurring,
-}));
-vi.mock('@/lib/actions/planned', () => ({
-  createPlannedItem: vi.fn(),
-  deletePlannedItem: vi.fn(),
-  updatePlannedItem: vi.fn(),
-}));
+const applyScenarioChange = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/actions/scenario-apply', () => ({ applyScenarioChange }));
+vi.mock('@/lib/hooks/use-undo-toast', () => ({ useUndoToast: () => vi.fn() }));
 vi.mock('@/lib/hooks/use-data-refresh', () => ({ notifyDataChanged: vi.fn() }));
 
 function DemoHarness({ children }: { children?: ReactNode }) {
@@ -122,22 +115,29 @@ it('updates visible and announced toast amounts in place and retains the follow-
 });
 
 it('formats a deferred What If save using the Demo mode at completion', async () => {
-  const recurring = createMockRecurringItem({ id: 'coffee', name: 'Coffee' });
-  let finish!: (value: { success: true }) => void;
-  updateRecurring.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  render(
-    <DemoHarness>
-      <ApplyChanges accountId="account" currency="EUR"
-        items={{ recurring: [recurring], planned: [], salaryByItemId: {} }}
-        mods={[{ type: 'modify-amount', itemId: recurring.id, newAmount: 42.75 }]}
-      />
-    </DemoHarness>,
-  );
+  const changes: ScenarioChangeReview[] = [{
+    accountId: 'account',
+    currency: 'EUR',
+    month: '2027-01',
+    mod: { type: 'modify-amount', itemId: 'coffee', changeId: 'change-coffee', name: 'Coffee', newAmount: 42.75 },
+    target: { kind: 'recurring', name: 'Coffee', updatedAt: '2026-01-03T08:00:00.000Z', amount: 10, startMonth: '2026-01', once: false },
+  }];
+  let finish!: (value: { success: true; data: { undoId: null } }) => void;
+  applyScenarioChange.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+
+  function ReviewedChange() {
+    const [applied, setApplied] = useState(false);
+    return applied ? null : (
+      <ApplyChanges changes={changes} accountName="Alex cash" onApplied={() => setApplied(true)} onBusyChange={() => {}} />
+    );
+  }
+
+  render(<DemoHarness><ReviewedChange /></DemoHarness>);
   fireEvent.click(screen.getByRole('button', { name: 'Change Coffee to €42,75' }));
   fireEvent.click(screen.getByRole('button', { name: 'Change amount' }));
-  await waitFor(() => expect(updateRecurring).toHaveBeenCalledOnce());
+  await waitFor(() => expect(applyScenarioChange).toHaveBeenCalledExactlyOnceWith(changes[0]));
   changeDemoFromAnotherTab(true);
-  await act(async () => finish({ success: true }));
+  await act(async () => finish({ success: true, data: { undoId: null } }));
   const viewport = screen.getByRole('region', { name: 'Notifications' });
   expect(viewport).toHaveTextContent('Coffee is now €✱✱✱,✱✱');
   expect(document.body).not.toHaveTextContent('€42,75');

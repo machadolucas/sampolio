@@ -1091,45 +1091,41 @@ own `AGENTS.md` in the same directory has the full breakdown, including the data
 
 ## 8. Playground ("What If?", `/playground`)
 
-Ephemeral scenario explorer: `runScenarioProjection` (`src/lib/actions/scenario.ts`)
-clones the live projection inputs, applies the requested modifications
-(`add-income` / `add-expense` / `remove-item` / `modify-amount`; an `add-*` mod may
-carry `isOneOff`/`scheduledDate` to model a one-off event), and runs the real
-engine twice — nothing is persisted and no cache tag exists. Engine details in
-[projections-and-reconciliation.md](projections-and-reconciliation.md). The page
-(`src/app/(dashboard)/playground/page.tsx`, subtitle "Test changes against your real
-plan — the same account, income, and bills as your Cashflow — without saving
-anything.") adds the account picker, the modification form, and the
-current-vs-modified delta view on top, plus:
+The page (`src/app/(dashboard)/playground/page.tsx`) previews edits without
+writing them. `runScenarioProjection` in `src/lib/actions/scenario.ts` compares
+the current plan and the working copy using the
+[Cashflow engine](projections-and-reconciliation.md).
 
-- **Templates over real items**: besides the add-income/add-expense templates,
-  "Cancel something" and "Change an amount" use the account's
-  real items (`getScenarioItems`) in a grouped Dropdown and emit
-  `remove-item`/`modify-amount` mods.
-- **One-off events**: the frequency picker's "Once" option + a month picker send
-  `isOneOff: true`/`scheduledDate` ('YYYY-MM'); `applyScenarioModifications` turns
-  those into a synthetic one-off `PlannedItem` (`scenario-…` id) instead of a
-  recurring item.
-- **Staged changes**: "Add another change" stacks 2–3 modifications (chips with
-  remove) so one run can answer "raise **and** a new car payment"; a filled form
-  joins the run implicitly, keeping the single-change flow one tap.
-- **Comparison chart**: a lazy ECharts "Balance over time" line chart
-  (`src/components/charts/scenario-comparison-chart.tsx`) draws the dashed Current
-  plan vs the solid With-changes series over the full horizon, with a dashed zero
-  markLine and a red null-gapped overlay series tracing below-zero stretches
-  (deliberately **not** an ECharts `visualMap`, which ECharts 6 applies unreliably
-  to 1-D line data).
-- **KPIs**: end balance current/modified/difference plus a **"Lowest point"** tile
-  (minimum `endingBalance` + its month, red when below zero).
-- **Recent runs**: a session-local list of the last 5 runs' labels + end-balance
-  deltas for quick comparison (component state only — nothing stored).
-- **Your goals move**: goals whose month changes (`goalShifts`), computed with the same joint
-  plan as the Goals page (§3), with this account's forecast swapped for the changed one.
-- **Putting it in the plan** (`src/components/playground/apply-changes.tsx`): new items are created on
-  tap. Changes to existing ones ask first: a repeating item **ends** after the current month
-  (`endDate`), so its history stays; something that hasn't happened yet is removed; a new
-  amount applies from now on. A salary opens its own form.
-- **From a subscription**: `/playground?account={id}&cancel={itemId}` starts with that item left out.
+- **Templates.** A raise models additional take-home income. Saving models an
+  expense on this account without creating a transfer. Additions repeat monthly,
+  quarterly or yearly, or land once in a chosen forecast month. “Cancel something”
+  and “Change an amount” use `getScenarioItems` for the active account.
+  A subscription link (`/playground?account={id}&cancel={itemId}`) preselects
+  the cancellation when the item is available.
+- **Staging.** “Add another change” adds a removable chip. A filled form joins
+  the run automatically. Each existing item can appear once per run. Editing,
+  resetting or switching accounts invalidates the comparison and late responses.
+  Switching with a draft asks first.
+- **Results.** `ScenarioResults` shows the account, currency, dates, end balances,
+  difference and lowest changed month end. The lazy `ScenarioComparisonChart`
+  draws dashed and solid lines, a zero reference and red diamonds on negative
+  changed months. The table covers the entire forecast in 12-month periods.
+  Recent runs keep up to five sets of raw changes, dates, accounts and deltas
+  in component state, formatted in each run’s currency with the current Demo mask.
+- **Goal dates.** `computeGoalShifts` compares the joint plan (§3) with the
+  changed account forecast. A failed comparison has a separate notice.
+- **Saving.** `ApplyChanges` confirms one reviewed change at a time. Salaries
+  open their own form. An ongoing series ends after this month. Future recurring
+  items become inactive. One-offs and future repeating planned items go to
+  Recently deleted with Undo. An amount edit changes the base amount across the
+  series, leaving individual overrides intact. After saving, the remaining
+  changes need a new run against the updated plan.
+- **Concurrency.** `applyScenarioChange` validates the review and calls
+  `commitScenarioChange` (`src/lib/db/scenario-apply.ts`). The write transaction
+  checks the active account, currency, local month and live target including its
+  revision and salary link. An addition uses its stable change UUID as the row id.
+  An identical retry recognizes that row while it exists. Deleting the row also
+  removes that retry protection. Scenario drafts themselves are never stored.
 
 ## 9. Data-integration conveniences
 

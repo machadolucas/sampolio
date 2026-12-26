@@ -3,7 +3,12 @@
 import { PageHeader, ControlGroup } from '@/components/ui/page-header';
 
 import { Suspense, useState, useMemo, useEffect, useCallback, useRef, useId } from 'react';
-import dynamic from 'next/dynamic';
+import { v4 as uuidv4 } from 'uuid';
+import { AlertBanner } from '@/components/ui/alert-banner';
+import { EmptyState } from '@/components/ui/empty-state';
+import { confirmDialog } from '@/components/ui/confirm-dialog';
+import { ScenarioResults } from '@/components/playground/scenario-results';
+import { replaceUrlParam } from '@/lib/hooks/use-url-param';
 import { useSearchParams } from 'next/navigation';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -21,26 +26,18 @@ import { formatCurrency, formatYearMonth } from '@/lib/constants';
 import { getScenarioItems, runScenarioProjection, type ScenarioItems, type ScenarioResult } from '@/lib/actions/scenario';
 import { useDataRefresh } from '@/lib/hooks/use-data-refresh';
 import type { GoalShift } from '@/lib/goal-impact';
-import { getCurrentYearMonth, getMonthsBetween } from '@/lib/projection';
+import { getMonthsBetween } from '@/lib/projection';
 import type { ScenarioModification } from '@/lib/scenario-utils';
 import type { Currency, FinancialAccount, RecurringItem, PlannedItem } from '@/types';
-import { MdPlayArrow, MdTrendingUp, MdRefresh, MdClose, MdPlaylistAdd } from 'react-icons/md';
-
-// The comparison chart is a heavy ECharts bundle — code-split it (ssr:false;
-// it's client-only) so it never bloats the playground's initial JS.
-const ChartLoading = () => <div className="h-72 lg:h-96 rounded-lg bg-muted animate-pulse" />;
-const ScenarioComparisonChart = dynamic(
-    () => import('@/components/charts/scenario-comparison-chart').then((m) => m.ScenarioComparisonChart),
-    { ssr: false, loading: ChartLoading },
-);
+import { MdPlayArrow, MdRefresh, MdClose, MdPlaylistAdd } from 'react-icons/md';
 
 type ScenarioTemplate = 'raise' | 'add-expense' | 'extra-savings' | 'cancel-item' | 'change-amount';
 
 const TEMPLATES: { label: string; value: ScenarioTemplate; description: string }[] = [
-    { label: 'Get a raise', value: 'raise', description: 'See the impact of earning more' },
-    { label: 'Add an expense', value: 'add-expense', description: 'What if you add a new regular cost?' },
-    { label: 'Start saving', value: 'extra-savings', description: 'Start putting aside money each month' },
-    { label: 'Cancel something', value: 'cancel-item', description: 'What would you save without it?' },
+    { label: 'Get a raise', value: 'raise', description: 'Add extra take-home income' },
+    { label: 'Add an expense', value: 'add-expense', description: 'Try a one-off or recurring cost' },
+    { label: 'Start saving', value: 'extra-savings', description: 'Set money aside as an expense. No transfer is made.' },
+    { label: 'Cancel something', value: 'cancel-item', description: 'End a bill or remove a future item' },
     { label: 'Change an amount', value: 'change-amount', description: 'A higher rent, a cheaper phone plan…' },
 ];
 
@@ -73,29 +70,92 @@ export default function PlaygroundPage() {
     );
 }
 
-function PlaygroundPageInner() {
-    // "Try cancelling" on a subscription links here with the item to leave out.
-    const searchParams = useSearchParams();
-    const linkedAccount = searchParams.get('account');
-    const linkedCancel = searchParams.get('cancel');
-    const appContext = useAppContext();
-    // Demo mode masks formatCurrency output; memoized labels must re-run when it flips.
-    const demoMasked = appContext?.demoMasked ?? false;
-    const fieldId = useId();
-    const accounts = useMemo(() =>
-        (appContext?.accounts || []).filter((a: FinancialAccount) => !a.isArchived),
-        [appContext?.accounts]
-    );
+type RecentRun = Pick<ScenarioResult, 'accountName' | 'currency' | 'summary'> & {
+    start: string;
+    end: string;
+    mods: ScenarioModification[];
+};
 
-    const [selectedAccountId, setSelectedAccountId] = useState<string>(linkedAccount || accounts[0]?.id || '');
-    // Accounts load async in AppLayout — on a direct page load the state above
-    // initializes empty and (with a single account) no dropdown ever renders to
-    // fix it, leaving Run permanently disabled. Backfill once accounts arrive.
-    useEffect(() => {
-        if (!selectedAccountId && accounts.length > 0) {
-            setSelectedAccountId(accounts[0].id);
-        }
-    }, [accounts, selectedAccountId]);
+function changeLabel(m: ScenarioModification, currency: Currency): string {
+    if (m.type === 'remove-item') return `Cancel ${m.name ?? 'item'}`;
+    if (m.type === 'modify-amount') return `${m.name ?? 'item'} → ${formatCurrency(m.newAmount!, currency)}`;
+    const sign = m.type === 'add-income' ? '+' : '−';
+    const when = m.isOneOff ? formatYearMonth(m.scheduledDate!) : m.frequency;
+    return `${m.name} ${sign}${formatCurrency(m.amount!, currency)} · ${when}`;
+}
+
+function PlaygroundPageInner() {
+    const params = useSearchParams();
+    const app = useAppContext();
+    const [history, setHistory] = useState<RecentRun[]>([]);
+    const accounts = (app?.accounts ?? []).filter((a) => !a.isArchived);
+    const linked = params.get('account');
+    const [initialAccount] = useState(app?.selectedAccountId);
+    const preferred = linked || initialAccount;
+    const account = accounts.find((a) => a.id === preferred) ?? accounts[0];
+    const linkedCancel = linked && account?.id !== linked ? null : params.get('cancel');
+
+    return (
+        <div className="space-y-4 lg:space-y-6 max-w-360 mx-auto py-4 lg:py-8">
+            {!account && <PageHeader title="What If?" />}
+            {app?.accountsFailed && (
+                <AlertBanner severity="error" action={{ label: 'Retry', onClick: () => void app.reloadAccounts() }}>
+                    Couldn’t load your accounts.
+                </AlertBanner>
+            )}
+            {account ? (
+                <ScenarioEditor
+                    key={JSON.stringify([account.id, account.currency, linkedCancel])}
+                    accounts={accounts} selectedAccount={account} linkedCancel={linkedCancel}
+                    unavailable={!!linked && linked !== account.id}
+                    onRun={(run) => setHistory((h) => [run, ...h].slice(0, 5))}
+                />
+            ) : !app?.accountsLoaded ? <DelayedSpinner /> : !app.accountsFailed && (
+                <EmptyState title="Choose a starting balance" body="Create an account to try changes against its cashflow."
+                    action={{ label: 'Add account', onClick: () => app.openDrawer({ mode: 'create', entityType: 'account' }) }} />
+            )}
+            {history.length > 1 && (
+                <section aria-label="Recent runs">
+                    <Card>
+                        <h2 className="font-semibold mb-3">Recent runs</h2>
+                        <ol className="divide-y divide-border">
+                            {history.map((h, i) => {
+                                const delta = Math.abs(h.summary.difference) < 0.005 ? 0 : h.summary.difference;
+                                return (
+                                    <li key={i} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm wrap-anywhere">
+                                        <div className="min-w-0 flex-auto basis-52">
+                                            <p className="font-medium">
+                                                {i === 0 && <Tag value="Latest" severity="info" className="mr-2" />}
+                                                {h.accountName} · {h.currency}
+                                            </p>
+                                            <p className="text-muted-foreground">{formatYearMonth(h.start)} – {formatYearMonth(h.end)}</p>
+                                            {h.mods.map((mod) => <p key={mod.changeId}>{changeLabel(mod, h.currency)}</p>)}
+                                        </div>
+                                        <div className="sm:text-right">
+                                            <p className="text-xs text-muted-foreground">End difference</p>
+                                            <p className="font-semibold tabular-nums">{delta > 0 ? '+' : ''}{formatCurrency(delta, h.currency)}</p>
+                                        </div>
+                                    </li>
+                                );
+                            })}
+                        </ol>
+                    </Card>
+                </section>
+            )}
+        </div>
+    );
+}
+
+function ScenarioEditor({ accounts, selectedAccount, linkedCancel, unavailable, onRun }: {
+    accounts: FinancialAccount[];
+    selectedAccount: FinancialAccount;
+    linkedCancel: string | null;
+    unavailable: boolean;
+    onRun: (run: RecentRun) => void;
+}) {
+    const demoMasked = useAppContext()?.demoMasked ?? false;
+    const fieldId = useId();
+    const { id: selectedAccountId, currency } = selectedAccount;
     const [selectedTemplate, setSelectedTemplate] = useState<ScenarioTemplate>(linkedCancel ? 'cancel-item' : 'raise');
     const [isRunning, setIsRunning] = useState(false);
     const toast = useToast();
@@ -119,11 +179,22 @@ function PlaygroundPageInner() {
     // stack 2–3 changes ("raise + new car payment") before running.
     const [mods, setMods] = useState<ScenarioModification[]>([]);
     const [result, setResult] = useState<ScenarioResult | null>(null);
-    // Session-local history of the last few runs, for quick comparison.
-    const [history, setHistory] = useState<{ label: string; summary: ScenarioResult['summary'] }[]>([]);
+    const [applying, setApplying] = useState(false);
+    const [notice, setNotice] = useState('');
+    const [loaded, setLoaded] = useState(false);
+    const runRequest = useRef(0);
+    const results = useRef<HTMLDivElement>(null);
+    const runButton = useRef<HTMLButtonElement>(null);
 
-    const selectedAccount = accounts.find((a: FinancialAccount) => a.id === selectedAccountId);
-    const currency = (selectedAccount?.currency || 'EUR') as Currency;
+    const invalidate = (message = '') => {
+        ++runRequest.current;
+        setIsRunning(false);
+        setResult(null);
+        setNotice(message);
+    };
+    useEffect(() => {
+        if (result) results.current?.focus();
+    }, [result]);
 
     // The account's real items: to pick from, and to apply changes to.
     const pickerRequestId = useRef(0);
@@ -134,19 +205,46 @@ function PlaygroundPageInner() {
         if (requestId !== pickerRequestId.current) return;
         // A failed refetch keeps the list the user is picking from.
         if (res?.success && res.data) setPickerItems(res.data);
-        setItemsFailed(!res?.success);
+        setLoaded(true);
+        setItemsFailed(!res?.success || !res.data);
+        return res?.success ? res.data : undefined;
     }, [selectedAccountId]);
-    useEffect(() => { void loadPickerItems(); }, [loadPickerItems]);
-    // Items edited elsewhere refresh the list without touching the selection.
-    useDataRefresh(loadPickerItems);
+    const cancelRequests = useCallback(() => {
+        ++pickerRequestId.current;
+        ++runRequest.current;
+        // Next's Activity can hide this view during a request and restore its state.
+        setIsRunning(false);
+    }, []);
+    useEffect(() => {
+        let active = true;
+        queueMicrotask(() => { if (active) void loadPickerItems(); });
+        return () => { active = false; cancelRequests(); };
+    }, [cancelRequests, loadPickerItems]);
+    useDataRefresh(async () => {
+        // Our own save can also arrive as a later server notification. It must
+        // not discard a new run already calculated against that revision.
+        const request = runRequest.current;
+        const latest = await loadPickerItems();
+        if (!applying && result && latest && request === runRequest.current &&
+            (latest.revision !== result.revision || latest.month !== result.month)) {
+            invalidate('Your plan has changed. Run the scenario again to compare it with the latest plan.');
+        }
+    });
 
     const selectAccount = (id: string) => {
-        setSelectedAccountId(id);
-        setPickerItems(NO_ITEMS);
-        setSelectedItemId(null);
-        // Staged changes point at the other account's items.
-        setMods([]);
-        setResult(null);
+        if (applying || id === selectedAccountId) return;
+        const switchAccount = () => {
+            invalidate();
+            replaceUrlParam('cancel', '', '');
+            replaceUrlParam('account', id, '');
+        };
+        if (mods.length || scenarioName.trim() || scenarioAmount || selectedItemId || changeAmountValue) {
+            confirmDialog({
+                header: 'Switch accounts?',
+                message: 'Switching clears the changes you are trying on this account. Recent runs stay available.',
+                acceptLabel: 'Switch account', defaultFocus: 'reject', accept: switchAccount,
+            });
+        } else switchAccount();
     };
 
     // Flat lookup + grouped dropdown options for the item picker.
@@ -168,11 +266,12 @@ function PlaygroundPageInner() {
                 })),
             });
         }
-        if (pickerItems.planned.length > 0) {
-            groups.push({
-                label: 'One-off',
-                items: pickerItems.planned.map((p) => ({
-                    label: `${p.name} — ${formatCurrency(p.amount, currency)}${p.scheduledDate ? ` · ${p.scheduledDate}` : ''}`,
+        for (const kind of ['repeating', 'one-off'] as const) {
+            const planned = pickerItems.planned.filter((item) => item.kind === kind);
+            if (planned.length) groups.push({
+                label: kind === 'repeating' ? 'Repeating plans' : 'One-off',
+                items: planned.map((p) => ({
+                    label: `${p.name} — ${formatCurrency(p.amount, currency)} · ${p.kind === 'repeating' ? p.frequency : formatYearMonth(p.scheduledDate!)}`,
                     value: p.id,
                 })),
             });
@@ -185,11 +284,11 @@ function PlaygroundPageInner() {
 
     const buildFormMod = (): ScenarioModification | null => {
         if (selectedTemplate === 'cancel-item') {
-            if (!selectedItemId) return null;
+            if (!selectedItemId || !itemById.has(selectedItemId)) return null;
             return { type: 'remove-item', itemId: selectedItemId, name: itemById.get(selectedItemId)?.name };
         }
         if (selectedTemplate === 'change-amount') {
-            if (!selectedItemId || !changeAmountValue) return null;
+            if (!selectedItemId || !itemById.has(selectedItemId) || !changeAmountValue) return null;
             return {
                 type: 'modify-amount',
                 itemId: selectedItemId,
@@ -202,7 +301,7 @@ function PlaygroundPageInner() {
         const modType = selectedTemplate === 'raise' ? 'add-income' : 'add-expense';
         const base: ScenarioModification = {
             type: modType,
-            name: scenarioName || TEMPLATES.find(t => t.value === selectedTemplate)?.label || 'Scenario',
+            name: scenarioName.trim() || TEMPLATES.find(t => t.value === selectedTemplate)?.label || 'Scenario',
             amount: scenarioAmount,
         };
         if (scenarioFrequency === 'once') {
@@ -218,142 +317,175 @@ function PlaygroundPageInner() {
         setChangeAmountValue(0);
     };
 
+    const pendingMod = buildFormMod();
+    const duplicate = pendingMod?.itemId && mods.some((m) => m.itemId === pendingMod.itemId);
+    const incomplete = !pendingMod && (isItemPicker ? !!(selectedItemId || changeAmountValue) : !!scenarioName.trim());
+
     const handleStage = () => {
-        const mod = buildFormMod();
-        if (!mod) return;
-        setMods((m) => [...m, mod]);
+        if (!pendingMod || duplicate || applying) return;
+        invalidate();
+        setMods((m) => [...m, { ...pendingMod, changeId: uuidv4() }]);
         resetFormInputs();
     };
 
     const handleRun = async () => {
-        // Run the staged stack; an unstaged filled form joins in implicitly so
-        // the one-change flow stays a single tap.
-        const formMod = buildFormMod();
-        const toRun = [...mods, ...(formMod ? [formMod] : [])];
-        if (!selectedAccountId || toRun.length === 0) return;
-        if (formMod) {
+        if (applying || isRunning || duplicate || incomplete) return;
+        const toRun = pendingMod ? [...mods, { ...pendingMod, changeId: uuidv4() }] : mods;
+        if (!toRun.length) return;
+        if (pendingMod) {
             setMods(toRun);
             resetFormInputs();
         }
+        invalidate();
+        const request = runRequest.current;
         setIsRunning(true);
-        try {
-            const res = await runScenarioProjection(selectedAccountId, toRun);
-            if (res.success && res.data) {
-                setResult(res.data);
-                const label = toRun.map((m) => m.name ?? m.type).join(' + ');
-                setHistory((h) => [{ label, summary: res.data!.summary }, ...h].slice(0, 5));
-            } else {
-                toast.error("Couldn't run this scenario", `${res.error ?? 'Something went wrong'}. Your changes are still here; try again.`);
-            }
-        } catch {
-            toast.error("Couldn't run this scenario", 'Check your connection. Your changes are still here; try again.');
-        } finally {
-            setIsRunning(false);
+        const res = await runScenarioProjection(selectedAccountId, toRun).catch(() => null);
+        if (request !== runRequest.current) return;
+        setIsRunning(false);
+        const run = res?.data;
+        if (!res?.success || !run || run.accountId !== selectedAccountId || run.currency !== currency) {
+            toast.error("Couldn't run this scenario", res?.error ?? (run
+                ? 'This account has changed. Check its currency before trying again.'
+                : 'Check your connection. Your changes are still here.'));
+            return;
         }
+        const reviewed = run.changes.map((c) => c.mod);
+        setMods(reviewed);
+        setResult(run);
+        onRun({
+            accountName: run.accountName, currency, summary: run.summary, mods: reviewed,
+            start: run.current[0].yearMonth, end: run.current[run.current.length - 1].yearMonth,
+        });
     };
 
     const handleReset = () => {
-        setResult(null);
+        invalidate();
         resetFormInputs();
+        setScenarioMonth(new Date());
+        setScenarioFrequency('monthly');
         setMods([]);
     };
 
-    // Chip label + color for a staged modification.
-    const chipLabel = (m: ScenarioModification): string => {
-        if (m.type === 'remove-item') return `✕ ${m.name ?? 'item'}`;
-        if (m.type === 'modify-amount') return `${m.name ?? 'item'} → ${formatCurrency(m.newAmount ?? 0, currency)}`;
-        const sign = m.type === 'add-income' ? '+' : '−';
-        return `${sign}${formatCurrency(m.amount ?? 0, currency)} ${m.name ?? ''}${m.isOneOff ? ' (once)' : ''}`;
-    };
     const chipClass = (m: ScenarioModification): string => {
-        if (m.type === 'add-income') return 'border-green-300 bg-green-50 text-green-700 dark:border-green-800 dark:bg-green-900/20 dark:text-green-300';
-        if (m.type === 'modify-amount') return 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-300';
-        return 'border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300';
+        if (m.type === 'add-income') return 'border-green-300 bg-green-50 text-green-800 dark:border-green-800 dark:bg-green-900/20 dark:text-green-300';
+        if (m.type === 'modify-amount') return 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-300';
+        return 'border-red-300 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300';
     };
-
-    // Lowest projected point of the modified run (with its month).
-    const lowestPoint = useMemo(() => {
-        const ahead = result?.modified.filter((m) => m.yearMonth >= getCurrentYearMonth()) ?? [];
-        return ahead.length > 0 ? ahead.reduce((min, m) => (m.endingBalance < min.endingBalance ? m : min)) : null;
-    }, [result]);
-
-    const pendingMod = buildFormMod();
 
     return (
-        <div className="space-y-4 lg:space-y-6 max-w-360 mx-auto py-4 lg:py-8">
-            <PageHeader title="What If?" description="Test changes against your real plan — the same account, income, and bills as your Cashflow — without saving anything.">
-                {accounts.length > 1 && (
-                <Dropdown
-                    value={selectedAccountId}
-                    options={accounts.map((a: FinancialAccount) => ({ label: a.name, value: a.id }))}
-                    onChange={(e) => { if (e.value !== null) selectAccount(e.value); }}
-                    aria-label="Account"
-                    className="w-full md:w-64"
-                    placeholder="Select account"
-                />
-            )}
+        <>
+            <PageHeader title="What If?" description="Try changes to your cashflow. Nothing is saved until you confirm it.">
+                {accounts.length > 1 ? (
+                    <Dropdown
+                        value={selectedAccountId}
+                        options={accounts.map((a) => ({ label: `${a.name} · ${a.currency}`, value: a.id }))}
+                        onChange={(e) => { if (e.value) selectAccount(e.value); }}
+                        aria-label="Account" disabled={applying} className="w-full md:w-64"
+                        placeholder="Select account"
+                    />
+                ) : <p className="wrap-anywhere text-sm font-medium">{selectedAccount.name} · {currency}</p>}
             </PageHeader>
+            {unavailable && <AlertBanner severity="warn">The linked account is unavailable. Showing {selectedAccount.name}.</AlertBanner>}
+            <fieldset disabled={applying} className="min-w-0 space-y-4 lg:space-y-6">
+                {/* Scenario templates */}
+                <ControlGroup className="grid grid-cols-2 items-stretch lg:grid-cols-5 gap-2" aria-label="Scenario templates">
+                    {TEMPLATES.map(template => (
+                        <button
+                            key={template.value}
+                            type="button"
+                            aria-pressed={selectedTemplate === template.value}
+                            onClick={() => {
+                                if (selectedTemplate === template.value) return;
+                                invalidate();
+                                resetFormInputs();
+                                setSelectedTemplate(template.value);
+                            }}
+                            className={`min-h-11 rounded-lg border-2 p-2 text-left last:col-span-2 md:p-3 lg:last:col-span-1 transition-colors ${selectedTemplate === template.value
+                                ? 'border-accent-500 bg-accent-50 dark:bg-accent-400/15'
+                                : 'border-border hover:border-input'
+                                }`}
+                        >
+                            <p className="text-sm md:text-base font-semibold text-foreground">
+                                {template.label}
+                            </p>
+                            <p className="hidden md:block text-sm mt-1 text-muted-foreground">
+                                {template.description}
+                            </p>
+                        </button>
+                    ))}
+                </ControlGroup>
 
-            {/* Scenario templates */}
-            <ControlGroup className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3" aria-label="Scenario templates">
-                {TEMPLATES.map(template => (
-                    <button
-                        key={template.value}
-                        type="button"
-                        aria-pressed={selectedTemplate === template.value}
-                        onClick={() => { setSelectedTemplate(template.value); setSelectedItemId(null); setResult(null); }}
-                        className={`p-4 rounded-lg border-2 text-left transition-colors ${selectedTemplate === template.value
-                            ? 'border-accent-500 bg-accent-50 dark:bg-accent-400/15'
-                            : 'border-border hover:border-input'
-                            }`}
-                    >
-                        <p className="font-semibold text-foreground">
-                            {template.label}
+                {/* Input form */}
+                <Card>
+                    <div className="space-y-4">
+                        <h2 className="text-lg font-semibold text-foreground">
+                            {TEMPLATES.find(t => t.value === selectedTemplate)?.label}
+                        </h2>
+                        <p className="md:hidden -mt-2 text-sm text-muted-foreground">
+                            {TEMPLATES.find(t => t.value === selectedTemplate)?.description}
                         </p>
-                        <p className="text-sm mt-1 text-muted-foreground">
-                            {template.description}
-                        </p>
-                    </button>
-                ))}
-            </ControlGroup>
 
-            {/* Input form */}
-            <Card>
-                <div className="space-y-4">
-                    <h2 className="text-lg font-semibold text-foreground">
-                        {TEMPLATES.find(t => t.value === selectedTemplate)?.label}
-                    </h2>
-
-                    {isItemPicker ? (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label htmlFor={`${fieldId}-item`} className="block text-sm font-medium mb-1 text-foreground">
-                                    Which item?
-                                </label>
-                                <Dropdown
-                                    inputId={`${fieldId}-item`}
-                                    value={selectedItemId}
-                                    options={itemGroups}
-                                    optionGroupLabel="label"
-                                    optionGroupChildren="items"
-                                    optionLabel="label"
-                                    optionValue="value"
-                                    onChange={(e) => setSelectedItemId(e.value)}
-                                    placeholder={itemGroups.length > 0 ? 'Select an item' : itemsFailed ? "Couldn't load your items" : 'No items on this account'}
-                                    disabled={itemGroups.length === 0}
-                                    className="w-full"
-                                    filter
-                                />
-                            </div>
-                            {selectedTemplate === 'change-amount' && (
+                        {isItemPicker ? (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
-                                    <label htmlFor={`${fieldId}-new-amount`} className="block text-sm font-medium mb-1 text-foreground">
-                                        New amount
+                                    <label htmlFor={`${fieldId}-item`} className="block text-sm font-medium mb-1 text-foreground">
+                                        Which item?
+                                    </label>
+                                    <Dropdown
+                                        inputId={`${fieldId}-item`}
+                                        value={selectedItemId}
+                                        options={itemGroups}
+                                        optionGroupLabel="label"
+                                        optionGroupChildren="items"
+                                        optionLabel="label"
+                                        optionValue="value"
+                                        onChange={(e) => { invalidate(); setSelectedItemId(e.value); }}
+                                        placeholder={!loaded ? 'Loading items…' : itemGroups.length > 0 ? 'Select an item' : itemsFailed ? "Couldn't load your items" : 'No items on this account'}
+                                        disabled={itemGroups.length === 0}
+                                        className="w-full"
+                                        filter
+                                    />
+                                </div>
+                                {selectedTemplate === 'change-amount' && (
+                                    <div>
+                                        <label htmlFor={`${fieldId}-new-amount`} className="block text-sm font-medium mb-1 text-foreground">
+                                            New amount
+                                        </label>
+                                        <InputNumber
+                                            inputId={`${fieldId}-new-amount`}
+                                            value={changeAmountValue}
+                                            onValueChange={e => { invalidate(); setChangeAmountValue(e.value ?? 0); }}
+                                            mode="currency"
+                                            currency={currency}
+                                            locale="fi-FI"
+                                            min={0}
+                                            className="w-full"
+                                        />
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div>
+                                    <label htmlFor={`${fieldId}-name`} className="block text-sm font-medium mb-1 text-foreground">
+                                        Name (optional)
+                                    </label>
+                                    <InputText
+                                        id={`${fieldId}-name`}
+                                        value={scenarioName}
+                                        onChange={e => { invalidate(); setScenarioName(e.target.value); }}
+                                        placeholder={selectedTemplate === 'raise' ? 'e.g. Pay increase' : 'e.g. Gym membership'}
+                                        className="w-full"
+                                    />
+                                </div>
+                                <div>
+                                    <label htmlFor={`${fieldId}-amount`} className="block text-sm font-medium mb-1 text-foreground">
+                                        Amount
                                     </label>
                                     <InputNumber
-                                        inputId={`${fieldId}-new-amount`}
-                                        value={changeAmountValue}
-                                        onValueChange={e => setChangeAmountValue(e.value ?? 0)}
+                                        inputId={`${fieldId}-amount`}
+                                        value={scenarioAmount}
+                                        onValueChange={e => { invalidate(); setScenarioAmount(e.value ?? 0); }}
                                         mode="currency"
                                         currency={currency}
                                         locale="fi-FI"
@@ -361,128 +493,119 @@ function PlaygroundPageInner() {
                                         className="w-full"
                                     />
                                 </div>
-                            )}
-                        </div>
-                    ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                            <div>
-                                <label htmlFor={`${fieldId}-name`} className="block text-sm font-medium mb-1 text-foreground">
-                                    Name (optional)
-                                </label>
-                                <InputText
-                                    id={`${fieldId}-name`}
-                                    value={scenarioName}
-                                    onChange={e => setScenarioName(e.target.value)}
-                                    placeholder="e.g. Netflix, Gym membership"
-                                    className="w-full"
-                                />
-                            </div>
-                            <div>
-                                <label htmlFor={`${fieldId}-amount`} className="block text-sm font-medium mb-1 text-foreground">
-                                    Amount
-                                </label>
-                                <InputNumber
-                                    inputId={`${fieldId}-amount`}
-                                    value={scenarioAmount}
-                                    onValueChange={e => setScenarioAmount(e.value ?? 0)}
-                                    mode="currency"
-                                    currency={currency}
-                                    locale="fi-FI"
-                                    min={0}
-                                    className="w-full"
-                                />
-                            </div>
-                            <div>
-                                <span id={`${fieldId}-frequency`} className="block text-sm font-medium mb-1 text-foreground">
-                                    Frequency
-                                </span>
-                                <SelectButton
-                                    aria-labelledby={`${fieldId}-frequency`}
-                                    value={scenarioFrequency}
-                                    options={[
-                                        { label: 'Monthly', value: 'monthly' },
-                                        { label: 'Quarterly', value: 'quarterly' },
-                                        { label: 'Yearly', value: 'yearly' },
-                                        { label: 'Once', value: 'once' },
-                                    ]}
-                                    onChange={e => { if (e.value) setScenarioFrequency(e.value); }}
-                                    className="w-full"
-                                />
-                                {scenarioFrequency === 'once' && (
-                                    <Calendar
-                                        value={scenarioMonth}
-                                        onChange={(e) => { if (e.value) setScenarioMonth(e.value as Date); }}
-                                        view="month"
-                                        dateFormat="mm/yy"
-                                        minDate={new Date()}
-                                        className="w-full mt-2"
-                                        placeholder="Which month?"
-                                        ariaLabel="Which month?"
+                                <div>
+                                    <span id={`${fieldId}-frequency`} className="block text-sm font-medium mb-1 text-foreground">
+                                        Frequency
+                                    </span>
+                                    <SelectButton
+                                        aria-labelledby={`${fieldId}-frequency`}
+                                        value={scenarioFrequency}
+                                        options={[
+                                            { label: 'Monthly', value: 'monthly' },
+                                            { label: 'Quarterly', value: 'quarterly' },
+                                            { label: 'Yearly', value: 'yearly' },
+                                            { label: 'Once', value: 'once' },
+                                        ]}
+                                        onChange={e => { if (e.value) { invalidate(); setScenarioFrequency(e.value); } }}
+                                        className="w-full"
                                     />
-                                )}
+                                    {scenarioFrequency === 'once' && (
+                                        <Calendar
+                                            value={scenarioMonth}
+                                            onChange={(e) => { if (e.value) { invalidate(); setScenarioMonth(e.value as Date); } }}
+                                            view="month"
+                                            dateFormat="mm/yy"
+                                            minDate={new Date()}
+                                            className="w-full mt-2"
+                                            placeholder="Which month?"
+                                            ariaLabel="Which month?"
+                                        />
+                                    )}
+                                </div>
                             </div>
-                        </div>
-                    )}
-
-                    {/* Staged changes — stack a few before running */}
-                    {mods.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm text-muted-foreground">Scenario so far:</span>
-                            {mods.map((m, i) => (
-                                <span
-                                    key={i}
-                                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm border ${chipClass(m)}`}
-                                >
-                                    {chipLabel(m)}
-                                    <button
-                                        type="button"
-                                        aria-label={`Remove ${m.name ?? 'change'}`}
-                                        className="-my-2 -mr-3 flex size-11 items-center justify-center"
-                                        onClick={() => { setMods((all) => all.filter((_, j) => j !== i)); setResult(null); }}
-                                    >
-                                        <MdClose size={14} />
-                                    </button>
-                                </span>
-                            ))}
-                        </div>
-                    )}
-
-                    <ControlGroup aria-label="Scenario actions">
-                        <Button
-                            label="See what happens"
-                            icon={<MdPlayArrow />}
-                            onClick={handleRun}
-                            loading={isRunning}
-                            disabled={!selectedAccountId || (mods.length === 0 && !pendingMod)}
-                        />
-                        <Button
-                            label="Add another change"
-                            icon={<MdPlaylistAdd />}
-                            severity="secondary"
-                            outlined
-                            onClick={handleStage}
-                            disabled={!pendingMod}
-                            tooltip="Stage this change, then set up the next one — run them together"
-                            tooltipOptions={{ position: 'top', showOnDisabled: false }}
-                        />
-                        {(result || mods.length > 0) && (
-                            <Button
-                                label="Reset"
-                                icon={<MdRefresh />}
-                                severity="secondary"
-                                text
-                                onClick={handleReset}
-                            />
                         )}
-                    </ControlGroup>
-                </div>
-            </Card>
 
+                        {isItemPicker && itemsFailed && (
+                            <AlertBanner severity="error" action={{ label: 'Retry', onClick: () => void loadPickerItems() }}>
+                                Couldn’t refresh the items for this account.
+                            </AlertBanner>
+                        )}
+                        {isItemPicker && loaded && !itemsFailed && selectedItemId && !itemById.has(selectedItemId) && (
+                            <AlertBanner severity="warn">That item is unavailable. Choose another item or reset the scenario.</AlertBanner>
+                        )}
+                        {duplicate && <AlertBanner severity="warn">This item already has a change. Remove the earlier change to replace it.</AlertBanner>}
+                        {incomplete && mods.length > 0 && <p className="text-sm text-muted-foreground">Finish or clear the current change before running the scenario.</p>}
+                        {selectedTemplate === 'change-amount' && <p className="text-sm text-muted-foreground">Changing a repeating amount affects the whole series. Individual overrides stay as entered.</p>}
+                        {/* Staged changes — stack a few before running */}
+                        {mods.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm text-muted-foreground">Scenario so far:</span>
+                                {mods.map((m, i) => (
+                                    <span
+                                        key={m.changeId}
+                                        className={`inline-flex max-w-full items-center gap-1.5 rounded-2xl pl-3 text-sm border ${chipClass(m)}`}
+                                    >
+                                        <span className="py-1.5 wrap-anywhere">{changeLabel(m, currency)}</span>
+                                        <button
+                                            type="button"
+                                            aria-label={`Remove ${m.name ?? 'change'} from scenario`}
+                                            className="flex size-11 shrink-0 items-center justify-center"
+                                            onClick={() => { setMods((all) => all.filter((_, j) => j !== i)); invalidate(); }}
+                                        >
+                                            <MdClose size={14} />
+                                        </button>
+                                    </span>
+                                ))}
+                            </div>
+                        )}
+
+                        <ControlGroup aria-label="Scenario actions">
+                            <Button
+                                ref={runButton}
+                                label="See what happens"
+                                icon={<MdPlayArrow />}
+                                onClick={handleRun}
+                                loading={isRunning}
+                                disabled={!!duplicate || incomplete || (mods.length === 0 && !pendingMod)}
+                            />
+                            <Button
+                                label="Add another change"
+                                icon={<MdPlaylistAdd />}
+                                severity="secondary"
+                                outlined
+                                onClick={handleStage}
+                                disabled={!pendingMod || !!duplicate}
+                                tooltip="Stage this change, then set up the next one — run them together"
+                                tooltipOptions={{ position: 'top', showOnDisabled: false }}
+                            />
+                            {(result || mods.length > 0 || incomplete || pendingMod) && (
+                                <Button
+                                    label="Reset"
+                                    icon={<MdRefresh />}
+                                    severity="secondary"
+                                    text
+                                    onClick={handleReset}
+                                />
+                            )}
+                        </ControlGroup>
+                    </div>
+                </Card>
+
+            </fieldset>
+            <div role="status" className="empty:hidden text-sm text-muted-foreground">{notice}</div>
             {/* Results */}
             {isRunning && <DelayedSpinner className="flex items-center justify-center py-12" />}
 
             {result && !isRunning && (
-                <div className="space-y-6 animate-fade-in">
+                <div ref={results} tabIndex={-1} className="space-y-6 scroll-mt-24 outline-none">
+                    {result.rematched.length > 0 && (
+                        <AlertBanner severity="warn">
+                            A paid item appears again in this month’s forecast after bank matching changed ({result.rematched.join(', ')}).
+                            Check this month in Cashflow before saving.
+                        </AlertBanner>
+                    )}
+                    <ScenarioResults result={result} />
+                    {result.goalsFailed && <AlertBanner severity="warn">Couldn’t compare goal dates. The account forecast is still available.</AlertBanner>}
                     {result.goalShifts.length > 0 && (
                         <Card>
                             <h2 className="mb-2 font-semibold text-foreground">Your goals move</h2>
@@ -490,117 +613,24 @@ function PlaygroundPageInner() {
                                 {result.goalShifts.map((shift) => (
                                     <li key={shift.goalId}>
                                         <span className="font-medium">{shift.emoji ?? '🎯'} {shift.name}: </span>
-                                        <span className={isBetter(shift) ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400'}>{describeShift(shift)}</span>
+                                        <span className={isBetter(shift) ? 'text-green-800 dark:text-green-400' : 'text-amber-700 dark:text-amber-400'}>{describeShift(shift)}</span>
                                     </li>
                                 ))}
                             </ul>
                         </Card>
                     )}
-                    <ApplyChanges accountId={selectedAccountId} currency={currency} mods={mods} items={pickerItems} />
-                    {/* Key metrics */}
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                        <Card>
-                            <p className="text-sm text-muted-foreground">Balance at the end, as planned</p>
-                            <p className="text-xl sm:text-2xl font-bold mt-1 text-foreground">
-                                {formatCurrency(result.summary.currentEndBalance, currency)}
-                            </p>
-                        </Card>
-                        <Card>
-                            <p className="text-sm text-muted-foreground">With your changes</p>
-                            <p className="text-xl sm:text-2xl font-bold mt-1 text-foreground">
-                                {formatCurrency(result.summary.modifiedEndBalance, currency)}
-                            </p>
-                        </Card>
-                        <Card>
-                            <p className="text-sm text-muted-foreground">Difference</p>
-                            <p className={`text-xl sm:text-2xl font-bold mt-1 whitespace-nowrap ${result.summary.difference >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                                {result.summary.difference >= 0 ? '+' : ''}{formatCurrency(result.summary.difference, currency)}
-                            </p>
-                            <Tag
-                                value={`Over ${result.summary.monthsProjected} months`}
-                                severity="info"
-                                className="mt-2"
-                            />
-                        </Card>
-                        <Card>
-                            <p className="text-sm text-muted-foreground">Lowest point</p>
-                            <p className={`text-xl sm:text-2xl font-bold mt-1 ${lowestPoint && lowestPoint.endingBalance < 0 ? 'text-red-500' : 'text-foreground'}`}>
-                                {lowestPoint ? formatCurrency(lowestPoint.endingBalance, currency) : '—'}
-                            </p>
-                            {lowestPoint && (
-                                <p className="text-xs mt-1 text-muted-foreground">
-                                    {formatYearMonth(lowestPoint.yearMonth)}
-                                </p>
-                            )}
-                        </Card>
-                    </div>
-
-                    {/* Comparison chart — current vs modified over the full horizon */}
-                    <Card>
-                        <h2 className="font-semibold mb-3 text-foreground">
-                            <MdTrendingUp className="inline mr-2" />
-                            Balance over time
-                        </h2>
-                        <ScenarioComparisonChart current={result.current} modified={result.modified} currency={currency} />
-                    </Card>
-
-                    {/* Monthly comparison */}
-                    <Card>
-                        <h2 className="font-semibold mb-4 text-foreground">
-                            The next 12 months
-                        </h2>
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-sm text-muted-foreground">
-                                <thead>
-                                    <tr className="border-b border-border">
-                                        <th className="text-left py-2">Month</th>
-                                        {/* Phones show the result and the difference; the plan itself is on Cashflow. */}
-                                        <th className="hidden py-2 pl-3 text-right sm:table-cell">As planned</th>
-                                        <th className="py-2 pl-3 text-right">Changed</th>
-                                        <th className="py-2 pl-3 text-right">Difference</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {result.current.filter((m) => m.yearMonth >= getCurrentYearMonth()).slice(0, 12).map((month) => {
-                                        const mod = result.modified.find((m) => m.yearMonth === month.yearMonth);
-                                        const diff = (mod?.endingBalance ?? 0) - month.endingBalance;
-                                        return (
-                                            <tr key={month.yearMonth} className="border-b border-border">
-                                                <td className="whitespace-nowrap py-2 pr-3">{formatYearMonth(month.yearMonth)}</td>
-                                                <td className="hidden whitespace-nowrap pl-3 text-right tabular-nums sm:table-cell">{formatCurrency(month.endingBalance, currency)}</td>
-                                                <td className="whitespace-nowrap pl-3 text-right tabular-nums">{formatCurrency(mod?.endingBalance ?? 0, currency)}</td>
-                                                <td className={`whitespace-nowrap pl-3 text-right font-medium tabular-nums ${diff >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                                                    {diff >= 0 ? '+' : ''}{formatCurrency(diff, currency)}
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        </div>
-                    </Card>
-
-                    {/* Recent runs — quick comparison of the last few scenarios */}
-                    {history.length > 1 && (
-                        <Card>
-                            <h2 className="font-semibold mb-3 text-foreground">Recent runs</h2>
-                            <div className="flex flex-col divide-y divide-gray-100 dark:divide-gray-800">
-                                {history.map((h, i) => (
-                                    <div key={i} className="flex items-center justify-between gap-3 py-2 text-sm">
-                                        <span className="truncate text-foreground">
-                                            {i === 0 && <Tag value="latest" severity="info" className="mr-2 text-xs !py-0 !px-1" />}
-                                            {h.label}
-                                        </span>
-                                        <span className={`shrink-0 font-medium ${h.summary.difference >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                                            {h.summary.difference >= 0 ? '+' : ''}{formatCurrency(h.summary.difference, currency)}
-                                        </span>
-                                    </div>
-                                ))}
-                            </div>
-                        </Card>
-                    )}
+                    <ApplyChanges
+                        changes={result.changes}
+                        accountName={result.accountName}
+                        onBusyChange={setApplying}
+                        onApplied={({ mod }) => {
+                            setMods((all) => all.filter((m) => m.changeId !== mod.changeId));
+                            invalidate(mods.length > 1 ? 'Saved. Run the remaining changes against your updated plan.' : 'Saved to your plan.');
+                            requestAnimationFrame(() => runButton.current?.focus());
+                        }}
+                    />
                 </div>
             )}
-        </div>
+        </>
     );
 }

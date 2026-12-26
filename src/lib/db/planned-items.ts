@@ -60,11 +60,11 @@ export async function getPlannedItemById(
   return getDoc<PlannedItem>(plannedItem, key(userId, accountId, itemId));
 }
 
-export async function createPlannedItem(
+export function insertPlannedItem(
   userId: string,
-  data: CreatePlannedItemRequest
-): Promise<PlannedItem> {
-  const id = uuidv4();
+  data: CreatePlannedItemRequest,
+  id = uuidv4()
+): PlannedItem {
   const now = new Date().toISOString();
 
   const item: PlannedItem = {
@@ -110,12 +110,19 @@ export async function createPlannedItem(
   return item;
 }
 
-export async function updatePlannedItem(
+export async function createPlannedItem(
+  userId: string,
+  data: CreatePlannedItemRequest
+): Promise<PlannedItem> {
+  return insertPlannedItem(userId, data);
+}
+
+export function patchPlannedItem(
   userId: string,
   accountId: string,
   itemId: string,
   updates: UpdatePlannedItemRequest
-): Promise<PlannedItem | null> {
+): PlannedItem | null {
   return inTx(() => {
     const item = getDoc<PlannedItem>(plannedItem, key(userId, accountId, itemId));
     if (!item) {
@@ -145,6 +152,15 @@ export async function updatePlannedItem(
 
     return updatedItem;
   });
+}
+
+export async function updatePlannedItem(
+  userId: string,
+  accountId: string,
+  itemId: string,
+  updates: UpdatePlannedItemRequest
+): Promise<PlannedItem | null> {
+  return patchPlannedItem(userId, accountId, itemId, updates);
 }
 
 export async function deletePlannedItem(

@@ -6,6 +6,15 @@ const NOW_ISO = '2026-07-03T12:00:00.000Z';
 const ACCOUNT_ID = 'test-account';
 
 describe('applyScenarioModifications', () => {
+  it('uses the supplied local month even when the timestamp is still in the previous UTC month', () => {
+    const active = createMockRecurringItem({ startDate: '2026-06' });
+    const { recurring } = applyScenarioModifications([active], [], [
+      { type: 'remove-item', itemId: active.id }, { type: 'add-income', amount: 10 },
+    ], ACCOUNT_ID, '2026-08-31T22:30:00Z', '2026-09');
+    expect(recurring[0].endDate).toBe('2026-09');
+    expect(recurring[1].startDate).toBe('2026-09');
+  });
+
   describe('add-income / add-expense', () => {
     it('appends a synthetic recurring income with a scenario- prefixed id', () => {
       const { recurring, planned } = applyScenarioModifications(

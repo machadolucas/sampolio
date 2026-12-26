@@ -7,9 +7,11 @@
  * ids; nothing here is ever persisted.
  */
 
-import type { PlannedItem, RecurringItem } from '@/types';
+import type { Currency, PlannedItem, RecurringItem } from '@/types';
 
 export interface ScenarioModification {
+  /** Stable across preview retries, including when a save response is lost. */
+  changeId?: string;
   type: 'add-income' | 'add-expense' | 'remove-item' | 'modify-amount';
   name?: string;
   amount?: number;
@@ -20,6 +22,22 @@ export interface ScenarioModification {
   // single month (a synthetic planned item) instead of a recurring item.
   isOneOff?: boolean;
   scheduledDate?: string; // YYYY-MM — the one-off month (defaults to nowIso's month)
+}
+
+export interface ScenarioChangeReview {
+  accountId: string;
+  currency: Currency;
+  month: string;
+  mod: ScenarioModification;
+  target?: {
+    kind: 'recurring' | 'planned';
+    updatedAt: string;
+    name: string;
+    amount: number;
+    startMonth: string;
+    once: boolean;
+    salaryId?: string;
+  };
 }
 
 /**
@@ -45,14 +63,13 @@ export function applyScenarioModifications(
   plannedItems: PlannedItem[],
   modifications: ScenarioModification[],
   accountId: string,
-  nowIso: string
+  nowIso: string,
+  startDate = nowIso.slice(0, 7),
 ): { recurring: RecurringItem[]; planned: PlannedItem[] } {
   let recurring = [...recurringItems];
   let planned = [...plannedItems];
 
-  const startDate = nowIso.slice(0, 7);
-
-  for (const mod of modifications) {
+  for (const [index, mod] of modifications.entries()) {
     switch (mod.type) {
       case 'add-income':
       case 'add-expense': {
@@ -60,7 +77,7 @@ export function applyScenarioModifications(
         const name = mod.name || (isIncome ? 'New Income' : 'New Expense');
         if (mod.isOneOff) {
           const newPlanned: PlannedItem = {
-            id: `scenario-${Date.now()}-${Math.random()}`,
+            id: `scenario-${mod.changeId ?? index}`,
             accountId,
             type: isIncome ? 'income' : 'expense',
             kind: 'one-off',
@@ -73,7 +90,7 @@ export function applyScenarioModifications(
           planned = [...planned, newPlanned];
         } else {
           const newItem: RecurringItem = {
-            id: `scenario-${Date.now()}-${Math.random()}`,
+            id: `scenario-${mod.changeId ?? index}`,
             accountId,
             type: isIncome ? 'income' : 'expense',
             name,

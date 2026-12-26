@@ -136,7 +136,7 @@ confirmed rows and completion in one transaction. Settings cleanup preserves all
 check-in history. An override replaces one occurrence. Card-paid expenses
 enter the bill once. Their expected reimbursements remain cash income.
 Injected mortgage/budget/card/goal/trip lines are
-read-only. Scenarios reuse the same gathered inputs and are never persisted.
+read-only. What If uses the same inputs. Only explicitly confirmed individual changes enter the plan.
 
 Split receipt and recurring rule edits preserve the saved allocation unless explicitly changed. Review historical charges and removals before saving a rule. Keep Split reports, wealth and goal funding pools separate by currency. Never infer who paid from net balances.
 Shared mortgage, Budgets, Goals, Trips, Split, avatars, and self-service have

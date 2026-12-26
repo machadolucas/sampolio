@@ -728,20 +728,20 @@ anchor, transfers and actuals used by `getProjection`. The current run passes
 these to `calculateProjection`. The modified run applies
 `applyScenarioModifications` in `src/lib/scenario-utils.ts` and recomputes
 card bills from the modified lists. Each run independently includes pending
-reimbursement income. Both sets of rows travel in `ScenarioResult`.
+reimbursement income. The full rows are used for goal shifts. `ScenarioResult`
+sends aligned `yearMonth` and `endingBalance` pairs from the current local month
+onward, the end summary, goal changes, bank rematch warnings and the reviewed
+changes. Missing booked payments, transfer reads, card bills, or a missing
+comparable horizon prevent a partial comparison. Individual saves are covered
+in [features.md](features.md) §8.
 
-```ts
-{ current, modified, summary: { currentEndBalance, modifiedEndBalance, difference, monthsProjected } }
-```
+`runScenarioSchema` validates a nonempty array with one change per existing item
+and unique change ids. The preview checks each target against the gathered plan.
 
-Modification types (Zod-validated, an array):
-
-- `add-income` / `add-expense` — a synthetic monthly-by-default `RecurringItem` with a
-  throwaway id `scenario-${Date.now()}-${Math.random()}` starting the current month, so
-  it can never collide with real data. With `isOneOff: true` (+ optional
-  `scheduledDate: 'YYYY-MM'`, defaulting to the current month) the modification instead
-  appends a synthetic one-off `PlannedItem` (same `scenario-…` id scheme) at that
-  month — the Playground's "Once" frequency;
+- `add-income` / `add-expense` — a positive synthetic amount on a recurring item
+  starting this local month (monthly by default). With `isOneOff: true`, a
+  `scheduledDate` within the displayed forecast is required. The synthetic
+  planned or recurring id is `scenario-` followed by the change UUID.
 - `remove-item` — ends a repeating item that has started after the current month (`endDate`),
   the same change "End …" makes to the real plan, and drops anything that hasn't happened yet;
 - `modify-amount` — replaces `amount` on the matching recurring **or** planned item.

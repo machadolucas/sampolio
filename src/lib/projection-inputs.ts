@@ -178,7 +178,8 @@ export interface ProjectionInputs {
  */
 export async function gatherProjectionInputs(
   userId: string,
-  accountId: string
+  accountId: string,
+  onIncomplete?: () => void,
 ): Promise<ProjectionInputs | null> {
   const account = await cachedGetAccountById(userId, accountId);
   if (!account) return null;
@@ -195,11 +196,11 @@ export async function gatherProjectionInputs(
   const anchorLiveAsOf = liveAnchorAsOf(account.startingDate, storedSnapshot);
   const bankData = createBankDataLoader(userId);
   const [mortgageTransfers, budgetTransfers, goalTransfers, tripTransfers, currentMonthActuals] = await Promise.all([
-    getMortgageTransfersForAccount(userId, accountId),
-    getBudgetTransfersForAccount(userId, accountId),
-    getGoalTransfersForAccount(userId, account.id, account.currency),
-    getTripTransfersForAccount(userId, accountId),
-    getCurrentMonthActualsForAccount(userId, accountId, account, storedSnapshot, bankData),
+    getMortgageTransfersForAccount(userId, accountId, onIncomplete),
+    getBudgetTransfersForAccount(userId, accountId, onIncomplete),
+    getGoalTransfersForAccount(userId, account.id, account.currency, onIncomplete),
+    getTripTransfersForAccount(userId, accountId, onIncomplete),
+    getCurrentMonthActualsForAccount(userId, accountId, account, storedSnapshot, bankData, onIncomplete),
   ]);
   // Not actualized ⇒ no live anchor (a manual/genesis anchor of an earlier
   // month), whose own balance is already the month-start balance.
@@ -305,7 +306,8 @@ export async function getCurrentMonthActualsForAccount(
   accountId: string,
   account: FinancialAccount,
   storedSnapshot: BalanceSnapshot | null,
-  bankData: BankDataLoader = createBankDataLoader(userId)
+  bankData: BankDataLoader = createBankDataLoader(userId),
+  onIncomplete?: () => void,
 ): Promise<CurrentMonthActuals | null> {
   const anchor = resolveAnchor(account.startingDate, account.startingBalance, storedSnapshot);
   const asOf = liveAnchorAsOf(account.startingDate, storedSnapshot);
@@ -322,6 +324,7 @@ export async function getCurrentMonthActualsForAccount(
     ]);
   } catch (error) {
     console.error('Current-month actuals gathering failed:', error);
+    onIncomplete?.();
   }
   if (!shouldActualizeAnchorMonth(anchor.startMonth, asOf, currentMonth, hasBookedRowsInMonth(transactions, anchor.startMonth))) {
     return null;
@@ -345,7 +348,7 @@ export async function getCurrentMonthActualsForAccount(
  * amortization engine and emit the user's `monthlyDeposit` per month. Returns []
  * when no mortgage is linked, so accounts without a mortgage are unaffected.
  */
-export async function getMortgageTransfersForAccount(userId: string, accountId: string): Promise<MortgageTransfer[]> {
+export async function getMortgageTransfersForAccount(userId: string, accountId: string, onIncomplete?: () => void): Promise<MortgageTransfer[]> {
   const transfers: MortgageTransfer[] = [];
   try {
     const mortgages = await cachedGetMortgagesForUser(userId);
@@ -360,7 +363,7 @@ export async function getMortgageTransfersForAccount(userId: string, accountId: 
     const perMortgage = await Promise.all(
       relevant.map(async (m) => {
         const inputs = await cachedGetMortgageProjectionData(m.id);
-        if (!inputs) return [] as MortgageTransfer[];
+        if (!inputs) { onIncomplete?.(); return [] as MortgageTransfer[]; }
         const genesis = getMortgageStartDate(inputs.mortgage);
         const maxTerm = Math.max(...inputs.mortgage.loans.map((l) => l.originalTermMonths), 12);
         const end = addMonths(genesis, maxTerm + 24);
@@ -381,6 +384,7 @@ export async function getMortgageTransfersForAccount(userId: string, accountId: 
   } catch (error) {
     // A mortgage problem must never break the core cashflow projection.
     console.error('Mortgage transfer injection failed:', error);
+    onIncomplete?.();
   }
   return transfers;
 }
@@ -564,7 +568,7 @@ export async function computeCardBillTransfersForAccount(
  * (planned costs out, usable funding in), computed by the budget engine.
  * Returns [] when no budget is linked, so other accounts are unaffected.
  */
-export async function getBudgetTransfersForAccount(userId: string, accountId: string): Promise<BudgetTransfer[]> {
+export async function getBudgetTransfersForAccount(userId: string, accountId: string, onIncomplete?: () => void): Promise<BudgetTransfer[]> {
   try {
     const [budgets, trips] = await Promise.all([cachedGetBudgets(userId), cachedGetTrips(userId)]);
     return budgets
@@ -577,6 +581,7 @@ export async function getBudgetTransfersForAccount(userId: string, accountId: st
   } catch (error) {
     // A budget problem must never break the core cashflow projection.
     console.error('Budget transfer injection failed:', error);
+    onIncomplete?.();
     return [];
   }
 }
@@ -587,7 +592,7 @@ export async function getBudgetTransfersForAccount(userId: string, accountId: st
  * linked to this account. One transfer per goal, at its target month.
  * Returns [] when no such goal is linked, so other accounts are unaffected.
  */
-export async function getGoalTransfersForAccount(userId: string, accountId: string, currency: FinancialAccount['currency']): Promise<GoalTransfer[]> {
+export async function getGoalTransfersForAccount(userId: string, accountId: string, currency: FinancialAccount['currency'], onIncomplete?: () => void): Promise<GoalTransfer[]> {
   try {
     const goals = await cachedGetGoals(userId);
     return goals
@@ -596,6 +601,7 @@ export async function getGoalTransfersForAccount(userId: string, accountId: stri
   } catch (error) {
     // A goal problem must never break the core cashflow projection.
     console.error('Goal transfer injection failed:', error);
+    onIncomplete?.();
     return [];
   }
 }
@@ -608,7 +614,7 @@ export async function getGoalTransfersForAccount(userId: string, accountId: stri
  * snapshotted rates, so a later per-diem rate change never retroactively
  * alters an already-planned trip.
  */
-export async function getTripTransfersForAccount(userId: string, accountId: string): Promise<TripTransfer[]> {
+export async function getTripTransfersForAccount(userId: string, accountId: string, onIncomplete?: () => void): Promise<TripTransfer[]> {
   try {
     const [trips, budgets] = await Promise.all([cachedGetTrips(userId), cachedGetBudgets(userId)]);
     // Double-count guard: a trip whose per-diem already reaches cashflow via a
@@ -626,6 +632,7 @@ export async function getTripTransfersForAccount(userId: string, accountId: stri
   } catch (error) {
     // A trip problem must never break the core cashflow projection.
     console.error('Trip transfer injection failed:', error);
+    onIncomplete?.();
     return [];
   }
 }

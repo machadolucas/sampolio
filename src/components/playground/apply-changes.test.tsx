@@ -1,74 +1,201 @@
 // @vitest-environment jsdom
-import { cleanup, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ConfirmationOptions } from '@/components/ui/confirmation';
-import { formatYearMonth } from '@/lib/constants';
-import { addMonths, getCurrentYearMonth } from '@/lib/projection';
-import type { ScenarioItems } from '@/lib/actions/scenario';
-import type { ScenarioModification } from '@/lib/scenario-utils';
+import type { ScenarioChangeReview } from '@/lib/scenario-utils';
 import { renderWithProviders } from '@/test/render';
 import { ApplyChanges } from './apply-changes';
 
 const h = vi.hoisted(() => ({
-  createRecurring: vi.fn(), updateRecurring: vi.fn(), createPlanned: vi.fn(), updatePlanned: vi.fn(), deletePlanned: vi.fn(),
-  openDrawer: vi.fn(), confirm: vi.fn(),
+  apply: vi.fn(),
+  openDrawer: vi.fn(),
+  confirm: vi.fn<(options: ConfirmationOptions) => void>(),
+  success: vi.fn(),
+  error: vi.fn(),
+  undo: vi.fn(),
+  notify: vi.fn(),
+  onApplied: vi.fn(),
+  onBusyChange: vi.fn(),
 }));
-vi.mock('@/lib/actions/recurring', () => ({ createRecurringItem: h.createRecurring, updateRecurringItem: h.updateRecurring }));
-vi.mock('@/lib/actions/planned', () => ({ createPlannedItem: h.createPlanned, updatePlannedItem: h.updatePlanned, deletePlannedItem: h.deletePlanned }));
+vi.mock('@/lib/actions/scenario-apply', () => ({ applyScenarioChange: h.apply }));
 vi.mock('@/components/layout/app-layout', () => ({ useAppContext: () => ({ openDrawer: h.openDrawer }) }));
-vi.mock('@/components/providers/toast-provider', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
+vi.mock('@/components/providers/toast-provider', () => ({ useToast: () => ({ success: h.success, error: h.error }) }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ confirmDialog: h.confirm }));
+vi.mock('@/lib/hooks/use-undo-toast', () => ({ useUndoToast: () => h.undo }));
+vi.mock('@/lib/hooks/use-data-refresh', () => ({ notifyDataChanged: h.notify }));
 
-const month = getCurrentYearMonth();
-const items = {
-  recurring: [
-    { id: 'netflix', name: 'Netflix', type: 'expense', startDate: '2020-01' },
-    { id: 'later', name: 'Gym', type: 'expense', startDate: addMonths(month, 3) },
-    { id: 'pay', name: 'Salary', type: 'income', startDate: '2020-01' },
-  ],
-  planned: [{ id: 'sofa', name: 'Sofa', type: 'expense', kind: 'one-off', scheduledDate: month }],
-  salaryByItemId: { pay: 'salary-1' },
-} as unknown as ScenarioItems;
-const show = (...mods: ScenarioModification[]) => renderWithProviders(<ApplyChanges accountId="acc" currency="EUR" mods={mods} items={items} />);
+const month = '2027-01';
+const account = { accountId: 'acc', currency: 'EUR', month } as const;
+
+const recurringTarget = {
+  kind: 'recurring',
+  name: 'Coffee',
+  updatedAt: '2026-01-03T08:00:00.000Z',
+  amount: 10,
+  startMonth: '2026-01',
+  once: false,
+} satisfies NonNullable<ScenarioChangeReview['target']>;
+
+const cancelCoffee: ScenarioChangeReview = {
+  ...account,
+  mod: { type: 'remove-item', itemId: 'coffee', changeId: 'change-cancel', name: 'Coffee' },
+  target: recurringTarget,
+};
+
+const changeCoffee: ScenarioChangeReview = {
+  ...account,
+  mod: { type: 'modify-amount', itemId: 'coffee', changeId: 'change-amount', name: 'Coffee', newAmount: 9 },
+  target: recurringTarget,
+};
+
+const addRaise: ScenarioChangeReview = {
+  ...account,
+  mod: { type: 'add-income', changeId: 'change-raise', name: 'Raise', amount: 200, frequency: 'monthly' },
+};
+
+function show(...changes: ScenarioChangeReview[]) {
+  return renderWithProviders(
+    <ApplyChanges changes={changes} accountName="Alex cash" onApplied={h.onApplied} onBusyChange={h.onBusyChange} />,
+  );
+}
+
+function lastConfirmation() {
+  const request = h.confirm.mock.lastCall?.[0];
+  expect(request).toBeDefined();
+  return request!;
+}
+
+async function acceptConfirmation() {
+  await act(async () => { await lastConfirmation().accept?.(); });
+}
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  for (const fn of [h.createRecurring, h.updateRecurring, h.createPlanned, h.updatePlanned, h.deletePlanned]) fn.mockResolvedValue({ success: true });
-  h.confirm.mockImplementation((o: ConfirmationOptions) => o.accept?.());
+  vi.resetAllMocks();
+  h.apply.mockResolvedValue({ success: true, data: { undoId: null } });
 });
 afterEach(cleanup);
 
-it('asks before ending an item, and keeps its history', async () => {
-  h.confirm.mockImplementationOnce(() => {}); // the user says no
-  show({ type: 'remove-item', itemId: 'netflix', name: 'Netflix' });
-  await userEvent.click(screen.getByRole('button', { name: 'End Netflix' }));
-  expect(h.updateRecurring).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole('button', { name: 'End Netflix' }));
-  expect(h.confirm.mock.lastCall![0].message).toContain(formatYearMonth(month));
-  expect(h.updateRecurring).toHaveBeenCalledExactlyOnceWith('acc', 'netflix', { endDate: month });
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled());
+it('asks before ending a repeating item and sends the reviewed end month', async () => {
+  show(cancelCoffee);
+  await userEvent.click(screen.getByRole('button', { name: 'End Coffee' }));
+  expect(lastConfirmation().header).toBe('End Coffee?');
+  expect(lastConfirmation().message).toContain('January 2027 is the last month on Alex cash');
+  expect(h.apply).not.toHaveBeenCalled();
+
+  await act(async () => { await lastConfirmation().reject?.(); });
+  expect(h.apply).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'End Coffee' }));
+  await acceptConfirmation();
+
+  expect(h.apply).toHaveBeenCalledExactlyOnceWith(cancelCoffee);
+  expect(h.onApplied).toHaveBeenCalledExactlyOnceWith(cancelCoffee);
+  expect(h.notify).toHaveBeenCalledOnce();
 });
 
-it('removes what has not happened yet', async () => {
-  show({ type: 'remove-item', itemId: 'sofa' }, { type: 'remove-item', itemId: 'later' });
+it('offers Undo for a removed one-off', async () => {
+  const sofa: ScenarioChangeReview = {
+    ...account,
+    mod: { type: 'remove-item', itemId: 'sofa', changeId: 'change-sofa', name: 'Sofa' },
+    target: { ...recurringTarget, kind: 'planned', name: 'Sofa', once: true, startMonth: month },
+  };
+  h.apply.mockResolvedValueOnce({ success: true, data: { undoId: 'undo-sofa' } });
+  show(sofa);
   await userEvent.click(screen.getByRole('button', { name: 'Remove Sofa' }));
-  expect(h.deletePlanned).toHaveBeenCalledWith('acc', 'sofa');
-  await userEvent.click(await screen.findByRole('button', { name: 'Remove Gym' }));
-  expect(h.updateRecurring).toHaveBeenCalledWith('acc', 'later', { isActive: false });
+  expect(lastConfirmation().severity).toBe('danger');
+  await acceptConfirmation();
+
+  expect(h.apply).toHaveBeenCalledExactlyOnceWith(sofa);
+  expect(h.undo).toHaveBeenCalledExactlyOnceWith('Sofa', 'undo-sofa');
+  expect(h.onApplied).toHaveBeenCalledExactlyOnceWith(sofa);
 });
 
-it('changes an amount and adds a new item', async () => {
-  show({ type: 'modify-amount', itemId: 'netflix', newAmount: 9 }, { type: 'add-income', name: 'Raise', amount: 200, frequency: 'monthly' });
-  await userEvent.click(screen.getByRole('button', { name: /Change Netflix to/ }));
-  expect(h.updateRecurring).toHaveBeenCalledWith('acc', 'netflix', { amount: 9 });
-  await userEvent.click(await screen.findByRole('button', { name: 'Add Raise' }));
-  expect(h.createRecurring).toHaveBeenCalledWith('acc', expect.objectContaining({ type: 'income', name: 'Raise', amount: 200, startDate: month }));
+it('offers removal when a repeating item has not started yet', async () => {
+  const gym: ScenarioChangeReview = {
+    ...account,
+    mod: { type: 'remove-item', itemId: 'gym', changeId: 'change-gym', name: 'Gym' },
+    target: { ...recurringTarget, name: 'Gym', startMonth: '2027-04' },
+  };
+  show(gym);
+  await userEvent.click(screen.getByRole('button', { name: 'Remove Gym' }));
+  await acceptConfirmation();
+
+  expect(h.apply).toHaveBeenCalledExactlyOnceWith(gym);
+  expect(h.onApplied).toHaveBeenCalledExactlyOnceWith(gym);
+});
+
+it('confirms both an amount change and a new addition before writing', async () => {
+  show(changeCoffee, addRaise);
+  await userEvent.click(screen.getByRole('button', { name: 'Change Coffee to €9,00' }));
+  expect(lastConfirmation().acceptLabel).toBe('Change amount');
+  expect(h.apply).not.toHaveBeenCalled();
+  await acceptConfirmation();
+  expect(h.apply).toHaveBeenNthCalledWith(1, changeCoffee);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Add Raise' }));
+  expect(lastConfirmation().acceptLabel).toBe('Add to plan');
+  expect(h.apply).toHaveBeenCalledOnce();
+  await acceptConfirmation();
+  expect(h.apply).toHaveBeenNthCalledWith(2, addRaise);
+  expect(h.onApplied.mock.calls).toEqual([[changeCoffee], [addRaise]]);
 });
 
 it('sends salaries to their own form', async () => {
-  show({ type: 'modify-amount', itemId: 'pay', newAmount: 5000 });
+  show({
+    ...changeCoffee,
+    mod: { type: 'modify-amount', itemId: 'pay', changeId: 'change-pay', name: 'Salary', newAmount: 5000 },
+    target: { ...recurringTarget, name: 'Salary', salaryId: 'salary-1' },
+  });
   await userEvent.click(screen.getByRole('button', { name: 'Open Salary' }));
   expect(h.openDrawer).toHaveBeenCalledWith({ mode: 'edit', entityType: 'salary', entityId: 'salary-1', accountId: 'acc' });
-  expect(h.updateRecurring).not.toHaveBeenCalled();
+  expect(h.confirm).not.toHaveBeenCalled();
+  expect(h.apply).not.toHaveBeenCalled();
+});
+
+it('can retry a failed write with the same reviewed change', async () => {
+  let interrupt!: (reason: Error) => void;
+  h.apply.mockReturnValueOnce(new Promise((_, reject) => { interrupt = reject; }));
+  show(addRaise, changeCoffee);
+  await userEvent.click(screen.getByRole('button', { name: 'Add Raise' }));
+  act(() => { void lastConfirmation().accept?.(); });
+
+  expect(h.onBusyChange).toHaveBeenLastCalledWith(true);
+  expect(screen.getByRole('button', { name: 'Change Coffee to €9,00' })).toBeDisabled();
+  await act(async () => interrupt(new Error('Connection interrupted')));
+
+  expect(h.error).toHaveBeenCalledOnce();
+  expect(h.onApplied).not.toHaveBeenCalled();
+  expect(h.notify).not.toHaveBeenCalled();
+  expect(h.onBusyChange).toHaveBeenLastCalledWith(false);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add Raise' })).toBeEnabled());
+
+  await userEvent.click(screen.getByRole('button', { name: 'Add Raise' }));
+  await acceptConfirmation();
+  expect(h.apply.mock.calls).toEqual([[addRaise], [addRaise]]);
+  expect(h.onApplied).toHaveBeenCalledExactlyOnceWith(addRaise);
+});
+
+it('surfaces a stale review without treating it as an applied change', async () => {
+  const staleReview = 'This item has changed or is no longer available. Run What If again to review it.';
+  h.apply.mockResolvedValueOnce({ success: false, error: staleReview });
+  show(changeCoffee);
+  await userEvent.click(screen.getByRole('button', { name: 'Change Coffee to €9,00' }));
+  await acceptConfirmation();
+
+  expect(h.error.mock.lastCall).toContain(staleReview);
+  expect(h.onApplied).not.toHaveBeenCalled();
+  expect(h.notify).not.toHaveBeenCalled();
+});
+
+it('ignores acceptance of a deferred confirmation after the reviewed result unmounts', async () => {
+  const { unmount } = show(addRaise);
+  await userEvent.click(screen.getByRole('button', { name: 'Add Raise' }));
+  expect(h.confirm).toHaveBeenCalledOnce();
+  expect(h.apply).not.toHaveBeenCalled();
+
+  unmount();
+  await acceptConfirmation();
+
+  expect(h.apply).not.toHaveBeenCalled();
+  expect(h.onApplied).not.toHaveBeenCalled();
 });

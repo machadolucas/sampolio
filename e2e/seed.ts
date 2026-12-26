@@ -159,6 +159,24 @@ async function seed() {
       await updateUserPreferences(extra.id, { hasCompletedOnboarding: true });
     }
   }
+  if (process.env.SAMPOLIO_FIXTURE_WHAT_IF === "1") {
+    // Keep the mutating mobile and desktop runs independent, without changing
+    // the default admin pagination fixture.
+    for (const index of [11, 12]) {
+      const owner = await createUser(`sam${index}@example.com`, "Synthetic-Only-2026!", `Sam ${index}`);
+      await updateUserPreferences(owner.id, { hasCompletedOnboarding: true, displayMode: "advanced", checkInRemindersEnabled: false });
+      const euro = await createAccount(owner.id, {
+        name: "Scenario euro account", currency: "EUR", startingBalance: 1000, startingDate: month, planningHorizonMonths: 24,
+      });
+      await createAccount(owner.id, {
+        name: "Scenario sterling account", currency: "GBP", startingBalance: 500, startingDate: month, planningHorizonMonths: 24,
+      });
+      await createPlannedItem(owner.id, {
+        accountId: euro.id, name: "Synthetic appliance", type: "expense", kind: "one-off",
+        amount: 150, scheduledDate: format(addMonths(now, 3), "yyyy-MM"),
+      });
+    }
+  }
   const loan = await createReceivable(alex.id, {
     name: "Synthetic loan to Sam", currency: "EUR", initialPrincipal: 1000, startDate: start, expectedMonthlyRepayment: 50,
   });

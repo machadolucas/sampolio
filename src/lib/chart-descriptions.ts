@@ -339,12 +339,11 @@ export interface ScenarioPointLike {
 }
 
 /**
- * Scenario comparison: the gap the change makes by the end, each run's lowest
- * point, and whether the changed plan ever dips below zero.
+ * Scenario comparison for one account, using projected month-end balances.
  */
 export function describeScenario(
-    current: ScenarioPointLike[],
-    modified: ScenarioPointLike[],
+    current: readonly ScenarioPointLike[],
+    modified: readonly ScenarioPointLike[],
     fmt: MoneyFn
 ): string[] {
     if (current.length === 0 || modified.length === 0) {
@@ -356,23 +355,21 @@ export function describeScenario(
     const modEnd = modified[modified.length - 1];
     const diff = modEnd.endingBalance - curEnd.endingBalance;
 
-    if (diff > 0.005) {
-        sentences.push(`By ${formatYearMonth(modEnd.yearMonth)} the change leaves you ${fmt(diff)} better off.`);
-    } else if (diff < -0.005) {
-        sentences.push(`By ${formatYearMonth(modEnd.yearMonth)} the change leaves you ${fmt(Math.abs(diff))} worse off.`);
+    const endMonth = formatYearMonth(modEnd.yearMonth);
+    if (Math.abs(diff) >= 0.005) {
+        sentences.push(`At the end of ${endMonth}, this account's balance is ${fmt(Math.abs(diff))} ${diff > 0 ? 'higher' : 'lower'} with the changes.`);
     } else {
-        sentences.push(`By ${formatYearMonth(modEnd.yearMonth)} the change makes almost no difference.`);
+        sentences.push(`This account's balance at the end of ${endMonth} is the same in both plans to the nearest cent.`);
     }
 
-    const lowest = (rows: ScenarioPointLike[]) => rows.reduce((a, b) => (b.endingBalance < a.endingBalance ? b : a));
-    const modLow = lowest(modified);
-    sentences.push(`The changed plan's lowest point is ${fmt(modLow.endingBalance)}, in ${formatYearMonth(modLow.yearMonth)}.`);
+    const modLow = modified.reduce((a, b) => (b.endingBalance < a.endingBalance ? b : a));
+    sentences.push(`With the changes, the lowest month-end balance is ${fmt(modLow.endingBalance)} in ${formatYearMonth(modLow.yearMonth)}.`);
 
     const firstBelow = modified.find((m) => m.endingBalance < 0);
     if (firstBelow) {
-        sentences.push(`Watch out: it drops below zero in ${formatYearMonth(firstBelow.yearMonth)}.`);
+        sentences.push(`The first month projected to end below zero with the changes is ${formatYearMonth(firstBelow.yearMonth)}.`);
     } else {
-        sentences.push('The change keeps your balance above zero the whole time.');
+        sentences.push('Every projected month ends at or above zero with the changes.');
     }
 
     return sentences;

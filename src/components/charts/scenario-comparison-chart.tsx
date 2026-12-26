@@ -16,8 +16,8 @@ import { useReducedMotion } from '@/lib/hooks/use-reduced-motion';
 import { useAppContext } from '@/components/layout/app-layout';
 import { formatCurrency, formatYearMonth, formatYearMonthShort } from '@/lib/constants';
 import { ChartExplain, type ReadCue } from '@/components/ui/chart-explain';
-import { describeScenario } from '@/lib/chart-descriptions';
-import type { MonthlyProjection, Currency } from '@/types';
+import { describeScenario, type ScenarioPointLike } from '@/lib/chart-descriptions';
+import type { Currency } from '@/types';
 import { escapeHtml } from '@/lib/html-escape';
 
 echarts.use([
@@ -30,31 +30,28 @@ echarts.use([
 ]);
 
 interface ScenarioComparisonChartProps {
-    current: MonthlyProjection[];
-    modified: MonthlyProjection[];
+    current: readonly ScenarioPointLike[];
+    modified: readonly ScenarioPointLike[];
     currency: Currency;
 }
 
-const GREEN = '#22c55e';
-const RED = '#ef4444';
-const BLUE = '#3b82f6';
+const LIGHT_COLORS = { plan: '#1d4ed8', changed: '#047857', negative: '#b91c1c' };
+const DARK_COLORS = { plan: '#93c5fd', changed: '#6ee7b7', negative: '#fca5a5' };
 
 /**
- * Two ending-balance lines over the full projection horizon — "Current plan"
- * vs "With changes" — so a scenario's shape is visible at a glance. A dashed
- * zero markLine anchors the axis; the modified line turns red where it dips
- * below zero (a piecewise visualMap on its value dimension). Width-fluid; the
- * caller controls height via the wrapper.
+ * The two plans share a month-end timeline. Mark each negative month so a
+ * single below-zero result remains visible without implying a daily balance.
  */
 export function ScenarioComparisonChart({ current, modified, currency }: ScenarioComparisonChartProps) {
     const { theme } = useTheme();
     const isDark = theme === 'dark';
+    const colors = isDark ? DARK_COLORS : LIGHT_COLORS;
     const reducedMotion = useReducedMotion();
     const { demoMasked } = useAppContext() ?? {};
 
     const option = useMemo(() => {
-        // The x-axis follows the (longer) horizon; both runs share the same months.
-        const months = (modified.length >= current.length ? modified : current).map((m) => m.yearMonth);
+        const months = current.map((month) => month.yearMonth);
+        const singleMonth = months.length === 1;
         const axisColor = isDark ? '#9ca3af' : '#6b7280';
         const splitColor = isDark ? 'rgba(148,163,184,0.15)' : 'rgba(148,163,184,0.25)';
 
@@ -66,26 +63,29 @@ export function ScenarioComparisonChart({ current, modified, currency }: Scenari
             grid: { left: 8, right: 16, top: 40, bottom: 8 },
             legend: {
                 top: 0,
-                data: ['Current plan', 'With changes'],
+                data: ['Current plan', 'With changes', 'Below zero'],
+                selectedMode: false,
                 textStyle: { color: isDark ? '#e5e7eb' : '#374151' },
             },
             tooltip: {
                 trigger: 'axis' as const,
+                confine: true,
                 formatter: (params: { axisValue: string; dataIndex: number }[]) => {
                     if (!params.length) return '';
                     const idx = params[0].dataIndex;
                     const cur = current[idx]?.endingBalance;
                     const mod = modified[idx]?.endingBalance;
-                    let html = `<strong>${escapeHtml(formatYearMonth(params[0].axisValue))}</strong>`;
+                    let html = `<strong>End of ${escapeHtml(formatYearMonth(params[0].axisValue))}</strong>`;
                     if (typeof cur === 'number') {
-                        html += `<br/><span style="color:${BLUE}">●</span> Current: ${formatCurrency(cur, currency)}`;
+                        html += `<br/>Current plan: ${formatCurrency(cur, currency)}`;
                     }
                     if (typeof mod === 'number') {
-                        html += `<br/><span style="color:${GREEN}">●</span> With changes: ${formatCurrency(mod, currency)}`;
+                        html += `<br/>With changes: ${formatCurrency(mod, currency)}`;
                     }
                     if (typeof cur === 'number' && typeof mod === 'number') {
-                        const diff = mod - cur;
-                        html += `<br/>Difference: ${diff >= 0 ? '+' : ''}${formatCurrency(diff, currency)}`;
+                        const rawDifference = mod - cur;
+                        const difference = Math.abs(rawDifference) < 0.005 ? 0 : rawDifference;
+                        html += `<br/>Difference: ${difference > 0 ? '+' : ''}${formatCurrency(difference, currency)}`;
                     }
                     return html;
                 },
@@ -93,7 +93,7 @@ export function ScenarioComparisonChart({ current, modified, currency }: Scenari
             xAxis: {
                 type: 'category' as const,
                 data: months,
-                boundaryGap: false,
+                boundaryGap: singleMonth,
                 axisLabel: {
                     color: axisColor,
                     fontSize: 10,
@@ -116,20 +116,18 @@ export function ScenarioComparisonChart({ current, modified, currency }: Scenari
                     name: 'Current plan',
                     type: 'line' as const,
                     data: current.map((m) => m.endingBalance),
-                    showSymbol: false,
-                    smooth: true,
-                    lineStyle: { color: BLUE, width: 2, type: 'dashed' as const },
-                    itemStyle: { color: BLUE },
+                    showSymbol: singleMonth,
+                    lineStyle: { color: colors.plan, width: 2, type: 'dashed' as const },
+                    itemStyle: { color: colors.plan },
                     z: 2,
                 },
                 {
                     name: 'With changes',
                     type: 'line' as const,
                     data: modified.map((m) => m.endingBalance),
-                    showSymbol: false,
-                    smooth: true,
-                    lineStyle: { color: GREEN, width: 2.5 },
-                    itemStyle: { color: GREEN },
+                    showSymbol: singleMonth,
+                    lineStyle: { color: colors.changed, width: 2.5 },
+                    itemStyle: { color: colors.changed },
                     z: 3,
                     markLine: {
                         silent: true,
@@ -139,25 +137,25 @@ export function ScenarioComparisonChart({ current, modified, currency }: Scenari
                         label: { show: false },
                     },
                 },
-                // Red overlay tracing only the below-zero stretches of the modified
-                // run (null elsewhere → gaps), so trouble months pop visually.
-                // Chosen over a visualMap piecewise split, which ECharts 6 applies
-                // unreliably to plain 1-D line data.
+                // This point-only series shares the same index as both balance lines.
                 {
                     name: 'Below zero',
                     type: 'line' as const,
                     data: modified.map((m) => (m.endingBalance < 0 ? m.endingBalance : null)),
-                    showSymbol: false,
-                    smooth: true,
-                    lineStyle: { color: RED, width: 2.5 },
-                    itemStyle: { color: RED },
+                    showSymbol: true,
+                    showAllSymbol: true,
+                    symbol: 'diamond',
+                    symbolSize: 8,
+                    lineStyle: { width: 0 },
+                    itemStyle: { color: colors.negative },
+                    silent: true,
                     z: 4,
                     tooltip: { show: false },
                 },
             ],
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- formatCurrency output depends on demo mode
-    }, [current, modified, currency, isDark, reducedMotion, demoMasked]);
+    }, [current, modified, currency, colors, isDark, reducedMotion, demoMasked]);
 
     const description = useMemo(
         () => describeScenario(current, modified, (n) => formatCurrency(n, currency)),
@@ -166,14 +164,14 @@ export function ScenarioComparisonChart({ current, modified, currency }: Scenari
     );
 
     const howToRead: ReadCue[] = [
-        { shape: 'line', color: BLUE, dashed: true, text: 'The dashed blue line is your plan as it stands now.' },
-        { shape: 'line', color: GREEN, text: 'The solid green line is your plan with the change.' },
-        { shape: 'line', color: RED, text: 'Where the green line turns red, your balance would drop below zero.' },
+        { shape: 'line', color: colors.plan, dashed: true, text: 'The dashed blue line shows the current plan at each month-end.' },
+        { shape: 'line', color: colors.changed, text: 'The solid green line shows the plan with your changes.' },
+        { shape: 'dot', color: colors.negative, text: 'A red diamond marks a month projected to end below zero with your changes.' },
     ];
 
     return (
         <ChartExplain
-            chartLabel="Balance over time, current vs changed"
+            chartLabel="Projected month-end balances, current plan and with changes"
             howToRead={howToRead}
             description={description}
             plainWordsLabel="In plain words"

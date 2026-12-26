@@ -242,6 +242,7 @@ test('What If shows a cancelled bill and can end it for real', async ({ page }) 
   await page.getByRole('option', { name: /Synthetic rent/ }).click();
   await page.getByRole('button', { name: 'See what happens' }).click();
   await expect(page.getByText('With your changes')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Projected month-end balances', exact: true }).locator('canvas').first()).toBeVisible();
   await check(page, 'what-if-result');
   await page.getByRole('button', { name: 'End Synthetic rent' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel', exact: true }).click(); // only looking

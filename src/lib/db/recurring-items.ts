@@ -50,8 +50,7 @@ export async function getRecurringItemById(
 }
 
 // Synchronous cores (also used inside salary-configs' transactions).
-export function insertRecurringItem(userId: string, data: CreateRecurringItemRequest): RecurringItem {
-  const id = uuidv4();
+export function insertRecurringItem(userId: string, data: CreateRecurringItemRequest, id = uuidv4()): RecurringItem {
   const now = new Date().toISOString();
 
   const item: RecurringItem = {

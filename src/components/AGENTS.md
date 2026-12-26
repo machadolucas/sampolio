@@ -24,7 +24,7 @@ Data visualization components:
 - `monthly-flow-chart.tsx` — ECharts Sankey diagram for income → expenses flow (gross salary **and** gross taxed income split into deduction outflows via `isGrossSource`)
 - `cashflow-waterfall-chart.tsx` — ECharts waterfall chart for balance progression
 - `expense-treemap-chart.tsx` — ECharts treemap for expense proportions
-- `scenario-comparison-chart.tsx` — lazy ECharts "Balance over time" line chart for the Playground (dashed Current plan vs solid With changes, zero markLine, red overlay tracing below-zero stretches)
+- `scenario-comparison-chart.tsx` — lazy ECharts "Balance over time" line chart for the Playground (dashed Current plan vs solid With changes, zero markLine, red diamonds at negative changed month ends)
 - `split-spend-chart.tsx` — lazy monthly bars from `splitSpendSeries`, matching the exact amounts and `describeSplitSpend` in `SplitInsightsPanel`. Default to category. Attribute only complete payer records.
 - `split-net-chart.tsx` — lazy monthly net points with a single scale and zero reference. The first monthly change uses `viewerNetBaseline`.
 
@@ -84,7 +84,7 @@ Enable Banking (PSD2 AIS, **read-only** sync) UI:
 - `spending-view.tsx`, `subscriptions-view.tsx`, `categorize-dialog.tsx`, `shop-rules.tsx`, `add-to-budget-dialog.tsx`, `transaction-toolbar.tsx`, `account-summary.tsx` — the Bank tabs and their parts (`docs/spending.md` §2). `connect-bank-form.tsx` is shared by Settings and onboarding.
 
 ### `home/`, `recap/`, `playground/`
-Home's outlook, Coming up and recap-offer cards; the recap dialog; What If's `apply-changes.tsx`. Behavior in `docs/features.md` §5 and §8.
+Home's outlook, Coming up and recap-offer cards; the recap dialog; What If's `scenario-results.tsx` (aligned month ends) and `apply-changes.tsx` (confirmed changes from the reviewed run). Behavior in `docs/features.md` §5 and §8.
 
 ### `onboarding/`
 - `onboarding-wizard.tsx` — 5-step guided setup: Welcome → Cash Account → Income (salary rates prefill from the user's `taxDefaults`) → Expenses → Done (asks the detail level and persists it as the display mode; lands on Home). Shown to new users who haven't completed onboarding.

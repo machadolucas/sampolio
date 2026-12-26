@@ -42,7 +42,7 @@ Each row stores one entity's exact JSON in `data`, so every field round-trips; t
 |---|---|---|---|
 | `user_preferences` | `userId` | `UserPreferences` | `user-preferences.ts` |
 | `fin_account` | `userId, id` | `FinancialAccount` | `accounts.ts` |
-| `recurring_item` / `planned_item` / `salary_config` / `taxed_income` | `userId, accountId, id` | items per account | `recurring-items.ts` … `taxed-income.ts` |
+| `recurring_item` / `planned_item` / `salary_config` / `taxed_income` | `userId, accountId, id` | items per account | `recurring-items.ts` … `taxed-income.ts`. `scenario-apply.ts` checks the account, month, target revision and salary link in the transaction that writes a reviewed change. |
 | `investment` + `investment_contribution` | `userId, id` / `userId, investmentId, id` | `InvestmentAccount` / `InvestmentContribution` | `investments.ts` |
 | `debt` + `debt_reference_rate` / `debt_extra_payment` | `userId, id` / `userId, debtId, id` | `Debt` / `DebtReferenceRate`, `DebtExtraPayment` | `debts.ts` |
 | `receivable` + `receivable_repayment` | `userId, id` / `userId, receivableId, id` | `Receivable` / `ReceivableRepayment` | `receivables.ts` |

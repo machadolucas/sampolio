@@ -28,7 +28,10 @@ vi.mock('@/lib/db/cached', () => ({
 vi.mock('@/lib/auth', () => ({ auth: async () => ({ user: { id: 'user-alex' } }) }));
 vi.mock('@/lib/wealth-inputs', () => ({ gatherWealthInputs: vi.fn() }));
 
-import { runScenarioProjection } from './actions/scenario';
+vi.mock('@/lib/db/data-changes', () => ({ getDataChangeScopes: (id: string) => new Set([`user:${id}`]) }));
+
+import { getScenarioItems, runScenarioProjection } from './actions/scenario';
+import { publishDataChanges } from './data-changes';
 import {
   gatherProjectionInputs,
   computeCardBillTransfersForAccount,
@@ -380,6 +383,13 @@ describe('R5-4: a manual current-month opening is advanced by the booked rows it
     expect(sep.endingBalance).toBe(900); // was €1,000 (rent marked paid but never subtracted)
   });
 
+  it('warns when the edited amount makes a paid occurrence appear outstanding again', async () => {
+    const preview = await runScenarioProjection(account.id, [{ type: 'modify-amount', itemId: rentOnly.id, newAmount: 180 }]);
+    expect(preview.data?.rematched).toEqual(['Rent']);
+    expect(preview.data?.current[0]).toEqual({ yearMonth: '2026-09', endingBalance: 900 });
+    expect(preview.data?.modified[0]).toEqual({ yearMonth: '2026-09', endingBalance: 720 });
+  });
+
   it('the retrospective closes August at the same opening the forecast starts September from', async () => {
     mocks.getBankTransactions.mockImplementation(async (_userId: string, linkId: string) =>
       linkId === 'link-cash'
@@ -454,6 +464,8 @@ describe('computeCardBillTransfersForAccount horizon', () => {
       expect(result?.monthly.flatMap(row => row.expenseBreakdown).filter(line => line.source === 'credit-card'))
         .toMatchObject([{ itemId: card.id, amount: 75 }]);
       expect(mocks.getBankConnections).toHaveBeenCalledTimes(1);
+      const preview = await runScenarioProjection(account.id, [{ type: 'add-income', amount: 10 }]);
+      expect(preview).toEqual({ success: false, error: expect.stringContaining('card bills') });
     } finally {
       log.mockRestore();
     }
@@ -584,6 +596,82 @@ describe('taggedSpendForMonth (card forecast bill)', () => {
   });
 });
 
+describe('reviewing What If inputs', () => {
+  beforeEach(() => {
+    mocks.getBankTransactions.mockResolvedValue([]);
+    mocks.getLatestSnapshot.mockResolvedValue(null);
+  });
+
+  it('returns only comparable month ends, with the original terms and a stable review id', async () => {
+    const preview = await runScenarioProjection(account.id, [
+      { type: 'modify-amount', itemId: rent.id, name: 'Stale label', newAmount: 945 },
+      { type: 'add-income', name: '  Bonus  ', amount: 100 },
+    ]);
+    const result = preview.data!;
+    expect(result.current[0].yearMonth).toBe('2026-09');
+    expect(result.summary.monthsProjected).toBe(result.current.length);
+    expect(result.current.map((m) => m.yearMonth)).toEqual(result.modified.map((m) => m.yearMonth));
+    expect(result.changes[0]).toMatchObject({
+      accountId: account.id, currency: account.currency, month: '2026-09',
+      mod: { name: rent.name }, target: { kind: 'recurring', name: rent.name, updatedAt: rent.updatedAt, amount: 800 },
+    });
+    const addition = result.changes[1].mod;
+    expect(addition).toMatchObject({ name: 'Bonus', frequency: 'monthly', changeId: expect.any(String) });
+    const again = await runScenarioProjection(account.id, [addition]);
+    expect(again.data?.changes[0].mod).toEqual(addition);
+    expect(again.data!.modified[0].endingBalance - again.data!.current[0].endingBalance).toBe(100);
+  });
+
+  it('distinguishes a delayed notification from a fresh change during or after a run', async () => {
+    const changed = () => publishDataChanges(['user:user-alex:accounts']);
+    changed();
+    const draft = { type: 'add-income', amount: 10 } as const;
+    const run = await runScenarioProjection(account.id, [draft]);
+    expect(run.data?.revision).toBeTruthy();
+    expect((await getScenarioItems(account.id)).data?.revision).toBe(run.data?.revision);
+    changed();
+    expect((await getScenarioItems(account.id)).data?.revision).not.toBe(run.data?.revision);
+    mocks.getBankConnections.mockImplementationOnce(async () => { changed(); return []; });
+    const concurrent = await runScenarioProjection(account.id, [draft]);
+    expect(concurrent).toMatchObject({ success: false, error: expect.stringContaining('during the calculation') });
+  });
+
+  it('rejects duplicate targets, stale rows, invalid dates and events outside the forecast', async () => {
+    const cancel = { type: 'remove-item', itemId: rent.id } as const;
+    expect((await runScenarioProjection(account.id, [cancel, { type: 'modify-amount', itemId: rent.id, newAmount: 100 }])).success).toBe(false);
+    expect((await runScenarioProjection(account.id, [{ ...cancel, itemId: 'stale' }])).success).toBe(false);
+    for (const scheduledDate of ['2026-00', '2026-13', '2026-08', '2050-12']) {
+      const preview = await runScenarioProjection(account.id, [{ type: 'add-income', amount: 10, isOneOff: true, scheduledDate }]);
+      expect(preview.success).toBe(false);
+    }
+    expect((await runScenarioProjection(account.id, [{ type: 'add-income', amount: -1 }])).success).toBe(false);
+    mocks.getAccountById.mockResolvedValueOnce({ ...account, isArchived: true });
+    expect((await runScenarioProjection(account.id, [cancel])).success).toBe(false);
+  });
+
+  it('never counts an addition already saved to the plan twice', async () => {
+    const changeId = 'c032263b-a27c-4c59-b80e-c0d49d302739';
+    mocks.getAccountProjectionData.mockResolvedValueOnce({
+      recurringItems: [{ ...rent, id: changeId }], plannedItems: [], salaryConfigs: [], taxedIncomes: [],
+    });
+    const preview = await runScenarioProjection(account.id, [{ type: 'add-expense', amount: rent.amount, changeId }]);
+    expect(preview).toMatchObject({ success: false, error: expect.stringMatching(/already in your plan/) });
+  });
+
+  it('refuses partial booked payments and transfer reads', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mocks.getBankTransactions.mockRejectedValueOnce(new Error('Cash ledger unavailable'));
+      const draft = { type: 'add-income', amount: 100 } as const;
+      expect((await runScenarioProjection(account.id, [draft])).success).toBe(false);
+      mocks.getGoals.mockRejectedValueOnce(new Error('Transfers unavailable'));
+      expect((await runScenarioProjection(account.id, [draft])).success).toBe(false);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
 describe('scenario projection for a reimbursable card purchase', () => {
   const purchase = createMockPlannedItem({
     accountId: account.id,
@@ -620,12 +708,13 @@ describe('scenario projection for a reimbursable card purchase', () => {
     const result = await runScenarioProjection(account.id, [modification]);
     expect(result.success).toBe(true);
     for (const [rows, expected] of [[result.data!.current, 100], [result.data!.modified, amount]] as const) {
-      expect(rows.find((row) => row.yearMonth === '2026-10')?.expenseBreakdown).toMatchObject([
-        { itemId: 'link-card', name: 'Card: Visa', amount: 90, cardStatementCloseDate: '2026-09-20' },
-      ]);
-      expect(rows.find((row) => row.yearMonth === '2026-11')?.totalExpenses).toBe(0);
-      expect(rows.find((row) => row.yearMonth === '2026-12')?.totalExpenses).toBe(expected);
-      expect(rows.find((row) => row.yearMonth === '2027-01')?.totalIncome).toBe(expected);
+      // September's closed statement costs 90 in October. November's purchase
+      // affects cash in December only and is fully reimbursed in January.
+      const end = (month: string) => rows.find((row) => row.yearMonth === month)?.endingBalance;
+      expect(end('2026-10')).toBe(end('2026-09')! - 90);
+      expect(end('2026-11')).toBe(end('2026-10'));
+      expect(end('2026-12')).toBe(end('2026-11')! - expected);
+      expect(end('2027-01')).toBe(end('2026-12')! + expected);
     }
   });
 });
