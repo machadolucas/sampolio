@@ -6,6 +6,7 @@ import { isSafeId } from '@/lib/safe-id';
 import { v4 as uuidv4 } from 'uuid';
 import { auth } from '@/lib/auth';
 import { updateTag } from '@/lib/cache-tags';
+import { clearNullsInPatch } from '@/lib/patch-utils';
 import { findUserByEmail } from '@/lib/db/users';
 import { SharedMembershipError } from '@/lib/db/shared-membership';
 import { chunkMonthSchema, idSchema } from '@/lib/schemas/id.schema';
@@ -967,10 +968,31 @@ export async function confirmSplitBankLink(
   }
 }
 
-/**
- * Edit an expense. The located month's rows are reused for the write and the
- * summary is delta-updated.
- */
+/** Only compare fields the editor changed. A newer allocation or a correction
+ * to another field survives a concurrent rename. Returning the stored object
+ * indicates a no-op, including a retry after an already committed save. */
+function mergeExpenseDetails(
+  existing: SplitExpenseItem,
+  { original, changes }: Extract<z.infer<typeof updateSplitExpenseSchema>, { preserveSplit: true }>,
+): SplitExpenseItem {
+  const patch = clearNullsInPatch(changes, ['note']);
+  let changed = false;
+  for (const field of ['title', 'category', 'date', 'note'] as const) {
+    if (changes[field] === undefined) {
+      delete patch[field];
+      continue;
+    }
+    if (existing[field] === patch[field]) continue;
+    if (existing[field] !== original[field]) {
+      throw new SplitReviewError('Someone else changed these details. Reopen the expense to review the latest version.');
+    }
+    changed = true;
+  }
+  if (!changed) return existing;
+  return { ...existing, ...patch, updatedAt: new Date().toISOString() };
+}
+
+/** Reuse the locked month read and apply the net change to the summary. */
 export async function updateSplitExpense(
   groupId: string,
   expenseId: string,
@@ -978,31 +1000,42 @@ export async function updateSplitExpense(
 ): Promise<ApiResponse<SplitExpense>> {
   const loaded = await loadGroupForMember(groupId);
   if (!loaded.ok) return { success: false, error: loaded.error };
+  if (!idSchema.safeParse(expenseId).success) return { success: false, error: 'Expense not found' };
   try {
     const validated = updateSplitExpenseSchema.parse(data);
-    const reviewedMemberIds = reviewedMembers(loaded.group, validated.reviewedMemberIds);
+    const reviewedMemberIds = validated.preserveSplit ? undefined : reviewedMembers(loaded.group, validated.reviewedMemberIds);
     const result = await withCurrentGroup(groupId, loaded, { reviewedMemberIds }, async (group) => {
-      checkAllocation(group, validated.split);
-      // Read and rebuild inside the same lock as the write. Otherwise a
-      // concurrent bank-link confirmation can be silently overwritten.
       const loc = await dbLocateExpense(groupId, expenseId);
       const existing = loc?.rows[loc.index];
       if (!loc || !existing || existing.kind !== 'expense') return null;
-      const next = buildExpenseRow(group, validated, existing.createdByUserId, existing.source, {
-        id: existing.id,
-        createdAt: existing.createdAt,
-        generatedFromRuleId: existing.generatedFromRuleId,
-        occurrenceKey: existing.occurrenceKey,
-        bankLink: existing.bankLink,
-      });
-      const fromYm = loc.ym;
+      let next: SplitExpenseItem;
+      if (validated.preserveSplit) {
+        next = mergeExpenseDetails(existing, validated);
+        if (next === existing) return { row: existing, fromYm: null };
+      } else {
+        if (validated.expectedUpdatedAt !== undefined && existing.updatedAt !== validated.expectedUpdatedAt) {
+          throw new SplitReviewError('This expense changed. Reopen it to review the latest amount and split.');
+        }
+        if ((!existing.paidBy?.length || !existing.owed?.length) && !validated.confirmReplaceImported) {
+          throw new SplitReviewError('Confirm that you want to replace the recorded balances with a new split.');
+        }
+        checkAllocation(group, validated.split);
+        next = buildExpenseRow(group, validated, existing.createdByUserId, existing.source, {
+          id: existing.id,
+          createdAt: existing.createdAt,
+          generatedFromRuleId: existing.generatedFromRuleId,
+          occurrenceKey: existing.occurrenceKey,
+          bankLink: existing.bankLink,
+        });
+      }
       const row = await dbReplaceLocatedExpense(groupId, loc, next);
-      return { row, fromYm };
+      return { row, fromYm: loc.ym };
     });
     if (!result.ok) return { success: false, error: result.error };
     const { group, value: saved } = result;
     if (!saved) return { success: false, error: 'Expense not found' };
     if (saved.row.kind !== 'expense') return { success: false, error: 'Expense not found' };
+    if (!saved.fromYm) return { success: true, data: saved.row };
     invalidateGroup(group, { months: [saved.fromYm, ymOf(saved.row.date)] });
     notifySplitActivity({
       event: 'expense.updated',

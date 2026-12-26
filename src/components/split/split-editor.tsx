@@ -151,7 +151,8 @@ export function SplitEditor({
             <span className="text-sm text-muted-foreground w-16 shrink-0">Paid by</span>
             <Dropdown
               aria-label="Paid by"
-              value={value.payerId}
+              value={value.payerId || null}
+              placeholder="Choose who paid"
               onChange={(e) => { if (e.value !== null) set({ payerId: e.value }); }}
               options={memberOpts}
               className="flex-1 min-w-0"

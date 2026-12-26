@@ -374,3 +374,59 @@ test('a new group member requires a fresh split review and leaves the receipt dr
     await expect(saved).toContainText('12,30');
   } finally { await other.close(); }
 });
+
+test('two expense editors keep independent corrections and reject a conflicting title', async ({ page, context }) => {
+  const title = `Synthetic parallel edit ${test.info().project.name}`;
+  const group = `/split/${fixture().groupId}`;
+  await page.goto(group);
+  await page.getByRole('button', { name: 'Add expense', exact: true }).click();
+  const add = page.getByRole('dialog', { name: 'Add expense', exact: true });
+  await add.getByLabel('Description').fill(title);
+  await add.getByLabel('Amount', { exact: true }).fill('15,50');
+  await add.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(add).toBeHidden();
+  const row = page.locator('[data-expense-id]').filter({ hasText: title });
+  await expect(row).toHaveCount(1);
+  const id = await row.getAttribute('data-expense-id');
+  const second = await context.newPage();
+  const edit = (tab: Page) => tab.getByRole('dialog', { name: 'Edit expense', exact: true });
+  const open = async (tab: Page) => {
+    await tab.locator(`[data-expense-id="${id}"]`).getByRole('button').first().click();
+    await expect(edit(tab).getByRole('region', { name: 'Recorded split' })).toBeVisible();
+  };
+  const save = (tab: Page) => edit(tab).getByRole('button', { name: 'Save', exact: true }).click();
+  try {
+    await second.goto(group);
+    await open(second);
+    await edit(second).getByLabel('Note (optional)').fill('From second tab');
+    await open(page);
+    await edit(page).getByLabel('Description').fill(`${title} updated`);
+    await edit(page).getByRole('button', { name: 'Change amount or split' }).click();
+    await edit(page).getByLabel('Amount', { exact: true }).fill('18,80');
+    await save(page);
+    await expect(edit(page)).toBeHidden();
+    await second.bringToFront();
+    await expect(edit(second).getByLabel('Note (optional)')).toHaveValue('From second tab');
+    await save(second);
+    await expect(edit(second)).toBeHidden();
+    await page.reload();
+    await open(page);
+    await expect(edit(page).getByLabel('Description')).toHaveValue(`${title} updated`);
+    await expect(edit(page).getByLabel('Note (optional)')).toHaveValue('From second tab');
+    await expect(edit(page).getByRole('region', { name: 'Recorded split' })).toContainText('9,40');
+    await edit(page).getByLabel('Description').fill('Still typing');
+    await open(second);
+    await edit(second).getByLabel('Description').fill(`${title} final`);
+    await save(second);
+    await expect(edit(second)).toBeHidden();
+    await page.bringToFront();
+    await save(page);
+    await expect(edit(page)).toContainText('Someone else changed these details');
+    await expect(edit(page).getByLabel('Description')).toHaveValue('Still typing');
+    await expectNoHorizontalOverflow(page);
+    await edit(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.reload();
+    await expect(row).toContainText(`${title} final`);
+    await expect(row).toContainText('9,40');
+  } finally { await second.close(); }
+});

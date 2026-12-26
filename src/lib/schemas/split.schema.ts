@@ -85,9 +85,31 @@ export const createSplitExpenseSchema = z.object({
   acknowledgedDuplicateExpenseIds: z.array(z.string().min(1)).max(20).optional(),
 });
 
-// The link is never editable via the edit dialog and always preserved
-// server-side (prevents a member forging/clearing it) — see updateSplitExpense.
-export const updateSplitExpenseSchema = createSplitExpenseSchema.omit({ bankLink: true, acknowledgedDuplicateExpenseIds: true });
+// Receipt corrections can apply even when an old split cannot be reconstructed
+// (e.g. a CSV only recorded net balances). No money or link fields in this path.
+const expenseDetailsSchema = z.strictObject({
+  preserveSplit: z.literal(true),
+  original: z.strictObject({
+    title: z.string(), category: z.string(), date: z.string(), note: z.string().optional(),
+  }),
+  changes: z.strictObject({
+    title: z.string().trim().min(1, 'Description is required').optional(),
+    category: z.string().trim().min(1, 'Choose a category').optional(),
+    date: z.iso.date('Choose a valid date').optional(),
+    note: z.string().trim().nullable().optional(),
+  }),
+});
+
+// Neither path can supply or remove a bank link. The server carries it over.
+export const updateSplitExpenseSchema = z.discriminatedUnion('preserveSplit', [
+  expenseDetailsSchema,
+  createSplitExpenseSchema.omit({ bankLink: true, acknowledgedDuplicateExpenseIds: true }).extend({
+    preserveSplit: z.literal(false).optional(),
+    expectedUpdatedAt: z.string().optional(),
+    confirmReplaceImported: z.boolean().optional(),
+    date: z.iso.date('Choose a valid date'),
+  }),
+]);
 
 export const confirmSplitBankLinkSchema = splitExpenseBankLinkSchema.extend({
   expenseId: z.string().min(1),

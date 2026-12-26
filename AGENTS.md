@@ -138,6 +138,7 @@ enter the bill once. Their expected reimbursements remain cash income.
 Injected mortgage/budget/card/goal/trip lines are
 read-only. Scenarios reuse the same gathered inputs and are never persisted.
 
+Split receipt corrections must preserve the recorded allocation unless the user explicitly changes it.
 Shared mortgage, Budgets, Goals, Trips, Split, avatars, and self-service have
 their authoritative references in `docs/features.md`, `docs/mortgage.md`, and
 the nested action/component/DB guides. Do not duplicate their mechanics here.

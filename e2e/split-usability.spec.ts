@@ -162,3 +162,84 @@ test('a member deletes a linked expense while the original bank transaction stay
     await sam.close();
   }
 });
+
+test('editing a CSV receipt keeps its recorded balances until an explicit replacement', async ({ page }) => {
+  const name = `Synthetic imported receipts ${test.info().project.name}`;
+  await page.goto('/split?new=1');
+  const create = page.getByRole('dialog', { name: 'New split group' });
+  await create.getByLabel('Group name').fill(name);
+  await create.getByLabel('Email of someone to add').fill('sam@example.com');
+  await create.getByRole('button', { name: 'Add', exact: true }).click();
+  await create.getByRole('button', { name: 'Create group' }).click();
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  const csv = page.getByRole('dialog', { name: 'Import from Splitwise' });
+  await csv.locator('textarea').fill([
+    'Date,Description,Category,Cost,Currency,Alex,Sam',
+    '2026-01-02,Archive lunch,Custom dining,100,EUR,20,-20',
+    '2026-01-03,Free entry,General,0,EUR,0,0',
+  ].join('\n'));
+  await csv.getByRole('button', { name: 'Import 2 rows', exact: true }).click();
+  await expect(csv).toBeHidden();
+
+  const edit = page.getByRole('dialog', { name: 'Edit expense', exact: true });
+  const recorded = edit.getByRole('region', { name: 'Recorded split' });
+  const save = edit.getByRole('button', { name: 'Save', exact: true });
+  const open = async (title: string) => {
+    await page.locator('[data-expense-id]').filter({ hasText: title }).getByRole('button').first().click();
+    await expect(edit.getByLabel('Description')).toHaveValue(title);
+  };
+  await open('Free entry');
+  await expect(recorded).toContainText('No balance change');
+  await edit.getByLabel('Description').fill('Complimentary entry');
+  await save.click();
+  await expect(edit).toBeHidden();
+
+  await open('Archive lunch');
+  await expect(edit.getByLabel('Category', { exact: true })).toContainText('Custom dining');
+  await expect(recorded).toContainText('100,00');
+  await expect(recorded.getByRole('listitem')).toHaveText([/You.*20,00/, /Sam.*20,00/]);
+  await expect(edit.getByLabel('Amount', { exact: true })).toHaveCount(0);
+  await expect(recorded).not.toContainText('Paid by');
+  await reachable(page, edit, 0, 0);
+  await page.screenshot({ path: test.info().outputPath('split-recorded-net.png') });
+  await edit.getByLabel('Description').fill('Lunch for two');
+  await edit.getByLabel('Note (optional)').fill('Keep the original balances');
+  await save.click();
+  await expect(edit).toBeHidden();
+  await page.reload();
+  await expect(page.locator('[data-expense-id]').filter({ hasText: 'Complimentary entry' })).toBeVisible();
+  await open('Lunch for two');
+  await expect(edit.getByLabel('Note (optional)')).toHaveValue('Keep the original balances');
+  await expect(recorded).toContainText('Recorded balances');
+  await expect(recorded.getByRole('listitem')).toHaveText([/You.*20,00/, /Sam.*20,00/]);
+
+  await edit.getByRole('button', { name: 'Change amount or split' }).click();
+  await save.click();
+  await expect(edit).toContainText('Choose who paid');
+  await edit.getByRole('button', { name: 'You paid, split equally', exact: true }).click();
+  await save.click();
+  const confirm = page.getByRole('alertdialog', { name: 'Replace the recorded balances?' });
+  const cancel = confirm.getByRole('button', { name: 'Keep editing' });
+  await expect(cancel).toBeFocused();
+  const review = confirm.getByRole('table', { name: 'Balance changes for this expense' });
+  await expect(review.getByRole('row', { name: /You/ })).toHaveText(/YouGet back .*20,00Get back .*50,00/);
+  await expect(review.getByRole('row', { name: /Sam/ })).toHaveText(/SamOwes .*20,00Owes .*50,00/);
+  await noOverflow(page);
+  await page.screenshot({ path: test.info().outputPath('split-balance-review.png') });
+  await cancel.click();
+  await expect(confirm).toBeHidden();
+  await edit.getByRole('button', { name: 'Keep recorded split' }).click();
+  await expect(recorded).toContainText('20,00');
+  await edit.getByRole('button', { name: 'Change amount or split' }).click();
+  await edit.getByRole('button', { name: 'You paid, split equally', exact: true }).click();
+  await save.click();
+  await confirm.getByRole('button', { name: 'Replace balances', exact: true }).click();
+  await expect(edit).toBeHidden();
+  await page.reload();
+  await open('Lunch for two');
+  await expect(recorded).toContainText('Paid by');
+  await expect(recorded.getByRole('listitem')).toHaveText([/You.*100,00/, /You.*50,00/, /Sam.*50,00/]);
+  await reachable(page, edit, 0, 0);
+  await page.screenshot({ path: test.info().outputPath('split-recorded-shares.png') });
+});

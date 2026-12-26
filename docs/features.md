@@ -199,9 +199,8 @@ deliberately **never carries an IBAN**. It is created by the bank ledger's
 "Split this" action or by confirming a detected suggestion. Both paths use
 authenticated server validation, which stamps `ownerUserId` and builds the
 stored metadata from the owned bank transaction. `updateSplitExpenseSchema`
-omits `bankLink` entirely, so ordinary editing can never add, forge, or drop the
-link; `updateSplitExpense` carries `existing.bankLink` through its row rebuild
-unchanged.
+excludes `bankLink` on both edit paths. `updateSplitExpense` keeps the link from
+the locked ledger read even when the entry moves to another month.
 
 **Shared accounts.** Two members who both linked a joint account each have their own
 copy of its ledger ([bank-sync.md](bank-sync.md) §6), and a link names a row in the
@@ -490,8 +489,23 @@ Both pages load through one request (`src/lib/actions/split-page.ts`: `getSplitL
   percentages). `resolveDraftSpec` maps the draft to the engine's `exact`/`percent`
   modes; members left blank **auto-absorb the remainder equally** (with two people, one
   entered value fills the other), with errors when entered values exceed the
-  total / 100%. `draftFromExpense` / `draftFromSpec` rebuild the editor state for edit
-  flows.
+  total / 100%. Recurring rules use `draftFromSpec`.
+- **Edit expense.** `SplitExpenseDialog` keeps the record as opened.
+  `RecordedExpenseSplit` shows actual payer and owed amounts for native entries
+  and signed balance changes for net-only imports. The `preserveSplit` path of
+  `updateSplitExpense` accepts only changed description, category, date and note
+  fields. `mergeExpenseDetails` applies them to the latest row under the group lock.
+  Independent edits survive and conflicting changes to the same field prompt
+  review. A null note clears it. An unchanged retry returns the saved row without
+  another write or activity notification. This also works for zero-cost imports
+  and settled expenses involving former members.
+- **Change amount or split.** `draftFromExpense` checks presets against recorded
+  cents. It uses exact amounts when a changed roster or rounded percentages
+  would redistribute cents. Unknown payers require a choice. Allocation edits
+  check the opening revision and reviewed members. If the payer or shares are
+  missing, `ReplacementSummary` compares each affected member’s recorded and
+  proposed balance before the user confirms. “Keep recorded split” discards
+  the proposed allocation and keeps the receipt edits.
 - `split-activity-feed.tsx` renders the cross-group feed (see Home, §4);
   `category-icon.tsx` maps categories to icons. Split categories are
   `SPLIT_CATEGORIES` in `src/lib/constants.ts` (mirrors Splitwise's set).

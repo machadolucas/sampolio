@@ -1,7 +1,5 @@
 "use client";
 
-/* eslint-disable react-hooks/set-state-in-effect -- the form intentionally resets its fields when the dialog opens */
-
 import { useEffect, useRef, useState } from "react";
 import { parseISO } from "date-fns";
 import { Dialog } from "@/components/ui/dialog";
@@ -10,6 +8,7 @@ import { InputNumber } from "@/components/ui/input-number";
 import { Dropdown } from "@/components/ui/dropdown";
 import { Calendar } from "@/components/ui/calendar";
 import { Button } from "@/components/ui/button";
+import { requestConfirmation } from "@/components/ui/confirm-dialog";
 import { Message } from "@/components/ui/message";
 import { useToast } from "@/components/providers/toast-provider";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
@@ -17,7 +16,7 @@ import {
   createSplitExpense,
   updateSplitExpense,
 } from "@/lib/actions/split-groups";
-import { guessCategory, toCents } from "@/lib/split-utils";
+import { guessCategory, resolveSplit, toCents } from "@/lib/split-utils";
 import { SPLIT_CATEGORIES } from "@/lib/constants";
 import {
   SplitEditor,
@@ -27,13 +26,18 @@ import {
   type SplitDraft,
 } from "./split-editor";
 import type {
+  ApiResponse,
   Currency,
   SplitExpense,
   SplitExpenseItem,
   SplitGroupMember,
 } from "@/types";
 import { notifyDataChanged } from "@/lib/hooks/use-data-refresh";
+import { useOnOpen } from "@/lib/hooks/use-on-open";
+import { needsReplacementConfirmation, RecordedExpenseSplit, ReplacementSummary } from "./split-expense-summary";
 import { SplitMemberReview, useSplitMemberReview } from "./split-member-review";
+
+const expenseCategories = SPLIT_CATEGORIES.filter((category) => category !== "Payment");
 
 function isoFromDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -61,7 +65,6 @@ export function SplitExpenseDialog({
   onDelete?: () => Promise<boolean>;
 }) {
   const isMobile = useIsMobile();
-  const editing = !!expense;
   const memberReview = useSplitMemberReview(visible, members, expense?.id ?? groupId);
   const toast = useToast();
   const busyRef = useRef(false);
@@ -69,6 +72,9 @@ export function SplitExpenseDialog({
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const restoreDeleteFocusRef = useRef(false);
 
+  const [openingExpense, setOpeningExpense] = useState<SplitExpenseItem>();
+  const initialAllocation = useRef<SplitDraft | null>(null);
+  const [changingSplit, setChangingSplit] = useState(false);
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState<number | null>(null);
   const [draft, setDraft] = useState<SplitDraft>(() => emptyDraft(myId));
@@ -79,33 +85,33 @@ export function SplitExpenseDialog({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
-  const wasVisibleRef = useRef(false);
-  const expenseIdRef = useRef<string | undefined>(undefined);
+  const editing = !!expense;
+  const editingAllocation = !editing || changingSplit;
+  const needsMemberReview = editingAllocation && memberReview.changed;
+  const hasFormerParticipant = openingExpense && [
+    ...(openingExpense.paidBy ?? []).map(({ userId }) => userId),
+    ...(openingExpense.owed ?? []).map(({ userId }) => userId),
+    ...Object.keys(openingExpense.netByUserId),
+  ].some((userId) => !members.some((member) => member.userId === userId));
 
-  useEffect(() => {
-    const expenseId = expense?.id;
-    const shouldInitialize = visible &&
-      (!wasVisibleRef.current || expenseIdRef.current !== expenseId);
-    wasVisibleRef.current = visible;
-    expenseIdRef.current = expenseId;
-    if (!shouldInitialize) return;
+  useOnOpen(visible, () => {
+    setOpeningExpense(expense);
+    setChangingSplit(false);
+    setAmount(null);
+    setDraft(emptyDraft(myId));
     if (expense) {
       setTitle(expense.title);
-      setAmount(expense.amountCents / 100);
-      setDraft(draftFromExpense(expense, myId, members));
       setCategory(expense.category);
       setDate(parseISO(expense.date)); // local midnight — `new Date('YYYY-MM-DD')` is UTC and shifts west of UTC
       setNote(expense.note ?? "");
     } else {
       setTitle("");
-      setAmount(null);
-      setDraft(emptyDraft(myId));
       setCategory("");
       setDate(new Date());
       setNote("");
     }
     setError("");
-  }, [visible, expense, myId, members]);
+  }, expense?.id ?? groupId);
 
   useEffect(() => {
     if (!deleting && restoreDeleteFocusRef.current) {
@@ -116,35 +122,91 @@ export function SplitExpenseDialog({
     }
   }, [deleting, visible]);
 
-  const effectiveCategory = category || (title.trim() && guessCategory(title)) || "General";
+  const effectiveCategory = editing ? category : category || (title.trim() && guessCategory(title)) || "General";
+  const originalCategory = openingExpense?.category;
+  const categoryOptions = originalCategory && !expenseCategories.includes(originalCategory)
+    ? [...expenseCategories, originalCategory]
+    : expenseCategories;
+
+  const toggleSplit = () => {
+    if (busyRef.current || !openingExpense) return;
+    setChangingSplit(!changingSplit);
+    setAmount(changingSplit ? null : openingExpense.amountCents / 100);
+    initialAllocation.current = changingSplit ? null : draftFromExpense(openingExpense, myId, members);
+    setDraft(initialAllocation.current ?? emptyDraft(myId));
+    setError("");
+  };
 
   const save = async (addAnother = false) => {
-    if (busyRef.current || memberReview.changed) return;
-    if (!title.trim()) return setError("Add a description");
-    if (!amount || amount <= 0) return setError("Add an amount");
-    const { spec, error: splitError } = resolveDraftSpec(
-      draft,
-      members,
-      toCents(amount),
-      myId,
-    );
-    if (!spec) return setError(splitError ?? "Check the split");
+    if (busyRef.current || needsMemberReview || openingExpense?.id !== expense?.id) return;
+    const savedDate = isoFromDate(date);
+    const savedTitle = title.trim();
+    const savedNote = note.trim() || undefined;
+    const confirmReplaceImported = openingExpense && changingSplit && needsReplacementConfirmation(openingExpense);
+    let reviewBalances: (() => Record<string, number>) | undefined;
+    let submit: () => Promise<ApiResponse<SplitExpense>>;
+    // Looking at the controls alone must not rewrite a stored allocation.
+    const untouched = draft === initialAllocation.current && amount !== null &&
+      toCents(amount) === openingExpense?.amountCents;
+    if (openingExpense && (!changingSplit || (untouched && !confirmReplaceImported))) {
+      const original = {
+        title: openingExpense.title,
+        category: openingExpense.category,
+        date: openingExpense.date,
+        ...(openingExpense.note !== undefined ? { note: openingExpense.note } : {}),
+      };
+      const changes = {
+        ...(title !== original.title && savedTitle !== original.title ? { title: savedTitle } : {}),
+        ...(category !== original.category ? { category } : {}),
+        ...(savedDate !== original.date ? { date: savedDate } : {}),
+        ...(note !== (original.note ?? "") && savedNote !== original.note ? { note: savedNote ?? null } : {}),
+      };
+      if (changes.title === "") return setError("Add a description");
+      submit = () => updateSplitExpense(groupId, openingExpense.id, { preserveSplit: true, original, changes });
+    } else {
+      if (!savedTitle) return setError("Add a description");
+      if (!amount || amount <= 0) return setError("Add an amount");
+      const amountCents = toCents(amount);
+      const { spec, error: splitError } = resolveDraftSpec(draft, members, amountCents, myId);
+      if (!spec) return setError(splitError ?? "Check the split");
+      if (confirmReplaceImported) {
+        reviewBalances = () => resolveSplit(memberReview.reviewedMemberIds, amountCents, spec).netByUserId;
+      }
+      const payload = {
+        reviewedMemberIds: memberReview.reviewedMemberIds,
+        title: savedTitle,
+        category: effectiveCategory,
+        amountCents,
+        date: savedDate,
+        note: savedNote,
+        split: spec,
+      };
+      submit = openingExpense
+        ? () => updateSplitExpense(groupId, openingExpense.id, {
+          ...payload,
+          expectedUpdatedAt: openingExpense.updatedAt,
+          ...(confirmReplaceImported ? { confirmReplaceImported: true } : {}),
+        })
+        : () => createSplitExpense(groupId, payload);
+    }
     busyRef.current = true;
-    setSaving(true);
     setError("");
-    const payload = {
-      reviewedMemberIds: memberReview.reviewedMemberIds,
-      title: title.trim(),
-      category: effectiveCategory,
-      amountCents: toCents(amount),
-      date: isoFromDate(date),
-      note: note.trim() || undefined,
-      split: spec,
-    };
     try {
-      const res = editing
-        ? await updateSplitExpense(groupId, expense!.id, payload)
-        : await createSplitExpense(groupId, payload);
+      if (openingExpense && reviewBalances) {
+        const confirmed = await requestConfirmation({
+          header: "Replace the recorded balances?",
+          message: <ReplacementSummary expense={openingExpense} members={members} myId={myId} next={reviewBalances()} />,
+          acceptLabel: "Replace balances",
+          rejectLabel: "Keep editing",
+          severity: "warning",
+          defaultFocus: "reject",
+          acceptClassName: "min-h-11",
+          rejectClassName: "min-h-11",
+        });
+        if (!confirmed) return;
+      }
+      setSaving(true);
+      const res = await submit();
       if (!res.success) {
         const message = res.error ?? "Failed to save";
         setError(message);
@@ -193,6 +255,22 @@ export function SplitExpenseDialog({
     }
   };
 
+  const amountInput = (
+    <InputNumber
+      inputRef={amountRef}
+      value={amount}
+      onValueChange={(e) => setAmount(e.value ?? null)}
+      mode="currency"
+      currency={currency}
+      locale="fi-FI"
+      placeholder="0,00"
+      aria-label="Amount"
+      className="w-full"
+      inputClassName="w-full text-xl font-semibold"
+      autoFocus={!editing}
+    />
+  );
+
   return (
     <Dialog
       header={editing ? "Edit expense" : "Add expense"}
@@ -200,33 +278,22 @@ export function SplitExpenseDialog({
       onHide={() => { if (!busyRef.current) onHide(); }}
       closable={!saving && !deleting}
       maximized={isMobile}
+      contentClassName="grow"
       modal
       dismissableMask
-      draft={{ title, amount, draft, category, date, note }}
+      draft={{ title, category, date, note, ...(editingAllocation ? { amount, draft } : {}) }}
       style={{ width: "32rem" }}
       footer={
         <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2">
           {editing && onDelete && <Button ref={deleteButtonRef} label="Delete expense" severity="danger" outlined loading={deleting} disabled={saving} onClick={remove} className="mr-auto" />}
           <Button label="Cancel" text onClick={() => { if (!busyRef.current) onHide(); }} disabled={saving || deleting} />
-          {!editing && <Button label="Save & add another" outlined disabled={saving || memberReview.changed} onClick={() => void save(true)} />}
-          <Button label="Save" severity="success" loading={saving} disabled={deleting || memberReview.changed} onClick={() => void save()} />
+          {!editing && <Button label="Save & add another" outlined disabled={saving || needsMemberReview} onClick={() => void save(true)} />}
+          <Button label="Save" severity="success" loading={saving} disabled={deleting || needsMemberReview} onClick={() => void save()} />
         </div>
       }
     >
       <div className="flex flex-col gap-3 pt-1">
-        <InputNumber
-          inputRef={amountRef}
-          value={amount}
-          onValueChange={(e) => setAmount(e.value ?? null)}
-          mode="currency"
-          currency={currency}
-          locale="fi-FI"
-          placeholder="0,00"
-          aria-label="Amount"
-          className="w-full"
-          inputClassName="w-full text-xl font-semibold"
-          autoFocus={!editing}
-        />
+        {!editing && amountInput}
         <InputText
           value={title}
           onChange={(e) => setTitle(e.target.value)}
@@ -235,13 +302,31 @@ export function SplitExpenseDialog({
           className="w-full"
         />
 
-        {memberReview.changed ? (
+        {openingExpense && <>
+          {!changingSplit && <RecordedExpenseSplit expense={openingExpense} members={members} myId={myId} />}
+          <Button
+            label={changingSplit ? "Keep recorded split" : "Change amount or split"}
+            outlined
+            disabled={saving || deleting}
+            className="min-h-11 self-start"
+            onClick={toggleSplit}
+          />
+          {changingSplit && hasFormerParticipant && (
+            <p className="text-sm text-muted-foreground">
+              Only current members can take part in a new split. Former members’ balances must stay the same.
+            </p>
+          )}
+          {changingSplit && amountInput}
+        </>}
+
+        {needsMemberReview ? (
           <SplitMemberReview members={members} onReview={() => {
-            setDraft(emptyDraft(myId));
+            initialAllocation.current = openingExpense ? draftFromExpense(openingExpense, myId, members) : null;
+            setDraft(initialAllocation.current ?? emptyDraft(myId));
             setError("");
             memberReview.review();
           }} />
-        ) : <SplitEditor
+        ) : editingAllocation && <SplitEditor
           members={members}
           myId={myId}
           currency={currency}
@@ -258,7 +343,7 @@ export function SplitExpenseDialog({
             onChange={(e) => {
               if (e.value !== null) setCategory(e.value);
             }}
-            options={SPLIT_CATEGORIES.filter((c) => c !== "Payment")}
+            options={categoryOptions}
             filter
             className="flex-1 min-w-0"
           />

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SettleUpDialog } from './settle-up-dialog';
 import { SplitExpenseDialog } from './split-expense-dialog';
+import { maskMoney, setDemoMask } from '@/lib/demo-mode';
 
 vi.mock('@/components/ui/dialog', () => ({
   Dialog: ({ visible, children, footer, onHide }: { visible: boolean; children: React.ReactNode; footer?: React.ReactNode; onHide: () => void }) =>
@@ -17,29 +18,47 @@ vi.mock('@/components/ui/input-number', () => ({
 }));
 vi.mock('@/components/ui/input-text', () => ({ InputText: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} /> }));
 vi.mock('@/components/ui/dropdown', () => ({
-  Dropdown: ({ value, options, onChange }: { value: string; options: { value: string; label: string }[]; onChange: (event: { value: string }) => void }) => (
-    <select value={value} onChange={(event) => onChange({ value: event.target.value })}>
-      {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+  Dropdown: ({ value, options, onChange, 'aria-label': label }: {
+    value: string;
+    options: (string | { value: string; label: string })[];
+    onChange: (event: { value: string }) => void;
+    'aria-label'?: string;
+  }) => (
+    <select aria-label={label} value={value} onChange={(event) => onChange({ value: event.target.value })}>
+      {options.map((option) => typeof option === 'string'
+        ? <option key={option} value={option}>{option}</option>
+        : <option key={option.value} value={option.value}>{option.label}</option>)}
     </select>
   ),
 }));
-vi.mock('@/components/ui/calendar', () => ({ Calendar: () => <input aria-label="Date" readOnly /> }));
+vi.mock('@/components/ui/calendar', () => ({
+  Calendar: ({ onChange }: { onChange: (event: { value: Date }) => void }) => (
+    <input type="date" aria-label="Date" onChange={(event) => onChange({ value: new Date(`${event.target.value}T00:00:00`) })} />
+  ),
+}));
 vi.mock('@/components/ui/button', () => ({
   Button: ({ label, onClick, loading, disabled }: { label: string; onClick?: () => void; loading?: boolean; disabled?: boolean }) => (
     <button type="button" onClick={onClick} disabled={loading || disabled}>{label}</button>
   ),
 }));
 vi.mock('@/components/ui/message', () => ({ Message: ({ text }: { text: string }) => <div role="alert">{text}</div> }));
-const toastError = vi.hoisted(() => vi.fn());
+const { toastError, requestConfirmation, draftFromExpense, resolveDraftSpec } = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  requestConfirmation: vi.fn(),
+  draftFromExpense: vi.fn(() => ({ paidByUserId: 'alex', splitMode: 'equal' })),
+  resolveDraftSpec: vi.fn(() => ({ spec: { paidByUserId: 'alex', splitMode: 'equal' } })),
+}));
 vi.mock('@/components/providers/toast-provider', () => ({ useToast: () => ({ error: toastError }) }));
+vi.mock('@/components/layout/app-layout', () => ({ useAppContext: () => undefined }));
+vi.mock('@/components/ui/confirm-dialog', () => ({ requestConfirmation }));
 vi.mock('@/lib/hooks/use-media-query', () => ({ useIsMobile: () => false }));
 vi.mock('@/lib/hooks/use-user-profiles', () => ({ useUserProfiles: () => ({}) }));
 vi.mock('@/components/ui/user-avatar', () => ({ UserAvatar: () => <span /> }));
 vi.mock('./split-editor', () => ({
   SplitEditor: () => <div data-testid="split-editor" />,
   emptyDraft: () => ({ paidByUserId: 'alex', splitMode: 'equal' }),
-  draftFromExpense: () => ({ paidByUserId: 'alex', splitMode: 'equal' }),
-  resolveDraftSpec: () => ({ spec: { paidByUserId: 'alex', splitMode: 'equal' } }),
+  draftFromExpense,
+  resolveDraftSpec,
 }));
 vi.mock('@/lib/actions/split-groups', () => ({
   recordSettleUp: vi.fn(),
@@ -116,6 +135,7 @@ it('keeps an expense draft when the same saved row and member list are refreshed
   };
   const view = render(<SplitExpenseDialog {...props} />);
   fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Unsaved draft title' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Change amount or split' }));
   fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '18.75' } });
 
   view.rerender(<SplitExpenseDialog
@@ -137,6 +157,150 @@ const editedExpense = {
   owed: [{ userId: 'alex', amountCents: 500 }, { userId: 'sam', amountCents: 500 }],
 };
 const editorProps = { visible: true, onHide: vi.fn(), groupId: 'group-1', members, currency: 'EUR' as const, myId: 'alex', onSaved: vi.fn() };
+
+it('keeps the recorded shares and submits only changed details against the opening row', async () => {
+  const { updateSplitExpense } = await import('@/lib/actions/split-groups');
+  vi.mocked(updateSplitExpense).mockClear().mockResolvedValueOnce({ success: true });
+  draftFromExpense.mockClear();
+  resolveDraftSpec.mockClear();
+  const expense = { ...editedExpense, note: 'Opening note' };
+  const view = render(<SplitExpenseDialog {...editorProps} expense={expense} />);
+  const summary = screen.getByRole('region', { name: 'Recorded split' });
+  expect(summary).toHaveTextContent('Paid by');
+  expect(summary).toHaveTextContent('Shares of the expense');
+  expect(within(summary).getAllByText('€5,00')).toHaveLength(2);
+  expect(screen.queryByLabelText('Amount')).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2026-11-02' } });
+  fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: '' } });
+  view.rerender(<SplitExpenseDialog
+    {...editorProps}
+    expense={{ ...expense, title: 'Updated elsewhere', amountCents: 2_500 }}
+    members={[members[0]]}
+  />);
+  expect(summary).toHaveTextContent('Former member');
+  expect(within(summary).queryByText('€25,00')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Group members changed/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => expect(updateSplitExpense).toHaveBeenCalledWith(
+    'group-1', expense.id, {
+      preserveSplit: true,
+      original: { title: expense.title, category: expense.category, date: expense.date, note: 'Opening note' },
+      changes: { date: '2026-11-02', note: null },
+    },
+  ));
+  expect(draftFromExpense).not.toHaveBeenCalled();
+  expect(resolveDraftSpec).not.toHaveBeenCalled();
+});
+
+it('lets the user keep a recorded split after trying to change it', async () => {
+  const { updateSplitExpense } = await import('@/lib/actions/split-groups');
+  vi.mocked(updateSplitExpense).mockClear().mockResolvedValueOnce({ success: true });
+  render(<SplitExpenseDialog {...editorProps} expense={editedExpense} />);
+  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'New title' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Change amount or split' }));
+  fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '28' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Keep recorded split' }));
+  expect(screen.queryByLabelText('Amount')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Description')).toHaveValue('New title');
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(updateSplitExpense).toHaveBeenCalledWith(
+    'group-1', editedExpense.id, expect.objectContaining({ preserveSplit: true, changes: { title: 'New title' } }),
+  ));
+});
+
+it('requires a new roster review for an explicit allocation edit', async () => {
+  const { updateSplitExpense } = await import('@/lib/actions/split-groups');
+  vi.mocked(updateSplitExpense).mockClear().mockResolvedValueOnce({ success: true });
+  requestConfirmation.mockClear();
+  const view = render(<SplitExpenseDialog {...editorProps} expense={editedExpense} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Change amount or split' }));
+  view.rerender(<SplitExpenseDialog {...editorProps} expense={editedExpense} members={[members[0]]} />);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(screen.getByText(/Former members’ balances must stay the same/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Review new split' }));
+  fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '42' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(updateSplitExpense).toHaveBeenCalledWith(
+    'group-1', editedExpense.id, expect.objectContaining({
+      amountCents: 4200,
+      expectedUpdatedAt: editedExpense.updatedAt,
+      reviewedMemberIds: ['alex'],
+    }),
+  ));
+  expect(requestConfirmation).not.toHaveBeenCalled();
+});
+
+const importedExpense = { ...editedExpense, source: 'import' as const, paidBy: undefined, owed: undefined };
+
+it('shows only imported balances and lets a zero-cost import be renamed', async () => {
+  const { updateSplitExpense } = await import('@/lib/actions/split-groups');
+  vi.mocked(updateSplitExpense).mockClear().mockResolvedValueOnce({ success: true });
+  const expense = { ...importedExpense, amountCents: 0, category: 'Imported category' };
+  render(<SplitExpenseDialog {...editorProps} expense={expense} />);
+  const summary = screen.getByRole('region', { name: 'Recorded split' });
+  expect(summary).toHaveTextContent('Recorded balances');
+  expect(summary).toHaveTextContent('Get back €5,00');
+  expect(summary).toHaveTextContent('Owes €5,00');
+  expect(summary).not.toHaveTextContent('Paid by');
+  expect(screen.getByLabelText('Category')).toHaveValue('Imported category');
+  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Corrected import' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(updateSplitExpense).toHaveBeenCalledWith(
+    'group-1', expense.id, expect.objectContaining({ preserveSplit: true, changes: { title: 'Corrected import' } }),
+  ));
+});
+
+it('masks monetary values in the recorded split in Demo mode', () => {
+  setDemoMask(true);
+  try {
+    render(<SplitExpenseDialog {...editorProps} expense={importedExpense} />);
+    const summary = screen.getByRole('region', { name: 'Recorded split' });
+    expect(summary).toHaveTextContent(maskMoney('€', false));
+    expect(summary).not.toHaveTextContent('€5,00');
+    expect(summary).not.toHaveTextContent('€10,00');
+  } finally {
+    setDemoMask(false);
+  }
+});
+
+it('looking at the allocation controls does not mean the user changed a split', async () => {
+  const { updateSplitExpense } = await import('@/lib/actions/split-groups');
+  vi.mocked(updateSplitExpense).mockClear().mockResolvedValueOnce({ success: true });
+  render(<SplitExpenseDialog {...editorProps} expense={editedExpense} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Change amount or split' }));
+  fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Shared lunch' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(updateSplitExpense).toHaveBeenCalledWith(
+    'group-1', editedExpense.id, expect.objectContaining({ preserveSplit: true, changes: { note: 'Shared lunch' } }),
+  ));
+});
+
+it('asks before replacing imported balances and uses the opening revision on confirmation', async () => {
+  const { updateSplitExpense } = await import('@/lib/actions/split-groups');
+  vi.mocked(updateSplitExpense).mockClear().mockResolvedValueOnce({ success: true });
+  requestConfirmation.mockClear().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const view = render(<SplitExpenseDialog {...editorProps} expense={importedExpense} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Change amount or split' }));
+  fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '18.75' } });
+  view.rerender(<SplitExpenseDialog {...editorProps} expense={{ ...importedExpense, updatedAt: '2026-11-01T00:00:00.000Z' }} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+  expect(requestConfirmation).toHaveBeenCalledWith(expect.objectContaining({ acceptLabel: 'Replace balances', defaultFocus: 'reject' }));
+  expect(updateSplitExpense).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Amount')).toHaveValue('18.75');
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(updateSplitExpense).toHaveBeenCalledWith(
+    'group-1', importedExpense.id, expect.objectContaining({
+      confirmReplaceImported: true,
+      amountCents: 1875,
+      reviewedMemberIds: ['alex', 'sam'],
+      expectedUpdatedAt: importedExpense.updatedAt,
+    }),
+  ));
+});
 
 it('shows delete only for an existing expense with a delete callback', () => {
   const onDelete = vi.fn();

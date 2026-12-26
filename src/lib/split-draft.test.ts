@@ -92,10 +92,54 @@ describe('draftFromExpense / draftFromSpec round-trips', () => {
   };
 
   it('two-member equal / full map back to presets', () => {
-    const equal: SplitExpenseItem = { ...baseRow, splitMode: 'equal', paidBy: [{ userId: ME, amountCents: 10000 }], owed: [] };
+    const equal: SplitExpenseItem = { ...baseRow, splitMode: 'equal', paidBy: [{ userId: ME, amountCents: 10000 }],
+      owed: [{ userId: ME, amountCents: 5000 }, { userId: OTHER, amountCents: 5000 }] };
     expect(draftFromExpense(equal, ME, members).preset).toBe('me-equal');
-    const full: SplitExpenseItem = { ...baseRow, splitMode: 'full', paidBy: [{ userId: OTHER, amountCents: 10000 }], owed: [] };
+    const full: SplitExpenseItem = { ...baseRow, splitMode: 'full', paidBy: [{ userId: OTHER, amountCents: 10000 }],
+      owed: [{ userId: ME, amountCents: 10000 }] };
     expect(draftFromExpense(full, ME, members).preset).toBe('other-full');
+  });
+
+  it.each([
+    ['equal', [5000, 5000, 0]],
+    ['full', [0, 10000, 0]],
+    ['shares', [2500, 7500, 0]],
+    ['percent', [3334, 3333, 3333]],
+  ] as const)('uses the recorded cents for %s when rounding or a new member would change the allocation', (mode, cents) => {
+    const owed = three.map(({ userId }, i) => ({ userId, amountCents: cents[i] })).filter(s => s.amountCents);
+    const row = { ...baseRow, splitMode: mode, paidBy: [{ userId: ME, amountCents: 10000 }], owed };
+    const draft = draftFromExpense(row, ME, three);
+    expect(draft.customMode).toBe('exact');
+    const { spec } = resolveDraftSpec(draft, three, row.amountCents, ME);
+    expect(resolveSplit(three.map(m => m.userId), row.amountCents, spec!).owed).toEqual(owed);
+  });
+
+  it('keeps exact percentages without giving new members a share', () => {
+    const draft = draftFromExpense({
+      ...baseRow, splitMode: 'percent', paidBy: [{ userId: OTHER, amountCents: 10000 }],
+      owed: [{ userId: ME, amountCents: 1750 }, { userId: OTHER, amountCents: 8250 }],
+    }, ME, three);
+    expect(draft).toMatchObject({ customMode: 'percent', payerId: OTHER, percents: { [ME]: 17.5, [OTHER]: 82.5, c: 0 } });
+  });
+
+  it('a roster reorder does not move the extra cent to someone else', () => {
+    const draft = draftFromExpense({
+      ...baseRow, splitMode: 'equal', amountCents: 101, paidBy: [{ userId: OTHER, amountCents: 101 }],
+      owed: [{ userId: ME, amountCents: 50 }, { userId: OTHER, amountCents: 51 }],
+    }, ME, members);
+    expect(draft).toMatchObject({ customMode: 'exact', amounts: { [ME]: 0.5, [OTHER]: 0.51 } });
+  });
+
+  it('requires a new payer choice for net-only imports and when the payer has left', () => {
+    for (const row of [
+      { ...baseRow, source: 'import' as const },
+      { ...baseRow, splitMode: 'equal' as const, paidBy: [{ userId: 'former', amountCents: 10000 }],
+        owed: [{ userId: ME, amountCents: 5000 }, { userId: OTHER, amountCents: 5000 }] },
+    ]) {
+      const draft = draftFromExpense(row, ME, members);
+      expect(draft).toMatchObject({ preset: 'custom', payerId: '' });
+      expect(resolveDraftSpec(draft, members, row.amountCents, ME)).toEqual({ spec: null, error: 'Choose who paid' });
+    }
   });
 
   it('exact expense maps back to a custom amounts draft that re-resolves identically', () => {

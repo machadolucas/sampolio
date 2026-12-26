@@ -6,7 +6,7 @@
 // (split-draft.test.ts) and reusable. Money is euros in the draft (what the
 // user types) and integer cents in the resolved spec.
 
-import { toCents, fromCents } from '@/lib/split-utils';
+import { toCents, fromCents, resolveSplit } from '@/lib/split-utils';
 import type { SplitExpenseItem, SplitGroupMember, SplitSpec } from '@/types';
 
 export type SplitPreset = 'me-equal' | 'me-full' | 'other-equal' | 'other-full' | 'custom';
@@ -24,32 +24,39 @@ export function emptyDraft(myId: string): SplitDraft {
   return { preset: 'me-equal', payerId: myId, customMode: 'equal', amounts: {}, percents: {} };
 }
 
-/** Rebuild an editable draft from a stored expense (edit flow). */
+/** Used only after the user chooses to change the allocation. A preset must
+ * reproduce the recorded cents even when the roster or its order has changed.
+ * Native expenses store shares, not the original weights or participant list. */
 export function draftFromExpense(e: SplitExpenseItem, myId: string, members: SplitGroupMember[]): SplitDraft {
-  const twoMember = members.length === 2;
-  const payerId = e.paidBy?.[0]?.userId ?? myId;
-  const base = emptyDraft(myId);
-  base.payerId = payerId;
+  const ids = members.map(({ userId }) => userId);
+  const payer = e.paidBy?.length === 1 ? e.paidBy[0].userId : '';
+  const payerId = ids.includes(payer) ? payer : '';
+  const draft: SplitDraft = { ...emptyDraft(myId), preset: 'custom', payerId };
+  if (!e.owed?.length || e.amountCents <= 0) return draft;
+
+  const owed = new Map(e.owed.map(({ userId, amountCents }) => [userId, amountCents]));
   const mode = e.splitMode;
-  if ((mode === 'equal' || mode === 'full') && twoMember) {
-    const mePayer = payerId === myId;
-    base.preset = mode === 'equal' ? (mePayer ? 'me-equal' : 'other-equal') : mePayer ? 'me-full' : 'other-full';
-    return base;
+  if (payerId && (mode === 'equal' || mode === 'full')) {
+    const candidate = resolveSplit(ids, e.amountCents, { paidByUserId: payerId, splitMode: mode });
+    if (candidate.owed.length === owed.size &&
+        candidate.owed.every((share) => owed.get(share.userId) === share.amountCents)) {
+      if (payerId === myId) return { ...draft, preset: mode === 'equal' ? 'me-equal' : 'me-full' };
+      if (ids.length === 2) return { ...draft, preset: mode === 'equal' ? 'other-equal' : 'other-full' };
+      if (mode === 'equal') return draft;
+    }
   }
-  base.preset = 'custom';
-  if (mode === 'percent') {
-    base.customMode = 'percent';
-    const total = e.amountCents || 1;
-    base.percents = Object.fromEntries(
-      (e.owed ?? []).map((o) => [o.userId, Math.round((o.amountCents / total) * 1000) / 10]),
-    );
-  } else if (mode === 'exact' || mode === 'full') {
-    base.customMode = 'exact';
-    base.amounts = Object.fromEntries((e.owed ?? []).map((o) => [o.userId, fromCents(o.amountCents)]));
+
+  // Show percentages only when the stored cents have exact one-decimal
+  // percentages. Rounding three thirds to 33.3% each would block the save.
+  if (mode === 'percent' && e.owed.every(({ userId, amountCents }) =>
+    ids.includes(userId) && Number.isInteger(amountCents * 1000 / e.amountCents))) {
+    draft.customMode = 'percent';
+    draft.percents = Object.fromEntries(ids.map((id) => [id, (owed.get(id) ?? 0) * 100 / e.amountCents]));
   } else {
-    base.customMode = 'equal'; // n-member equal, or imported rows with no stored split
+    draft.customMode = 'exact';
+    draft.amounts = Object.fromEntries(ids.map((id) => [id, fromCents(owed.get(id) ?? 0)]));
   }
-  return base;
+  return draft;
 }
 
 /** Rebuild an editable draft from a stored {@link SplitSpec} (recurring-rule edit). */
@@ -116,7 +123,8 @@ export function resolveDraftSpec(
     case 'other-full':
       return { spec: { paidByUserId: otherId, splitMode: 'full' } };
     case 'custom': {
-      const payer = draft.payerId || myId;
+      const payer = draft.payerId;
+      if (!memberIds.includes(payer)) return { spec: null, error: 'Choose who paid' };
       if (draft.customMode === 'equal') return { spec: { paidByUserId: payer, splitMode: 'equal' } };
       if (!amountCents || amountCents <= 0) return { spec: null, error: 'Enter an amount first' };
 

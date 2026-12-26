@@ -312,3 +312,156 @@ describe('CSV balance checks before replacement', () => {
     }));
   });
 });
+
+describe('editing Split expense details independently of the allocation', () => {
+  const original = { title: expense.title, category: expense.category, date: expense.date };
+  const detailEdit = {
+    preserveSplit: true,
+    original,
+    changes: { title: 'Pizza with friends' },
+  } as const;
+  const bankLink = {
+    txId: 'pizza-transaction', linkedAccountId: 'test-bank-account', ownerUserId: alex.userId,
+    bookingDate: expense.date, amount: -20, currency: 'EUR',
+  } as const;
+
+  it('renames a settled expense after one member leaves and another joins', async () => {
+    const { id } = await createGroup();
+    const saved = await actions.createSplitExpense(id, expense);
+    expect(saved.data?.kind).toBe('expense');
+    expect((await actions.recordSettleUp(id, payment)).success).toBe(true);
+    expect((await actions.removeSplitGroupMember(id, sam.userId)).success).toBe(true);
+    await splitDb.addSplitGroupMember(id, robin);
+    const summary = await splitDb.getSplitGroupSummary(id);
+
+    const result = await actions.updateSplitExpense(id, saved.data!.id, detailEdit);
+
+    expect(result).toMatchObject({ success: true, data: { title: detailEdit.changes.title } });
+    expect(await splitDb.getExpenseById(id, saved.data!.id)).toEqual({
+      ...saved.data, title: detailEdit.changes.title, updatedAt: result.data?.updatedAt,
+    });
+    expect((await splitDb.getSplitGroupSummary(id)).netByUserId).toEqual(summary.netByUserId);
+  });
+
+  it('moves a recurring bank-linked expense across months while keeping its recorded allocation and links', async () => {
+    const { id } = await createGroup();
+    const created = await actions.createSplitRecurrenceRule(id, {
+      ...expense, interval: 'monthly', anchorDate: expense.date, endDate: expense.date,
+    });
+    expect(created.success).toBe(true);
+    const rows = await splitDb.getExpensesForMonth(id, '2026-01');
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    if (row?.kind !== 'expense') throw new Error('Expected a recurring expense');
+    expect(row.generatedFromRuleId).toBe(created.data?.recurrenceRules[0].id);
+    expect(row.occurrenceKey).toBe(`${row.generatedFromRuleId}:${expense.date}`);
+    const linked = { ...row, bankLink };
+    await splitDb.updateExpense(id, linked.id, linked);
+    vi.clearAllMocks();
+
+    const date = '2026-02-02';
+    const result = await actions.updateSplitExpense(id, linked.id, {
+      ...detailEdit, changes: { date },
+    });
+
+    expect(result).toMatchObject({ success: true, data: { date } });
+    expect(await splitDb.getExpensesForMonth(id, '2026-01')).toEqual([]);
+    expect(await splitDb.getExpensesForMonth(id, '2026-02')).toEqual([
+      { ...linked, date, updatedAt: result.data?.updatedAt },
+    ]);
+    expect(updateTag).toHaveBeenCalledWith(`split-group:${id}:expenses:2026-01`);
+    expect(updateTag).toHaveBeenCalledWith(`split-group:${id}:expenses:2026-02`);
+    expect(notifySplitActivity).toHaveBeenCalledOnce();
+  });
+
+  it('clears a note and keeps the net-only allocation of a zero-cost imported expense', async () => {
+    const { id } = await createGroup();
+    const imported = {
+      ...original, id: 'zero-cost-import', kind: 'expense', groupId: id, currency: 'EUR',
+      amountCents: 0, netByUserId: {}, source: 'import', note: 'Old note',
+      createdByUserId: alex.userId, createdAt: '2026-01-05T00:00:00.000Z', updatedAt: '2026-01-05T00:00:00.000Z',
+    } as const;
+    await splitDb.bulkImportExpenses(id, [imported], false);
+
+    const result = await actions.updateSplitExpense(id, imported.id, {
+      ...detailEdit, original: { ...original, note: imported.note }, changes: { title: 'Updated import', note: null },
+    });
+
+    expect(result).toMatchObject({ success: true, data: { title: 'Updated import' } });
+    expect(await splitDb.getExpenseById(id, imported.id)).toEqual({
+      ...imported, title: 'Updated import', note: undefined, updatedAt: result.data?.updatedAt,
+    });
+  });
+
+  it('merges independent changes and returns the latest row without writing when the requested title already matches', async () => {
+    const { id } = await createGroup();
+    const saved = await actions.createSplitExpense(id, expense);
+    const expenseId = saved.data!.id;
+    expect(await actions.updateSplitExpense(id, expenseId, {
+      ...detailEdit, changes: { category: 'General', note: 'From another editor' },
+    })).toMatchObject({ success: true });
+
+    expect(await actions.updateSplitExpense(id, expenseId, detailEdit)).toMatchObject({
+      success: true, data: { title: detailEdit.changes.title, category: 'General', note: 'From another editor' },
+    });
+
+    const before = await snapshot(id);
+    vi.clearAllMocks();
+    expect(await actions.updateSplitExpense(id, expenseId, detailEdit)).toEqual({ success: true, data: before.rows[0] });
+    expect(await snapshot(id)).toEqual(before);
+    expect(updateTag).not.toHaveBeenCalled();
+    expect(notifySplitActivity).not.toHaveBeenCalled();
+  });
+
+  it('refuses the whole detail edit if any touched field changes to a different value while waiting', async () => {
+    const { id } = await createGroup();
+    const saved = await actions.createSplitExpense(id, expense);
+    const row = saved.data!;
+    if (row.kind !== 'expense') throw new Error('Expected an expense');
+    await expectQueuedRefusal(id, () => splitDb.updateExpense(id, row.id, { ...row, note: 'Another note' }),
+      () => actions.updateSplitExpense(id, row.id, { ...detailEdit, changes: { title: 'My title', note: 'My note' } }));
+  });
+
+  it('refuses forged allocation fields and refuses to edit a payment through the expense action', async () => {
+    const { id } = await createGroup();
+    const saved = await actions.createSplitExpense(id, expense);
+    const repayment = await actions.recordSettleUp(id, payment);
+    const forgedChanges = { ...detailEdit.changes, amountCents: 1, netByUserId: { [alex.userId]: 1 } };
+    const forgedPayload = { ...expense, ...detailEdit };
+
+    await expectRefusal(id, () => actions.updateSplitExpense(id, saved.data!.id, { ...detailEdit, changes: forgedChanges }));
+    await expectRefusal(id, () => actions.updateSplitExpense(id, saved.data!.id, forgedPayload));
+    await expectRefusal(id, () => actions.updateSplitExpense(id, repayment.data!.id, detailEdit));
+  });
+
+  it('refuses to rewrite the allocation from an outdated expense revision', async () => {
+    const { id } = await createGroup();
+    const saved = await actions.createSplitExpense(id, expense);
+    const row = saved.data!;
+    if (row.kind !== 'expense') throw new Error('Expected an expense');
+    await expectQueuedRefusal(id, () => splitDb.updateExpense(id, row.id, {
+      ...row, note: 'From another editor', updatedAt: '2026-01-06T00:00:00.000Z',
+    }), () => actions.updateSplitExpense(id, row.id, {
+      ...expense, amountCents: 3000, expectedUpdatedAt: row.updatedAt,
+    }));
+  });
+
+  it.each(['paidBy', 'owed', 'both'] as const)('requires confirmation to rewrite an imported allocation missing %s', async (missing) => {
+    const { id } = await createGroup();
+    const imported = {
+      ...original, id: 'historic-import', kind: 'expense', groupId: id, currency: 'EUR',
+      amountCents: expense.amountCents, netByUserId: { [alex.userId]: -375, [sam.userId]: 375 },
+      source: 'import', createdByUserId: alex.userId,
+      createdAt: '2026-01-05T00:00:00.000Z', updatedAt: '2026-01-05T00:00:00.000Z',
+      ...(missing === 'owed' && { paidBy: [{ userId: sam.userId, amountCents: expense.amountCents }] }),
+      ...(missing === 'paidBy' && { owed: [{ userId: alex.userId, amountCents: 375 }, { userId: sam.userId, amountCents: 1625 }] }),
+    } as const;
+    await splitDb.bulkImportExpenses(id, [imported], false);
+    const allocationEdit = { ...expense, expectedUpdatedAt: imported.updatedAt };
+
+    await expectRefusal(id, () => actions.updateSplitExpense(id, imported.id, allocationEdit));
+    expect(await actions.updateSplitExpense(id, imported.id, { ...allocationEdit, confirmReplaceImported: true })).toMatchObject({
+      success: true, data: { id: imported.id, netByUserId: { [alex.userId]: 1000, [sam.userId]: -1000 } },
+    });
+  });
+});
