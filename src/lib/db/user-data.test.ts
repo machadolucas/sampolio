@@ -72,13 +72,14 @@ describe('user data groups', () => {
 
 describe('bank sync runs', () => {
   it('keeps the newest 50, newest first', async () => {
+    const { id } = await createBankConnection('alex', { aspspName: 'Synthetic Bank', aspspCountry: 'FI' });
     for (let i = 1; i <= 55; i++) {
-      await appendBankSyncRun('alex', 'conn-1', { id: `run-${i}` } as BankSyncRun);
+      await appendBankSyncRun('alex', id, { id: `run-${i}` } as BankSyncRun);
     }
-    const runs = await getBankSyncRuns('alex', 'conn-1');
+    const runs = await getBankSyncRuns('alex', id);
     expect(runs).toHaveLength(50);
     expect(runs[0].id).toBe('run-55');
     expect(runs[49].id).toBe('run-6');
-    expect((await getLatestBankSyncRun('alex', 'conn-1'))?.id).toBe('run-55');
+    expect((await getLatestBankSyncRun('alex', id))?.id).toBe('run-55');
   });
 });

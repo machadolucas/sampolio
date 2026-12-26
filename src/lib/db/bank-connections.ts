@@ -23,7 +23,7 @@ import { isReferenceReviewRequired } from '@/lib/bank-sync-display';
 import type { UpdateBankAccountLinkInput } from '@/lib/schemas/bank.schema';
 import { assertSafeId } from './encryption';
 import { deleteRows, getDoc, inTx, listDocs, putDoc } from './sqlite/docs';
-import { bankConnection, bankSessionSecret, finAccount } from './sqlite/schema';
+import { bankConnection, bankSessionSecret, bankSyncRun, bankTransaction, finAccount, transactionCategory } from './sqlite/schema';
 
 const connectionKey = (userId: string, connectionId: string) => ({
   userId: assertSafeId(userId, 'userId'),
@@ -212,14 +212,34 @@ export async function setConnectionLinkedAccounts(
   return updateBankConnection(userId, connectionId, { linkedAccounts });
 }
 
+/** Remove the current connection and its local data together. */
+export function detachBankConnection(
+  userId: string,
+  connectionId: string
+): { connection: BankConnection; sessionId?: string } | null {
+  const key = connectionKey(userId, connectionId);
+  const sessionKey = secretKey(userId, connectionId);
+  return inTx(() => {
+    const connection = getDoc<BankConnection>(bankConnection, key);
+    if (!connection) return null;
+    const sessionId = getDoc<BankSessionSecret>(bankSessionSecret, sessionKey)?.sessionId;
+    for (const link of [...connection.linkedAccounts, ...(connection.formerAccounts ?? [])]) {
+      const scope = { userId: key.userId, linkedAccountId: assertSafeId(link.id, 'linkedAccountId') };
+      deleteRows(bankTransaction, scope);
+      deleteRows(transactionCategory, scope);
+    }
+    deleteRows(bankSyncRun, sessionKey);
+    deleteRows(bankSessionSecret, sessionKey);
+    deleteRows(bankConnection, key);
+    return { connection, sessionId };
+  });
+}
+
 export async function deleteBankConnection(
   userId: string,
   connectionId: string
 ): Promise<boolean> {
-  inTx(() => {
-    deleteRows(bankConnection, connectionKey(userId, connectionId));
-    deleteRows(bankSessionSecret, secretKey(userId, connectionId));
-  });
+  detachBankConnection(userId, connectionId);
   return true;
 }
 
@@ -243,7 +263,11 @@ export async function writeBankSessionSecret(
   userId: string,
   secret: BankSessionSecret
 ): Promise<void> {
-  putDoc(bankSessionSecret, secretKey(userId, secret.connectionId), secret);
+  const key = connectionKey(userId, secret.connectionId);
+  inTx(() => {
+    if (!getDoc<BankConnection>(bankConnection, key)) throw new Error('Bank connection no longer exists');
+    putDoc(bankSessionSecret, secretKey(userId, secret.connectionId), secret);
+  });
 }
 
 export async function deleteBankSessionSecret(

@@ -175,27 +175,29 @@ export async function refreshBankConnection(
   }
 }
 
-/** Disconnect: best-effort revoke at the bank, then delete all local bank data. */
+/** Remove the connection locally and report best-effort bank revocation separately. */
 export async function disconnectBankConnection(
   connectionId: string
-): Promise<ApiResponse<null>> {
+): Promise<ApiResponse<{ revokeFailed: boolean }>> {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: 'Unauthorized' };
 
-    const connection = await dbGetConnection(session.user.id, connectionId);
+    const userId = session.user.id;
+    const connection = await dbGetConnection(userId, idSchema.parse(connectionId));
     if (!connection) return { success: false, error: 'Connection not found' };
 
-    await teardownBankConnection(session.user.id, connection);
-
-    updateTag(`user:${session.user.id}:bank-connections`);
-    updateTag(`user:${session.user.id}:bank-connection:${connectionId}`);
-    updateTag(`user:${session.user.id}:bank-connection:${connectionId}:runs`);
-    for (const link of connection.linkedAccounts) {
-      updateTag(`user:${session.user.id}:bank-account:${link.id}:transactions`);
+    const { linkIds, revokeFailed } = await teardownBankConnection(userId, connection);
+    updateTag(`user:${userId}:bank-connections`);
+    updateTag(`user:${userId}:bank-connection:${connectionId}`);
+    updateTag(`user:${userId}:bank-connection:${connectionId}:runs`);
+    updateTag(`user:${userId}:spending`);
+    for (const linkId of linkIds) {
+      updateTag(`user:${userId}:bank-account:${linkId}:transactions`);
     }
-    return { success: true };
+    return { success: true, data: { revokeFailed } };
   } catch (error) {
+    if (error instanceof z.ZodError) return { success: false, error: 'Invalid connection' };
     console.error('Disconnect bank connection error:', redactBankError(error));
     return { success: false, error: 'Disconnect failed' };
   }

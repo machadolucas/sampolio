@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDemoMask } from "@/lib/demo-mode";
 import { getAccounts } from "@/lib/actions/accounts";
-import { getBankConnections, updateBankAccountLink } from "@/lib/actions/bank";
+import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { disconnectBankConnection, getBankConnections, updateBankAccountLink } from "@/lib/actions/bank";
 import { notifyRemoteDataChanged } from "@/lib/hooks/use-data-refresh";
 import type { ApiResponse, BankConnection, FinancialAccount } from "@/types";
 import { BankConnectionsPanel } from "./bank-connections-panel";
@@ -40,6 +41,7 @@ vi.mock("@/components/providers/theme-provider", () => ({
 vi.mock("@/components/providers/toast-provider", () => ({
   useToast: () => toast,
 }));
+vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 vi.mock("@/lib/actions/accounts", () => ({
   getAccounts: vi.fn(async () => ({ success: true, data: [] })),
 }));
@@ -144,6 +146,31 @@ describe("bank account settings", () => {
     });
     return { success: true, data: structuredClone(connection) };
   }
+
+  it("explains retention and distinguishes local deletion from a failed bank revoke", async () => {
+    render(<BankConnectionsPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect Synthetic bank" }));
+    const prompt = vi.mocked(confirmDialog).mock.calls[0][0];
+    expect(prompt.severity).toBe("danger");
+    expect(prompt.message).toMatch(/recorded balances, shop rules and Split entries stay/);
+    expect(disconnectBankConnection).not.toHaveBeenCalled();
+    vi.mocked(disconnectBankConnection).mockResolvedValueOnce({ success: true, data: { revokeFailed: true } });
+    readConnections.mockRejectedValueOnce(new Error("network detail"));
+    await act(async () => { await prompt.accept!(); });
+    expect(toast.info).toHaveBeenCalledWith("Info", expect.stringContaining("Check access in your bank"));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.queryByText("Synthetic current account")).not.toBeInTheDocument();
+  });
+
+  it("releases the busy control when a disconnect request is interrupted", async () => {
+    vi.mocked(disconnectBankConnection).mockRejectedValueOnce(new Error("network detail"));
+    render(<BankConnectionsPanel />);
+    const button = await screen.findByRole("button", { name: "Disconnect Synthetic bank" });
+    fireEvent.click(button);
+    await act(async () => { await vi.mocked(confirmDialog).mock.calls[0][0].accept!(); });
+    expect(toast.error).toHaveBeenCalledWith("Error", expect.stringContaining("Could not confirm disconnection"));
+    expect(button).toBeEnabled();
+  });
 
   it("distinguishes a failed read from an empty bank list and retries", async () => {
     readConnections.mockRejectedValueOnce(new Error("network detail"));

@@ -3,15 +3,17 @@ import { useTempDataDir } from '@/test/temp-data-dir';
 import { closeDb } from '@/lib/db/sqlite/client';
 import { archiveAccount, createAccount, getAccountById } from '@/lib/db/accounts';
 import {
-  createBankConnection, getBankConnectionById, setConnectionLinkedAccounts, updateBankConnection,
+  createBankConnection, getBankConnectionById, setConnectionLinkedAccounts, updateBankConnection, writeBankSessionSecret,
 } from '@/lib/db/bank-connections';
-import { updateBankAccountLink } from './bank';
+import { deleteSession } from '@/lib/bank/client';
+import { disconnectBankConnection, updateBankAccountLink } from './bank';
 import type { BankAccountLink, Currency } from '@/types';
 
 const h = vi.hoisted(() => ({ auth: vi.fn(), tag: vi.fn() }));
 vi.mock('@/lib/auth', () => ({ auth: h.auth }));
 vi.mock('@/lib/cache-tags', () => ({ updateTag: h.tag }));
 vi.mock('@/lib/db/cached', () => ({}));
+vi.mock('@/lib/bank/client', async (original) => ({ ...(await original<object>()), deleteSession: vi.fn() }));
 
 let tmp: ReturnType<typeof useTempDataDir>;
 beforeAll(() => { closeDb(); tmp = useTempDataDir('sampolio-bank-link-'); });
@@ -115,5 +117,31 @@ it('rejects invalid input and unavailable links without publishing changes', asy
   expect((await updateBankAccountLink(id, 'daily', { linkedFinancialAccountId: 'bad.id' })).success).toBe(false);
   expect((await updateBankAccountLink(id, 'card', { paymentDueDay: 32 })).success).toBe(false);
   expect(await getBankConnectionById('alex', id)).toEqual(connection);
+  expect(h.tag).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('invalidates active and retired rows on disconnect, revokeFailed=%s', async revokeFailed => {
+  const { id, linkedAccounts } = await bank();
+  await updateBankConnection('alex', id, { linkedAccounts: [linkedAccounts[0]], formerAccounts: [linkedAccounts[1]] });
+  await writeBankSessionSecret('alex', { connectionId: id, sessionId: 'synthetic', state: '', createdAt: '' });
+  if (revokeFailed) vi.mocked(deleteSession).mockRejectedValueOnce(new Error('synthetic failure'));
+  const result = await disconnectBankConnection(id);
+  expect(result).toEqual({ success: true, data: { revokeFailed } });
+  expect(deleteSession).toHaveBeenCalledWith('synthetic');
+  expect(await getBankConnectionById('alex', id)).toBeNull();
+  expect(h.tag.mock.calls.flat().sort()).toEqual([
+    'user:alex:bank-connections', `user:alex:bank-connection:${id}`, `user:alex:bank-connection:${id}:runs`,
+    'user:alex:bank-account:daily:transactions', 'user:alex:bank-account:card:transactions', 'user:alex:spending',
+  ].sort());
+});
+
+it('rejects invalid and unowned disconnects without revocation', async () => {
+  const connection = await bank();
+  h.auth.mockResolvedValueOnce(null).mockResolvedValueOnce({ user: { id: 'sam' } });
+  expect((await disconnectBankConnection(connection.id)).error).toBe('Unauthorized');
+  expect((await disconnectBankConnection(connection.id)).success).toBe(false);
+  expect((await disconnectBankConnection('bad.id')).success).toBe(false);
+  expect(await getBankConnectionById('alex', connection.id)).toEqual(connection);
+  expect(deleteSession).not.toHaveBeenCalled();
   expect(h.tag).not.toHaveBeenCalled();
 });

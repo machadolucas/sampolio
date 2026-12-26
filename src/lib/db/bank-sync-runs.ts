@@ -6,10 +6,10 @@
  * Entries carry only codes/counts/durations — never PII.
  */
 
-import type { BankSyncRun } from '@/types';
+import type { BankConnection, BankSyncRun } from '@/types';
 import { assertSafeId } from './encryption';
-import { deleteRows, inTx, listDocs, replaceSeqDocs } from './sqlite/docs';
-import { bankSyncRun } from './sqlite/schema';
+import { deleteRows, getDoc, inTx, listDocs, replaceSeqDocs } from './sqlite/docs';
+import { bankConnection, bankSyncRun } from './sqlite/schema';
 
 /** Keep only the most recent runs per connection (bounded growth). */
 const MAX_SYNC_RUNS = 50;
@@ -42,13 +42,17 @@ export async function getLatestBankSyncRun(
 export async function appendBankSyncRun(
   userId: string,
   connectionId: string,
-  run: BankSyncRun
-): Promise<BankSyncRun> {
-  inTx(() => {
+  run: BankSyncRun,
+  consentGrantedAt?: string,
+): Promise<BankSyncRun | null> {
+  const key = scope(userId, connectionId);
+  return inTx(() => {
+    const parent = getDoc<BankConnection>(bankConnection, { userId: key.userId, id: key.connectionId });
+    if (!parent || parent.consentGrantedAt !== consentGrantedAt) return null;
     const runs = [run, ...readRuns(userId, connectionId)].slice(0, MAX_SYNC_RUNS);
-    replaceSeqDocs(bankSyncRun, scope(userId, connectionId), runs);
+    replaceSeqDocs(bankSyncRun, key, runs);
+    return run;
   });
-  return run;
 }
 
 export async function deleteBankSyncRuns(

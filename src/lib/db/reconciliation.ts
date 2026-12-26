@@ -119,13 +119,15 @@ export async function saveBankBalanceSnapshot(
   expectedBalance: number,
   actualBalance: number,
   provenance: Required<Pick<BalanceSnapshot, 'balanceAsOf' | 'monthStartBalance'>> & Pick<BalanceSnapshot, 'balanceType'>,
+  consentGrantedAt?: string,
 ): Promise<boolean> {
   const owner = assertSafeId(userId, 'userId');
   return inTx(() => {
     const account = getDoc<FinancialAccount>(finAccount, { userId: owner, id: assertSafeId(accountId) });
     if (!account || account.isArchived || account.currency !== fetched.currency) return false;
     const connection = getDoc<BankConnection>(bankConnection, { userId: owner, id: assertSafeId(fetched.connectionId) });
-    const link = connection?.linkedAccounts.find(l => l.id === fetched.id);
+    if (!connection || connection.consentGrantedAt !== consentGrantedAt) return false;
+    const link = connection.linkedAccounts.find(l => l.id === fetched.id);
     if (!link || link.isExcluded || link.accountUid !== fetched.accountUid || link.currency !== account.currency ||
         link.linkedFinancialAccountId !== accountId || (link.accountRole !== 'cash' && link.accountRole !== 'savings')) return false;
     if (![actualBalance, expectedBalance, provenance.monthStartBalance].every(Number.isFinite)) return false;

@@ -190,7 +190,6 @@ export function BankConnectionsPanel() {
           toast("Refreshed");
         }
         notifyDataChanged();
-        load();
       } else {
         toast(res.error ?? "Refresh failed", "error");
       }
@@ -219,21 +218,32 @@ export function BankConnectionsPanel() {
 
   const handleDisconnect = (conn: BankConnection) =>
     confirmDialog({
-      message: `Disconnect ${conn.aspspName}? This removes the cached balances and transactions and revokes the bank consent. Your manually-entered data is untouched.`,
+      message: `Disconnect ${conn.aspspName}? Sampolio will delete this connection’s transactions, category assignments and sync history, then ask the bank to revoke access. Cash accounts, recorded balances, shop rules and Split entries stay.`,
       header: "Disconnect bank",
       icon: <TriangleAlert size={16} />,
       acceptLabel: "Disconnect",
       severity: "danger",
       accept: async () => {
         setBusyId(conn.id);
-        const res = await disconnectBankConnection(conn.id);
-        setBusyId(null);
-        if (res.success) {
-          toast("Disconnected");
+        try {
+          const res = await disconnectBankConnection(conn.id);
+          if (!res.success) {
+            toast(res.error ?? "Disconnect failed", "error");
+            return;
+          }
+          loadGeneration.current++;
+          setConnections((prev) => prev.filter((item) => item.id !== conn.id));
+          if (res.data?.revokeFailed) {
+            toast("Disconnected in Sampolio. Revocation could not be confirmed. Check access in your bank.", "info");
+          } else {
+            toast("Disconnected");
+          }
           notifyDataChanged();
-          load();
-        } else {
-          toast(res.error ?? "Disconnect failed", "error");
+        } catch {
+          toast("Could not confirm disconnection. Check your bank settings before retrying.", "error");
+          void load();
+        } finally {
+          setBusyId(null);
         }
       },
     });
@@ -414,6 +424,7 @@ export function BankConnectionsPanel() {
                     size="small"
                     severity="danger"
                     text
+                    disabled={busyId === conn.id}
                     tooltip="Disconnect"
                     aria-label={`Disconnect ${conn.aspspName}`}
                     onClick={() => handleDisconnect(conn)}

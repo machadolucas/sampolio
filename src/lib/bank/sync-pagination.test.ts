@@ -22,7 +22,17 @@ vi.mock('@/lib/db/bank-connections', () => ({
   getBankConnectionById: vi.fn(), getBankConnections: vi.fn(),
   getBankSessionSecret: vi.fn(), updateBankConnection: vi.fn(),
 }));
-vi.mock('@/lib/db/bank-transactions', () => ({ getBankTransactions: vi.fn(), writeBankTransactions: vi.fn() }));
+vi.mock('@/lib/db/bank-transactions', () => ({
+  getBankTransactions: vi.fn(), writeBankTransactions: vi.fn(),
+  commitBankDelivery: async (...[target, , merge, delivery]: Parameters<typeof import('@/lib/db/bank-transactions').commitBankDelivery>) => {
+    const { userId, link } = target;
+    if (!delivery.canApply(userId, link.id)) return null;
+    const result = merge(await getBankTransactions(userId, link.id));
+    await writeBankTransactions(userId, link.id, result.merged);
+    delivery.accepted(userId, link.id);
+    return result;
+  },
+}));
 vi.mock('@/lib/db/bank-sync-runs', () => ({ appendBankSyncRun: vi.fn() }));
 vi.mock('@/lib/db/users', () => ({ getAllUsers: vi.fn() }));
 // No financial-account anchor is configured; all persistence/network boundaries
@@ -75,6 +85,7 @@ beforeEach(() => {
   primary = connection('primary', 'alex', link('account-a', 'primary'));
   sibling = connection('sibling', 'sam', link('account-b', 'sibling'));
   vi.mocked(getBankConnectionById).mockResolvedValue(primary);
+  vi.mocked(updateBankConnection).mockImplementation(async (_, id) => id === primary.id ? primary : sibling);
   vi.mocked(getBankSessionSecret).mockResolvedValue({ connectionId: primary.id, state: 'test', sessionId: 'session', createdAt: nowIso });
   vi.mocked(getAllUsers).mockResolvedValue([]);
   vi.mocked(getBankTransactions).mockImplementation(async (_user, accountId) => [storedPending(accountId)]);

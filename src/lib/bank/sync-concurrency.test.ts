@@ -3,8 +3,12 @@ import { useTempDataDir } from '@/test/temp-data-dir';
 import { closeDb } from '@/lib/db/sqlite/client';
 import {
   createBankConnection, getBankConnectionById, patchBankAccountLink,
-  setConnectionLinkedAccounts, writeBankSessionSecret,
+  setConnectionLinkedAccounts, updateBankConnection, writeBankSessionSecret,
 } from '@/lib/db/bank-connections';
+import { getBankTransactions } from '@/lib/db/bank-transactions';
+import { getBankSyncRuns } from '@/lib/db/bank-sync-runs';
+import { deleteUserDataGroups } from '@/lib/db/user-data';
+import { teardownBankConnection } from './teardown';
 import { getBalanceSnapshots } from '@/lib/db/reconciliation';
 import { createAccount } from '@/lib/db/accounts';
 import { getCurrentYearMonth } from '@/lib/projection';
@@ -22,6 +26,7 @@ let tmp: ReturnType<typeof useTempDataDir>;
 beforeAll(() => { closeDb(); tmp = useTempDataDir('sampolio-sync-concurrency-'); });
 afterAll(() => { closeDb(); tmp.cleanup(); });
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.mocked(getAccountTransactions).mockResolvedValue({ transactions: [] });
 });
 
@@ -73,3 +78,59 @@ it.each(['rename', 'unlink', 'exclude'] as const)('keeps a concurrent %s during 
     }
   }
 });
+
+const booked = { transactions: [{
+  entry_reference: 'payment', transaction_amount: { amount: '21', currency: 'EUR' },
+  credit_debit_indicator: 'DBIT', status: 'BOOK', booking_date: '2026-09-01',
+}] };
+
+it.each(['disconnect', 'reset', 'exclude', 'renew', 'retire'] as const)(
+  'discards transactions returning after %s', async (owner) => {
+    const { id } = await connected(owner);
+    const connection = (await getBankConnectionById(owner, id))!;
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<unknown>();
+    vi.mocked(getAccountTransactions).mockImplementationOnce(() => {
+      started.resolve();
+      return response.promise;
+    });
+    vi.mocked(getAccountBalances).mockResolvedValue(balance);
+    const refresh = runSync(owner, id, 'manual');
+    await started.promise;
+    if (owner === 'disconnect') await teardownBankConnection(owner, connection);
+    if (owner === 'reset') deleteUserDataGroups(owner, ['bank']);
+    if (owner === 'exclude') await patchBankAccountLink(owner, id, 'daily', { isExcluded: true });
+    if (owner === 'renew') await updateBankConnection(owner, id, { consentGrantedAt: new Date().toISOString() });
+    if (owner === 'retire') await updateBankConnection(owner, id, { linkedAccounts: [], formerAccounts: connection.linkedAccounts });
+    response.resolve(booked);
+    expect((await refresh).status).toBe('error');
+    expect(getAccountBalances).not.toHaveBeenCalled();
+    expect(await getBankTransactions(owner, 'daily')).toEqual([]);
+    expect(await getBalanceSnapshots(owner)).toEqual([]);
+    if (owner !== 'exclude' && owner !== 'retire') expect(await getBankSyncRuns(owner, id)).toEqual([]);
+  },
+);
+
+it.each(['disconnect-late', 'renew-late'] as const)(
+  'rejects a balance and history from the previous consent (%s)', async (owner) => {
+    const { id } = await connected(owner);
+    const connection = (await getBankConnectionById(owner, id))!;
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<unknown>();
+    vi.mocked(getAccountTransactions).mockResolvedValueOnce(booked);
+    vi.mocked(getAccountBalances).mockImplementationOnce(() => {
+      started.resolve();
+      return response.promise;
+    });
+    const refresh = runSync(owner, id, 'manual');
+    await started.promise;
+    expect(await getBankTransactions(owner, 'daily')).toHaveLength(1);
+    if (owner === 'disconnect-late') await teardownBankConnection(owner, connection);
+    else await updateBankConnection(owner, id, { consentGrantedAt: new Date().toISOString() });
+    response.resolve(balance);
+    expect(await refresh).toMatchObject({ status: 'error', error: 'ACCOUNT_CHANGED' });
+    expect(await getBalanceSnapshots(owner)).toEqual([]);
+    expect(await getBankSyncRuns(owner, id)).toEqual([]);
+    expect(await getBankTransactions(owner, 'daily')).toHaveLength(owner === 'disconnect-late' ? 0 : 1);
+  },
+);

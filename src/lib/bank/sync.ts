@@ -25,7 +25,8 @@ import {
   getBankSessionSecret,
   getBankConnections,
 } from '@/lib/db/bank-connections';
-import { getBankTransactions, writeBankTransactions } from '@/lib/db/bank-transactions';
+import { beginDelivery, type BankDelivery } from './delivery-order';
+import { getBankTransactions, commitBankDelivery } from '@/lib/db/bank-transactions';
 import { appendBankSyncRun } from '@/lib/db/bank-sync-runs';
 import { getAccountById } from '@/lib/db/accounts';
 import { getAllUsers } from '@/lib/db/users';
@@ -71,7 +72,9 @@ import { isReferenceReviewRequired } from '@/lib/bank-sync-display';
 import { statementCloseOnOrBefore } from './card-billing';
 
 // ---------- per-connection in-process lock ----------
-const inFlight = new Map<string, Promise<BankSyncRun>>();
+const inFlight = (globalThis as {
+  __sampolioSyncs?: Map<string, Promise<BankSyncRun>>;
+}).__sampolioSyncs ??= new Map<string, Promise<BankSyncRun>>();
 
 /**
  * True while a sync for this connection is running. Used by the cross-user
@@ -237,7 +240,7 @@ async function doRunSync(
     run.status = 'error';
     run.error = 'EXPIRED_SESSION';
     run.finishedAt = new Date().toISOString();
-    await appendBankSyncRun(userId, connectionId, run);
+    await appendBankSyncRun(userId, connectionId, run, connection.consentGrantedAt);
     console.log(
       `[bank-sync] ${connection.aspspName} ${trigger} → skipped (${connection.status}; reconnect needed)`
     );
@@ -249,11 +252,12 @@ async function doRunSync(
     run.status = 'error';
     run.error = 'NO_SESSION';
     run.finishedAt = new Date().toISOString();
-    await appendBankSyncRun(userId, connectionId, run);
+    await appendBankSyncRun(userId, connectionId, run, connection.consentGrantedAt);
     console.warn(`[bank-sync] ${connection.aspspName} ${trigger} → no stored session secret`);
     return run;
   }
 
+  const sourceConnection = connection;
   const accounts = connection.linkedAccounts.filter((l) => !l.isExcluded);
   const today = todayYmd(now);
 
@@ -295,7 +299,7 @@ async function doRunSync(
           status: terminal,
           nextSyncDueAt: undefined,
         }, connection);
-        await appendBankSyncRun(userId, connectionId, run);
+        await appendBankSyncRun(userId, connectionId, run, connection.consentGrantedAt);
         safeUpdateTags([
           `user:${userId}:bank-connections`,
           `user:${userId}:bank-connection:${connectionId}`,
@@ -358,6 +362,7 @@ async function doRunSync(
    * failure is caught and logged (PII-free) at the narrowest scope it occurs.
    */
   async function fanOutToSiblings(params: {
+    delivery: BankDelivery;
     primaryLink: BankAccountLink;
     incoming: BankTransaction[];
     balances: MappedBalance[];
@@ -394,27 +399,16 @@ async function doRunSync(
 
       for (const { l: siblingLink, i } of matches) {
         try {
-          // Self-heal the sibling's stored ledger too (same OP collapse), so
-          // its persisted rows carry the corrected bookingDate after the merge.
-          const { rows: existing } = repairDegenerateBookingDates(
-            await getBankTransactions(siblingUserId, siblingLink.id)
+          if (isConnectionSyncInFlight(siblingConn.id) || !params.delivery.canApply(userId, params.primaryLink.id)) continue;
+          const siblingIncoming = params.incoming.map((t) => ({ ...t, linkedAccountId: siblingLink.id }));
+          const accepted = await commitBankDelivery(
+            { userId: siblingUserId, connection: siblingConn, link: siblingLink },
+            { userId, connection: sourceConnection, link: params.primaryLink },
+            current => reconcileDelivery(current, siblingIncoming, nowIso, params.bookedWindow, params.pruneWindow),
+            params.delivery,
           );
-          // Reuse the already-mapped rows (no re-parsing raw API JSON); only
-          // the foreign key differs per sibling's own storage file.
-          const siblingIncoming = params.incoming.map((t) => ({
-            ...t,
-            linkedAccountId: siblingLink.id,
-          }));
-          if (hasTransactionReferenceDrift(existing, siblingIncoming, params.bookedWindow)) {
-            throw new BankApiError('TRANSACTION_REFERENCE_CHANGED', 'Bank data needs review');
-          }
-          const { merged } = mergeTransactions(
-            existing,
-            siblingIncoming,
-            nowIso,
-            params.pruneWindow
-          );
-          await writeBankTransactions(siblingUserId, siblingLink.id, merged);
+          if (!accepted) continue;
+          const { merged } = accepted;
           siblingTags.add(`user:${siblingUserId}:bank-account:${siblingLink.id}:transactions`);
 
           const applied = applyLinkBalances(siblingLink, params.balances, nowIso);
@@ -449,7 +443,9 @@ async function doRunSync(
               siblingUserId,
               siblingLink,
               siblingLink.linkedFinancialAccountId,
-              applied.anchorBalance
+              applied.anchorBalance,
+              siblingConn.consentGrantedAt,
+              params.delivery,
             );
             if (anchored) siblingTags.add(`user:${siblingUserId}:reconciliation`);
           }
@@ -464,9 +460,12 @@ async function doRunSync(
         }
       }
 
+      if (!siblingTags.size && !referenceReviewRequired) continue;
       try {
         const written = await updateBankConnection(siblingUserId, siblingConn.id, {
-          linkedAccounts: updatedSiblingLinks,
+          linkedAccounts: updatedSiblingLinks.map((link, index) =>
+            params.delivery.canApply(siblingUserId, link.id) ? link : siblingConn.linkedAccounts[index]
+          ),
           ...(referenceReviewRequired ? { lastError: 'TRANSACTION_REFERENCE_CHANGED' } : {}),
         }, siblingConn);
         // Keep later matches on this scan aligned with edits that landed during the fetch.
@@ -511,13 +510,8 @@ async function doRunSync(
     }
 
     let phase: 'transactions' | 'balances' = 'transactions';
+    let delivery: BankDelivery | undefined;
     try {
-      // Self-heal any historical rows whose bookingDate collapsed onto the sync
-      // day (OP: no booking/value date). The repaired rows flow into the merge
-      // below and are persisted, so the fix sticks on this run.
-      const { rows: prior } = repairDegenerateBookingDates(
-        await getBankTransactions(userId, link.id)
-      );
       const isBackfill = !link.syncCursor?.backfilledThrough;
       let fromDate = isBackfill
         ? subDaysYmd(today, BACKFILL_DAYS)
@@ -528,6 +522,9 @@ async function doRunSync(
       // the small overlap — a card hold can take weeks. Bounded by the lookback
       // so one stuck pending can't push the fetch past what the bank serves.
       if (!isBackfill) {
+        // This read only determines the fetch window. Reconcile against the
+        // latest ledger after pagination, including the booking-date repair.
+        const { rows: prior } = repairDegenerateBookingDates(await getBankTransactions(userId, link.id));
         const pendingFloor = subDaysYmd(today, PENDING_RECONCILE_LOOKBACK_DAYS);
         for (const t of prior) {
           if (t.status === 'pending' && t.bookingDate < fromDate && t.bookingDate >= pendingFloor) {
@@ -550,6 +547,7 @@ async function doRunSync(
       // The helper buffers the entire chain, so a malformed/failed later page
       // cannot leak a partial result into the ledger, cursor, or fan-out. Page
       // boundaries are kept so repeated deliveries can be collapsed below.
+      delivery = beginDelivery();
       const bookedPages = await fetchAllAccountTransactionPages(
         link.accountUid,
         {
@@ -607,24 +605,21 @@ async function doRunSync(
       ]);
       if (collapsed > 0) result.duplicatesCollapsed = collapsed;
 
-      // Compare only after every page succeeded. A suspected replacement is
-      // ambiguous, not permission to merge two booked purchases. Preserve this
-      // account's ledger, balances, anchor and cursor until it can be reviewed.
-      if (hasTransactionReferenceDrift(prior, incoming, { fromDate, toDate: today })) {
-        throw new BankApiError('TRANSACTION_REFERENCE_CHANGED', 'Bank data needs review');
-      }
-
-      // Reconcile against the fetched window: absorb overlap AND prune stale
-      // pendings the bank no longer reports in [fromDate, today]. Only when the
-      // PDNG set was actually fetched — a booked-only fetch says nothing about
-      // pendings and must not prune them.
-      const { merged, added, updated, removed } = mergeTransactions(
-        prior,
-        incoming,
-        nowIso,
-        pendingFetchOk ? { fromDate, toDate: today } : undefined
+      // A settings change, disconnect or household sync can land during pagination.
+      // Compare and merge against the current ledger while the parent is still eligible.
+      const bookedWindow = { fromDate, toDate: today };
+      const pruneWindow = pendingFetchOk ? bookedWindow : undefined;
+      const accepted = await commitBankDelivery(
+        { userId, connection, link }, null,
+        rows => reconcileDelivery(rows, incoming, nowIso, bookedWindow, pruneWindow),
+        delivery,
       );
-      await writeBankTransactions(userId, link.id, merged);
+      if (!accepted) {
+        result.error = 'ACCOUNT_CHANGED';
+        run.perAccount.push(result);
+        continue;
+      }
+      const { merged, added, updated, removed } = accepted;
       result.txAdded = added;
       result.txUpdated = updated;
       result.txRemoved = removed;
@@ -673,7 +668,9 @@ async function doRunSync(
           userId,
           link,
           link.linkedFinancialAccountId,
-          applied.anchorBalance
+          applied.anchorBalance,
+          connection.consentGrantedAt,
+          delivery,
         );
         if (anchored) touchedTags.add(`user:${userId}:reconciliation`);
       }
@@ -690,8 +687,9 @@ async function doRunSync(
             primaryLink: current,
             incoming,
             balances,
-            bookedWindow: { fromDate, toDate: today },
-            pruneWindow: pendingFetchOk ? { fromDate, toDate: today } : undefined,
+            bookedWindow,
+            pruneWindow,
+            delivery,
           });
         } catch (err) {
           console.error('[bank-sync] fan-out failed:', redactBankError(err));
@@ -717,6 +715,8 @@ async function doRunSync(
         `[bank-sync] account fetch failed (${connection.aspspName}/${link.accountRole} ${phase}):`,
         isBankSyncVerbose() ? describeBankError(err) : result.error
       );
+    } finally {
+      delivery?.finish();
     }
 
     run.perAccount.push(result);
@@ -765,8 +765,15 @@ async function doRunSync(
   };
   if (anyExpired) connUpdate.status = 'expired';
 
-  await updateBankConnection(userId, connectionId, connUpdate, connection);
-  await appendBankSyncRun(userId, connectionId, run);
+  const written = await updateBankConnection(userId, connectionId, connUpdate, connection);
+  if (!written) {
+    // Removed or renewed while waiting for the bank. Leave the new consent's
+    // history alone and avoid reporting a successful refresh to the caller.
+    run.status = 'error';
+    run.error = 'ACCOUNT_CHANGED';
+  } else {
+    await appendBankSyncRun(userId, connectionId, run, connection.consentGrantedAt);
+  }
 
   touchedTags.add(`user:${userId}:bank-connections`);
   touchedTags.add(`user:${userId}:bank-connection:${connectionId}`);
@@ -776,6 +783,19 @@ async function doRunSync(
   logSyncSummary(connection, run, nextSyncDueAt);
 
   return run;
+}
+
+/** No await between reference checks and the ordered ledger replacement. */
+function reconcileDelivery(
+  rows: BankTransaction[], incoming: BankTransaction[], nowIso: string,
+  bookedWindow: FetchWindow, pruneWindow: FetchWindow | undefined,
+) {
+  const { rows: current } = repairDegenerateBookingDates(rows);
+  if (hasTransactionReferenceDrift(current, incoming, bookedWindow)) {
+    throw new BankApiError('TRANSACTION_REFERENCE_CHANGED', 'Bank data needs review');
+  }
+  // An incomplete or skipped PDNG fetch cannot disprove a stored hold.
+  return mergeTransactions(current, incoming, nowIso, pruneWindow);
 }
 
 /**
@@ -821,7 +841,9 @@ async function autoAnchorAccount(
   userId: string,
   link: BankAccountLink,
   financialAccountId: string,
-  balance: MappedBalance
+  balance: MappedBalance,
+  consentGrantedAt: string | undefined,
+  delivery: BankDelivery,
 ): Promise<boolean> {
   const account = await getAccountById(userId, financialAccountId);
   if (!account || account.isArchived || account.currency !== link.currency || link.currency !== balance.currency) return false;
@@ -860,6 +882,7 @@ async function autoAnchorAccount(
     monthStartBalance: provenance.monthStartBalance,
   }) ?? actualBalance; // no planned row for this month ⇒ record no variance
 
+  if (!delivery.canApply(userId, link.id)) return false;
   return saveBankBalanceSnapshot(
     userId,
     link,
@@ -871,6 +894,7 @@ async function autoAnchorAccount(
       balanceType: provenance.balanceType,
       balanceAsOf: provenance.balanceAsOf,
       monthStartBalance: provenance.monthStartBalance,
-    }
+    },
+    consentGrantedAt,
   );
 }
