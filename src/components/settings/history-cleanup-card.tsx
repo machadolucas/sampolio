@@ -28,16 +28,20 @@ export function HistoryCleanupCard() {
   const [result, setResult] = useState<CleanupResult | null>(null);
   const [operation, setOperation] = useState<'preview' | 'remove' | null>(null);
   const busy = useRef(false);
-  const previewRevision = useRef(0);
+  const currentPreview = useRef<ReturnType<typeof previewHistoryCompaction> | null>(null);
 
   useDataRefresh(async () => {
     // The global refresh also fires for unrelated changes such as preferences.
     // Only invalidate the review if the batch itself changes or cannot be verified.
-    if (result?.kind !== 'preview' || operation) return;
-    const revision = previewRevision.current;
+    // Track the request itself so a change during the read or before React's
+    // next effect cannot fall through a gap between loading and review.
+    const request = currentPreview.current;
+    if (!request) return;
+    const reviewed = await request.catch(() => null);
+    if (request !== currentPreview.current || !reviewed?.success || !reviewed.data) return;
     const latest = await previewHistoryCompaction().catch(() => null);
-    if (revision !== previewRevision.current || (latest?.success && latest.data?.previewId === result.data.previewId)) return;
-    previewRevision.current++;
+    if (request !== currentPreview.current || (latest?.success && latest.data?.previewId === reviewed.data.previewId)) return;
+    currentPreview.current = null;
     setResult({ kind: 'stale' });
   }, { focus: false });
 
@@ -49,16 +53,17 @@ export function HistoryCleanupCard() {
   async function preview() {
     if (busy.current) return;
     busy.current = true;
-    const revision = ++previewRevision.current;
     setOperation('preview');
     setResult(null);
     try {
-      const response = await previewHistoryCompaction().catch(() => null);
-      if (revision !== previewRevision.current) {
-        setResult({ kind: 'stale' });
-      } else if (response?.success && response.data) {
+      const request = previewHistoryCompaction();
+      currentPreview.current = request;
+      const response = await request.catch(() => null);
+      if (request !== currentPreview.current) return;
+      if (response?.success && response.data) {
         setResult({ kind: 'preview', data: response.data });
       } else {
+        currentPreview.current = null;
         showError('Could not preview cleanup', response?.error ?? 'Check your connection and preview again.');
       }
     } finally {
@@ -68,9 +73,9 @@ export function HistoryCleanupCard() {
   }
 
   async function remove(data: HistoryCompactionStats) {
-    if (busy.current) return;
+    const request = currentPreview.current;
+    if (busy.current || !request) return;
     busy.current = true;
-    const revision = previewRevision.current;
     try {
       const confirmed = await requestConfirmation({
         header: 'Remove expired changes?',
@@ -85,9 +90,9 @@ export function HistoryCleanupCard() {
         acceptClassName: 'min-h-11',
         rejectClassName: 'min-h-11',
       });
-      if (!confirmed || revision !== previewRevision.current) return;
+      if (!confirmed || request !== currentPreview.current) return;
 
-      previewRevision.current++;
+      currentPreview.current = null;
       setOperation('remove');
       setResult(null);
       const response = await compactHistory(data.previewId).catch(() => null);

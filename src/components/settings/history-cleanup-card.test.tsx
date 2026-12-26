@@ -106,6 +106,20 @@ describe('HistoryCleanupCard', () => {
     expect(screen.getByText('Checking')).toBeInTheDocument();
   });
 
+  it('rechecks changes received before a delayed preview reaches the screen', async () => {
+    let finish!: (value: { success: true; data: HistoryCompactionStats }) => void;
+    mocks.preview.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ success: true, data: { ...review, previewId: 'updated' } });
+    const buttons = renderCleanup();
+    fireEvent.click(buttons.preview);
+    await act(async () => { notifyRemoteDataChanged(); });
+    await act(async () => { finish({ success: true, data: review }); });
+
+    expect(await screen.findByText(/Your data changed/)).toBeInTheDocument();
+    expect(buttons.remove).toBeDisabled();
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
   it.each([
     { reject: false, message: 'The items changed. Nothing was removed. Preview again to review the current list.' },
     { reject: true, message: 'Check your connection and preview again.' },
