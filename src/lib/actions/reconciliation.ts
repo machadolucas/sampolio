@@ -10,7 +10,6 @@ import {
   cachedGetLatestSnapshot,
   cachedGetReconciliationSessions,
   cachedGetSessionForMonth,
-  cachedGetLatestCompletedSession,
 } from '@/lib/db/cached';
 import { updateTag } from '@/lib/cache-tags';
 import type { EntityType, AdjustmentCategory, BalanceSnapshot, ReconciliationAdjustment, ReconciliationSession } from '@/types';
@@ -232,20 +231,6 @@ export async function getSessionForMonth(
     const userId = await getCurrentUser();
     YearMonthSchema.parse(yearMonth);
     const session = await cachedGetSessionForMonth(userId, yearMonth);
-    return { success: true, data: session };
-  } catch (error) {
-    return { success: false, error: (error as Error).message };
-  }
-}
-
-export async function getLatestCompletedSession(): Promise<{
-  success: boolean;
-  data?: ReconciliationSession | null;
-  error?: string;
-}> {
-  try {
-    const userId = await getCurrentUser();
-    const session = await cachedGetLatestCompletedSession(userId);
     return { success: true, data: session };
   } catch (error) {
     return { success: false, error: (error as Error).message };

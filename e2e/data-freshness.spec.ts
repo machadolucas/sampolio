@@ -220,6 +220,53 @@ test('phone choices saved from two open Settings tabs survive together', async (
   }
 });
 
+test('check-in notifications distinguish the saved choice from this browser permission', async ({ page }) => {
+  // Never ask the host browser for permission or deliver a real notification.
+  await page.addInitScript(() => {
+    class TestNotification {
+      static permission = 'default';
+      static async requestPermission() {
+        TestNotification.permission = 'granted';
+        return 'granted';
+      }
+      close() {}
+    }
+    Object.defineProperty(window, 'Notification', { value: TestNotification });
+    Object.defineProperty(navigator, 'serviceWorker', { value: undefined });
+  });
+  await page.goto('/settings');
+  const card = page.getByRole('region', { name: 'Reminders', exact: true });
+  const banner = card.getByRole('switch', { name: 'Monthly check-in reminders' });
+  const browser = card.getByRole('switch', { name: 'Browser check-in notifications' });
+  const allow = card.getByRole('button', { name: 'Allow on this browser' });
+  await expect(banner).toBeEnabled();
+  const wasOn = await banner.isChecked();
+  if (!wasOn) {
+    await banner.click();
+    await expect(page.getByText('Check-in reminders on', { exact: true })).toBeVisible();
+  }
+  await expect(browser).not.toBeChecked();
+  await browser.click();
+  await expect(page.getByText('Browser notifications on', { exact: true })).toBeVisible();
+  await expect(card).toContainText('Notifications allowed in this browser.');
+  await page.reload();
+  await expect(browser).toBeChecked();
+  await expect(allow).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await card.screenshot({ path: test.info().outputPath('browser-reminders.png') });
+  await allow.click();
+  await expect(allow).toBeHidden();
+  await expect(card).toContainText('Notifications allowed in this browser.');
+  await expect(browser).toBeChecked();
+  await browser.click();
+  await expect(page.getByText('Browser notifications off', { exact: true })).toBeVisible();
+  if (!wasOn) {
+    await banner.click();
+    await expect(page.getByText('Check-in reminders off', { exact: true })).toBeVisible();
+    await expect(browser).toBeDisabled();
+  }
+});
+
 test('bank page shows the selected synthetic account successful-sync timestamp', async ({ page }) => {
   test.skip(test.info().project.name === 'tablet', 'Run freshness coverage at desktop and mobile widths');
   const data = fixture();

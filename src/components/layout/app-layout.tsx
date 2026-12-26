@@ -140,6 +140,10 @@ export function useChangeDisplayMode() {
 const startingDisplayMode = (preferences?: UserPreferences): DisplayMode =>
   preferences?.displayMode ?? (preferences?.hasCompletedOnboarding === false ? 'simple' : 'advanced');
 
+function browserRemindersEnabled(prefs?: UserPreferences) {
+  return prefs?.checkInNotificationsEnabled === true && prefs.checkInRemindersEnabled !== false;
+}
+
 const initialDrawerState: DrawerState = {
   isOpen: false,
   mode: 'view',
@@ -244,6 +248,7 @@ export function AppLayout({ children, initialAccounts, initialPreferences }: App
   const {
     value: bottomNavIds, saving: savingBottomNav, save: setBottomNavIds, beginRead: readNav,
   } = useLayoutPreference<string[] | null>(initialPreferences?.bottomNavIds ?? null, updateBottomNavIds);
+  const [browserReminders, setBrowserReminders] = useState(browserRemindersEnabled(initialPreferences));
   const preferencesGeneration = useRef(0);
 
   // Onboarding wizard state
@@ -264,6 +269,7 @@ export function AppLayout({ children, initialAccounts, initialPreferences }: App
       const result = await getUserPreferences();
       if (generation !== preferencesGeneration.current || !result.success || !result.data) return;
       if (initial && !result.data.hasCompletedOnboarding) setShowOnboarding(true);
+      setBrowserReminders(browserRemindersEnabled(result.data));
       acceptNav(result.data.bottomNavIds ?? null);
       if (result.data.displayMode || initial) acceptMode(startingDisplayMode(result.data));
     } catch (err) {
@@ -407,7 +413,7 @@ export function AppLayout({ children, initialAccounts, initialPreferences }: App
           {/* One app-wide queued confirmation host. */}
           <ConfirmDialog />
           {/* Opt-in local check-in notification (renders nothing). */}
-          <CheckinNotifier />
+          <CheckinNotifier enabled={browserReminders} />
           <LiveData />
           <div className="min-h-screen bg-transparent">
             {/* Desktop (lg+) sidebar */}

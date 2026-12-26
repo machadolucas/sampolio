@@ -1,83 +1,147 @@
 'use client';
 
-import { useEffect } from 'react';
-import { getUserPreferences } from '@/lib/actions/user-preferences';
-import { getLatestCompletedSession } from '@/lib/actions/reconciliation';
+import { useEffect, useRef } from 'react';
+import { v4 as uuid } from 'uuid';
+import { useSession } from '@/lib/auth-client';
+import { getCheckInReminderStatus } from '@/lib/actions/check-in';
 import { getCurrentYearMonth } from '@/lib/projection';
-import { isCheckInDue } from '@/lib/checkin-utils';
+import { subscribeDataChanges } from '@/lib/hooks/use-data-refresh';
+import { browserPermission, DISMISS_CHECK_IN, PERMISSION_CHANGED } from '@/lib/checkin-notifications';
 
-/**
- * Local (device-only) monthly check-in notification. Mounted once in
- * AppLayout; renders nothing. On app open it no-ops entirely unless ALL of:
- *  - the user opted in (checkInNotificationsEnabled, and reminders on),
- *  - the browser's Notification permission is granted,
- *  - the check-in is due (same logic as the Overview banner —
- *    `isCheckInDue` in src/lib/checkin-utils.ts),
- *  - this device hasn't already notified for the current month
- *    (localStorage `sampolio-checkin-notified-YYYY-MM`).
- *
- * The notification is shown via the service worker registration (no push
- * service, no server infra) with a per-month tag so re-shows collapse.
- * Clicking it opens /overview (notificationclick handler in public/sw.js).
- */
-export function CheckinNotifier() {
+const tag = 'sampolio-monthly-checkin';
+
+async function closeReminder(registration: ServiceWorkerRegistration | undefined, deliveryId?: string) {
+  if (!registration?.getNotifications) return;
+  const shown = await registration.getNotifications({ tag });
+  for (const notification of shown) {
+    if (notification.tag === tag && (!deliveryId || deliveryId === notification.data?.deliveryId)) {
+      notification.close();
+    }
+  }
+}
+
+/** Local, opt-in and foreground only. The layout already reads preferences, so
+ * unconfigured accounts never need a reminder request. The server independently
+ * verifies the current viewer, both preferences and the latest completed month. */
+export function CheckinNotifier({ enabled }: { enabled: boolean }) {
+  const { data: session } = useSession();
+  const userId = session?.user.id;
+  const priorUser = useRef<string | undefined>(undefined);
+
   useEffect(() => {
-    let cancelled = false;
+    if (session === undefined) return;
+    const worker = navigator.serviceWorker;
+    if (priorUser.current && (priorUser.current !== userId || !enabled)) {
+      void worker?.getRegistration().then(registration => closeReminder(registration)).catch(() => {});
+    }
+    priorUser.current = enabled ? userId : undefined;
+    if (!userId || !enabled) return;
+    const owner = userId;
+    const key = `sampolio-checkin-notified:${owner}`;
+    let generation = 0;
+    let stopped = false;
+    let fallback: Notification | undefined;
+    const visible = () => document.visibilityState !== 'hidden';
+    const eligible = () => !stopped && visible() && browserPermission() === 'granted';
+    const dismiss = (event: Event) => {
+      if ((event as CustomEvent).detail === 'signout') stopped = true;
+      generation++;
+      fallback?.close();
+      void worker?.getRegistration().then(registration => closeReminder(registration)).catch(() => {});
+    };
 
-    async function maybeNotify() {
-      try {
-        if (typeof window === 'undefined') return;
-        if (!('Notification' in window)) return;
-        if (Notification.permission !== 'granted') return;
-
-        const currentMonth = getCurrentYearMonth();
-        const storageKey = `sampolio-checkin-notified-${currentMonth}`;
-        if (localStorage.getItem(storageKey)) return;
-
-        const prefsRes = await getUserPreferences();
-        if (cancelled || !prefsRes.success || !prefsRes.data) return;
-        const prefs = prefsRes.data;
-        if (prefs.checkInNotificationsEnabled !== true) return;
-        const remindersEnabled = prefs.checkInRemindersEnabled !== false;
-        if (!remindersEnabled) return;
-
-        // Same data source as Overview: the latest completed check-in session.
-        const sessionRes = await getLatestCompletedSession();
-        if (cancelled || !sessionRes.success) return;
-        const lastReconciled = sessionRes.data?.yearMonth ?? null;
-        if (!isCheckInDue(remindersEnabled, lastReconciled, currentMonth)) return;
-
-        const title = 'Time for your monthly check-in';
-        const options: NotificationOptions = {
-          body: lastReconciled
-            ? `Your last check-in was ${lastReconciled}. Verify your opening balances for ${currentMonth} to keep projections accurate.`
-            : `Verify your opening balances for ${currentMonth} to keep projections accurate.`,
-          tag: `checkin-${currentMonth}`,
-          icon: '/icons/icon-192.png',
-        };
-
-        // Prefer the service worker registration (required on installed PWAs,
-        // esp. Android); fall back to a plain Notification where no SW is
-        // registered (e.g. dev, where the SW deliberately doesn't install).
-        const registration =
-          'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
-        if (cancelled) return;
-        if (registration) {
-          await registration.showNotification(title, options);
-        } else {
-          new Notification(title, options);
-        }
-        localStorage.setItem(storageKey, new Date().toISOString());
-      } catch {
-        // Best-effort convenience — never let it surface an error.
+    async function check(ticket: number, recheckShown: boolean) {
+      const month = getCurrentYearMonth();
+      const current = () => ticket === generation && eligible() && getCurrentYearMonth() === month;
+      if (!current()) return;
+      const delivered = () => localStorage.getItem(key) === month;
+      // Do not repeat an already delivered legacy reminder during the upgrade month.
+      if (localStorage.getItem(`sampolio-checkin-notified-${month}`)) return;
+      if (delivered() && !recheckShown) return;
+      const registration = await worker?.getRegistration();
+      if (!current()) return;
+      // On first production load the worker registers after window.load. Its
+      // controllerchange will retry. Never wait indefinitely for worker.ready.
+      if (worker && !registration?.active && process.env.NODE_ENV === 'production') return;
+      if (delivered() && !fallback && !(await registration?.getNotifications?.({ tag }))?.length) return;
+      if (!current()) return;
+      const result = await getCheckInReminderStatus(owner, month);
+      if (!current() || !result.success || !result.data) return;
+      if (!result.data.due) {
+        fallback?.close();
+        await closeReminder(registration);
+        return;
       }
+      if (delivered()) return;
+      const deliveryId = uuid();
+      const title = 'Monthly check-in';
+      const options: NotificationOptions = {
+        body: 'Open Sampolio to review your opening balances.',
+        icon: '/icons/icon-192.png', tag, data: { deliveryId },
+      };
+      if (registration?.active) {
+        await registration.showNotification(title, options);
+        if (!current()) {
+          await closeReminder(registration, deliveryId);
+          return;
+        }
+      } else {
+        const notice = new Notification(title, options);
+        fallback = notice;
+        notice.onclose = () => { if (fallback === notice) fallback = undefined; };
+        notice.onclick = () => {
+          notice.close();
+          if (window.location.pathname === '/overview') window.focus();
+          else window.open('/overview', '_blank', 'noopener');
+        };
+      }
+      localStorage.setItem(key, month);
     }
 
-    maybeNotify();
+    let checking = false;
+    let recheck = false;
+    function refresh(recheckShown = false) {
+      if (!eligible()) return;
+      if (checking) {
+        // A foreground event can land while showNotification is resolving.
+        // Keep that delivery and replay any overlapping remote change once.
+        recheck ||= recheckShown;
+        return;
+      }
+      checking = true;
+      const ticket = generation;
+      const run = () => check(ticket, recheckShown);
+      // Serialize the read/show/stamp sequence across tabs when available.
+      void (navigator.locks ? navigator.locks.request(tag, run) : run()).catch(() => {
+        // Denied storage, offline reads and failed delivery leave the month retryable.
+      }).finally(() => {
+        checking = false;
+        if (recheck) {
+          recheck = false;
+          refresh(true);
+        }
+      });
+    }
+    const resume = () => refresh();
+    worker?.addEventListener('controllerchange', resume);
+    window.addEventListener(PERMISSION_CHANGED, resume);
+    window.addEventListener(DISMISS_CHECK_IN, dismiss);
+    document.addEventListener('visibilitychange', resume);
+    const unsubscribe = subscribeDataChanges(reason => {
+      if (reason === 'focus') resume();
+      else if (reason === 'remote') refresh(true);
+    });
+    resume();
     return () => {
-      cancelled = true;
+      stopped = true;
+      fallback?.close();
+      unsubscribe();
+      worker?.removeEventListener('controllerchange', resume);
+      window.removeEventListener(PERMISSION_CHANGED, resume);
+      window.removeEventListener(DISMISS_CHECK_IN, dismiss);
+      document.removeEventListener('visibilitychange', resume);
     };
-  }, []);
+  }, [enabled, session, userId]);
 
   return null;
 }

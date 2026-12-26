@@ -93,6 +93,7 @@ Context providers wrapped around the app:
 - `celebration-provider.tsx` — `useCelebration().celebrate('checkmark' | 'confetti')`: the celebration overlays (split-expense create / settle-up; see `docs/architecture.md` §17 Motion guidance). The checkmark is a ~900ms badge-pop with an expanding ring + 6-dot burst + check draw (every keyframe uses `forwards` since the overlay unmounts). Mounted inside `ToastProvider` in `AppLayout`; returns `false` under reduced motion so callers fall back to flash-highlight + toast.
 
 ### `settings/`
+- `check-in-reminders-card.tsx` — `useCheckInReminders` owns the two saved preferences and pending writes. The card watches browser permission separately via `useNotificationPermission`.
 - `push-notifications-card.tsx` — `usePushNotifications` lives on the Settings page so pending switches survive tab changes. The card labels each switch and describes which details may appear on the phone.
 - `recently-deleted.tsx` — drops expired rows at the next deadline, ignores stale reads and refreshes the list after restore attempts.
 - `personal-backup-card.tsx` — `PersonalBackupCard` validates the selected file and previews the restore. `PersonalBackupResult` stays above the tabs if imported preferences change the display mode.
@@ -152,6 +153,10 @@ after its cache barrier (`docs/architecture.md` §13). Return the refetch promis
 from subscriptions so changes during a read queue another round. Guard initial
 and manually triggered reads against stale responses; preserve loaded content
 and form drafts. `EntityListDrawer` refreshes only its visible list, not open forms.
+
+`CheckinNotifier` in the same layout uses the shared session and opts into
+foreground checks only for accounts with reminders and browser notifications
+enabled. Sign-out handlers call `dismissCheckInNotifications` before signing out.
 
 ### Form Pattern
 All forms use React Hook Form with Zod validation:

@@ -17,7 +17,8 @@ import { useTheme } from '@/components/providers/theme-provider';
 import { useAppContext, useChangeDisplayMode } from '@/components/layout/app-layout';
 import { useToast } from '@/components/providers/toast-provider';
 import { getSettings, updateSettings, revalidateAllCaches } from '@/lib/actions/admin';
-import { updateCategories, updateTaxDefaults, updateCheckInReminders, updateCheckInNotifications } from '@/lib/actions/user-preferences';
+import { CheckInRemindersCard, useCheckInReminders } from '@/components/settings/check-in-reminders-card';
+import { updateCategories, updateTaxDefaults } from '@/lib/actions/user-preferences';
 import { PushNotificationsCard, usePushNotifications } from '@/components/settings/push-notifications-card';
 import { LoadError } from '@/components/ui/load-error';
 import { MobileNavCard } from '@/components/settings/mobile-nav-card';
@@ -78,11 +79,8 @@ function SettingsPageInner() {
     const taxDraftDirty = useRef(false);
     const [isSavingTax, setIsSavingTax] = useState(false);
 
-    // Check-in reminder preference (default on)
-    const [checkInReminders, setCheckInReminders] = useState(true);
-    // Opt-in local device notification when the check-in is due (default off)
-    const [checkInNotifications, setCheckInNotifications] = useState(false);
-
+    const checkIn = useCheckInReminders(session?.user.id);
+    const setReminderPrefs = checkIn.setSaved;
     const push = usePushNotifications();
     const setPushPrefs = push.setSaved;
     const [pushConfigured, setPushConfigured] = useState<boolean | null>(null);
@@ -123,8 +121,10 @@ function SettingsPageInner() {
         if (!taxDraftDirty.current) {
             setTaxDefaults(preferences.taxDefaults ?? { taxRate: 0, contributionsRate: 0, otherDeductions: 0 });
         }
-        setCheckInReminders(preferences.checkInRemindersEnabled !== false);
-        setCheckInNotifications(preferences.checkInNotificationsEnabled === true);
+        setReminderPrefs({
+            banner: preferences.checkInRemindersEnabled !== false,
+            browser: preferences.checkInNotificationsEnabled === true,
+        });
         setPushPrefs({
             splitNotificationPrefs: preferences.splitNotificationPrefs,
             moneyAlertPrefs: preferences.moneyAlertPrefs,
@@ -133,7 +133,7 @@ function SettingsPageInner() {
         setAppVersion(version);
         setPreferencesFailed(false);
         setPreferencesLoaded(true);
-    }, [setPushPrefs]);
+    }, [setPushPrefs, setReminderPrefs]);
 
     useEffect(() => {
         async function loadSettings() {
@@ -248,86 +248,6 @@ function SettingsPageInner() {
             <div className="mt-4 flex items-center justify-between gap-4 border-t border-border pt-4">
                 <div><label htmlFor={`${uid}-settings-reduce-transparency`} className="block">Reduce transparency</label><p className="text-sm text-muted-foreground">Use solid surfaces on this device for clearer contrast.</p></div>
                 <InputSwitch inputId={`${uid}-settings-reduce-transparency`} checked={reducedTransparency} onChange={event => setReducedTransparency(event.value)}/>
-            </div>
-        </Card>
-    );
-
-    const remindersCard = (
-        <Card>
-            <h2 className={heading}>Reminders</h2>
-            <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0 flex-1">
-                    <label htmlFor={`${uid}-settings-checkin-reminders`} className="block text-foreground">Monthly check-in reminders</label>
-                    <p className="text-sm text-muted-foreground">
-                        Show the &quot;time to check in&quot; banner on Overview each month. With bank sync
-                        keeping balances current, you may only need occasional manual check-ins (e.g. investments).
-                    </p>
-                </div>
-                <InputSwitch
-                    inputId={`${uid}-settings-checkin-reminders`}
-                    className="shrink-0"
-                    checked={checkInReminders}
-                    disabled={!preferencesLoaded}
-                    onChange={async (e) => {
-                        const enabled = e.value ?? true;
-                        setCheckInReminders(enabled);
-                        const result = await updateCheckInReminders(enabled);
-                        if (result.success) {
-                            notifyDataChanged();
-                            toast.success(enabled ? 'Check-in reminders on' : 'Check-in reminders off');
-                        } else {
-                            setCheckInReminders(!enabled);
-                            toast.error('Error', result.error || 'Failed to save preference');
-                        }
-                    }}
-                />
-            </div>
-            {/* Sub-toggle: local device notification. Only meaningful while reminders are on. */}
-            <div className="flex items-center justify-between gap-4 mt-4 pl-4 border-l-2 border-border">
-                <div className="min-w-0 flex-1">
-                    <label htmlFor={`${uid}-settings-checkin-notifications`} className="block text-foreground">Also notify on this device</label>
-                    <p className="text-sm text-muted-foreground">
-                        When a monthly check-in is due, show a notification on this device the next time
-                        you open the app. Uses the browser&apos;s notification permission — nothing is sent
-                        to any server.
-                    </p>
-                </div>
-                <InputSwitch
-                    inputId={`${uid}-settings-checkin-notifications`}
-                    className="shrink-0"
-                    disabled={!preferencesLoaded || !checkInReminders}
-                    checked={checkInNotifications}
-                    onChange={async (e) => {
-                        const enabled = e.value ?? false;
-                        if (enabled) {
-                            // Ask for the browser permission first; revert if it isn't granted.
-                            if (typeof window === 'undefined' || !('Notification' in window)) {
-                                toast.error('Not supported', 'This browser does not support notifications.');
-                                return;
-                            }
-                            let permission = Notification.permission;
-                            if (permission === 'default') {
-                                permission = await Notification.requestPermission();
-                            }
-                            if (permission !== 'granted') {
-                                toast.error(
-                                    'Notifications blocked',
-                                    'Allow notifications for Sampolio in your browser settings, then try again.'
-                                );
-                                return;
-                            }
-                        }
-                        setCheckInNotifications(enabled);
-                        const result = await updateCheckInNotifications(enabled);
-                        if (result.success) {
-                            notifyDataChanged();
-                            toast.success(enabled ? 'Device notifications on' : 'Device notifications off');
-                        } else {
-                            setCheckInNotifications(!enabled);
-                            toast.error('Error', result.error || 'Failed to save preference');
-                        }
-                    }}
-                />
             </div>
         </Card>
     );
@@ -660,7 +580,7 @@ function SettingsPageInner() {
                         {displayModeCard}
                         <MobileNavCard />
                         {appearanceCard}
-                        {remindersCard}
+                        <CheckInRemindersCard settings={checkIn} reload={loadPreferences} />
                         <PushNotificationsCard settings={push} configured={pushConfigured} reload={loadPreferences} />
                         {shortcutsCard}
                     </div>

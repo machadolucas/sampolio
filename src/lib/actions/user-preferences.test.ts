@@ -30,7 +30,10 @@ import { isMoneyAlertEnabled } from '@/lib/money-alerts';
 import { isSplitNotifyEnabled } from '@/lib/split-notify';
 import { updateTag } from 'next/cache';
 import { markSplitGroupSeen } from './split-groups';
-import { getUserPreferences, updateBottomNavIds, updateMoneyAlertPrefs, updateSplitNotificationPrefs } from './user-preferences';
+import {
+  getUserPreferences, updateBottomNavIds, updateCheckInNotifications, updateCheckInReminders,
+  updateMoneyAlertPrefs, updateSplitNotificationPrefs,
+} from './user-preferences';
 
 const mockAuth = vi.mocked(auth);
 const userId = 'prefs-action-test-user';
@@ -83,6 +86,48 @@ describe('user-preferences actions: updateBottomNavIds', () => {
     const cleared = await updateBottomNavIds(null);
     expect(cleared.success).toBe(true);
     expect((await getUserPreferences()).data?.bottomNavIds).toBeUndefined();
+  });
+});
+
+describe.each([
+  { update: updateCheckInReminders, field: 'checkInRemindersEnabled', sibling: 'checkInNotificationsEnabled', value: false },
+  { update: updateCheckInNotifications, field: 'checkInNotificationsEnabled', sibling: 'checkInRemindersEnabled', value: true },
+] as const)('check-in preference $field', ({ update, field, sibling, value }) => {
+  it('rejects missing sessions, stale account IDs, and malformed inputs', async () => {
+    const owner = `alex-${field}-invalid`;
+    const other = `sam-${field}-invalid`;
+
+    mockAuth.mockResolvedValue(null as never);
+    expect(await update(value, owner)).toEqual({ success: false, error: 'Unauthorized' });
+    signIn(other);
+    expect(await update(value, owner)).toEqual({ success: false, error: 'Unauthorized' });
+    signIn('../alex');
+    expect(await update(value, '../alex')).toEqual({ success: false, error: 'Unauthorized' });
+    signIn(owner);
+    expect(await update(value, undefined as never)).toEqual({ success: false, error: 'Unauthorized' });
+    expect(await update('true' as never, owner)).toEqual({ success: false, error: 'Invalid value' });
+
+    expect(updateTag).not.toHaveBeenCalled();
+    expect((await readPreferences(owner))[field]).toBeUndefined();
+    expect((await readPreferences(other))[field]).toBeUndefined();
+  });
+
+  it('writes only that preference, keeps sibling defaults sparse, and invalidates the signed-in user', async () => {
+    const owner = `alex-${field}`;
+    signIn(owner);
+    const moneyAlertPrefs = { 'unusual-charge': true };
+    await updateUserPreferences(owner, { moneyAlertPrefs });
+
+    const defaults = await readPreferences(owner);
+    expect(defaults.checkInRemindersEnabled ?? true).toBe(true);
+    expect(defaults.checkInNotificationsEnabled ?? false).toBe(false);
+
+    expect(await update(value, owner)).toEqual({ success: true });
+    const prefs = await readPreferences(owner);
+    expect(prefs[field]).toBe(value);
+    expect(prefs[sibling]).toBeUndefined();
+    expect(prefs.moneyAlertPrefs).toEqual(moneyAlertPrefs);
+    expect(updateTag).toHaveBeenCalledExactlyOnceWith(`user:${owner}:preferences`);
   });
 });
 

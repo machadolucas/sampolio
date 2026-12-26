@@ -2,15 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addMonths, getCurrentYearMonth } from '@/lib/projection';
 import { createMockAccount, createMockInvestment, createMockSnapshot } from '@/test/mocks';
 import type { CheckInEntry } from '@/types';
-import { getCheckInEntities, getCheckInExpected, saveMonthlyCheckIn } from './check-in';
+import { getCheckInEntities, getCheckInExpected, getCheckInReminderStatus, saveMonthlyCheckIn } from './check-in';
 
 const h = vi.hoisted(() => ({
   auth: vi.fn(), accounts: vi.fn(), wealth: vi.fn(), snapshots: vi.fn(), project: vi.fn(),
+  prefs: vi.fn(), completedSession: vi.fn(),
   save: vi.fn(), tag: vi.fn(), Conflict: class CheckInConflictError extends Error {},
 }));
 vi.mock('@/lib/auth', () => ({ auth: h.auth }));
 vi.mock('@/lib/db/cached', () => ({
   cachedGetAccounts: h.accounts, cachedGetWealthData: h.wealth, cachedGetBalanceSnapshots: h.snapshots,
+  cachedGetUserPreferences: h.prefs, cachedGetLatestCompletedSession: h.completedSession,
 }));
 vi.mock('@/lib/account-projection', () => ({ computeAccountProjection: h.project }));
 vi.mock('@/lib/db/reconciliation', () => ({ saveMonthlyCheckIn: h.save, CheckInConflictError: h.Conflict }));
@@ -31,6 +33,58 @@ beforeEach(() => {
   h.snapshots.mockResolvedValue([]);
 });
 afterEach(() => vi.restoreAllMocks());
+
+describe('device check-in reminder status', () => {
+  it('authenticates and validates the expected user and month before reading data', async () => {
+    h.auth.mockResolvedValueOnce(null);
+    expect(await getCheckInReminderStatus('', 'invalid')).toEqual({ success: false, error: 'Unauthorized' });
+    expect(await getCheckInReminderStatus('sam', month)).toEqual({ success: false, error: 'Unauthorized' });
+    expect(await getCheckInReminderStatus('', month)).toEqual({ success: false, error: 'Invalid request' });
+    expect(await getCheckInReminderStatus('alex', '2026-13')).toEqual({ success: false, error: 'Invalid request' });
+    expect(h.prefs).not.toHaveBeenCalled();
+    expect(h.completedSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {},
+    { checkInNotificationsEnabled: false },
+    { checkInNotificationsEnabled: true, checkInRemindersEnabled: false },
+  ])('skips the session read when device reminders are disabled (%j)', async (prefs) => {
+    h.prefs.mockResolvedValue(prefs);
+    expect(await getCheckInReminderStatus('alex', month)).toEqual({ success: true, data: { due: false } });
+    expect(h.prefs).toHaveBeenCalledExactlyOnceWith('alex');
+    expect(h.completedSession).not.toHaveBeenCalled();
+  });
+
+  it('skips reads for a device month the server cannot save yet', async () => {
+    expect(await getCheckInReminderStatus('alex', addMonths(month, 1))).toEqual({ success: true, data: { due: false } });
+    expect(h.prefs).not.toHaveBeenCalled();
+    expect(h.completedSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { completedMonth: null, due: true },
+    { completedMonth: addMonths(month, -2), due: true },
+    { completedMonth: addMonths(month, -1), due: false },
+    { completedMonth: month, due: false },
+  ])('returns only due status for the device month with completion $completedMonth', async ({ completedMonth, due }) => {
+    h.prefs.mockResolvedValue({ checkInNotificationsEnabled: true });
+    h.completedSession.mockResolvedValue(completedMonth ? { id: 'private-session', yearMonth: completedMonth } : null);
+    expect(await getCheckInReminderStatus('alex', addMonths(month, -1))).toEqual({ success: true, data: { due } });
+    expect(h.completedSession).toHaveBeenCalledExactlyOnceWith('alex');
+  });
+
+  it('fails closed without exposing read errors', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    h.prefs.mockRejectedValueOnce(new Error('Private preference read failure'));
+    expect(await getCheckInReminderStatus('alex', month)).toEqual({ success: false, error: 'Failed to load check-in reminder status' });
+    expect(h.completedSession).not.toHaveBeenCalled();
+
+    h.prefs.mockResolvedValue({ checkInNotificationsEnabled: true });
+    h.completedSession.mockRejectedValue(new Error('Private session read failure'));
+    expect(await getCheckInReminderStatus('alex', month)).toEqual({ success: false, error: 'Failed to load check-in reminder status' });
+  });
+});
 
 describe('monthly check-in actions', () => {
   it('authenticates before reading or writing', async () => {

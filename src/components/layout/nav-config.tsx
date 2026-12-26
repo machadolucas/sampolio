@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
+import { dismissCheckInNotifications } from '@/lib/checkin-notifications';
 import { cancelConfirmations } from '@/components/ui/confirmation';
 import { authClient, useSession } from '@/lib/auth-client';
 import type { MenuItem } from '@/components/ui/menu';
@@ -232,6 +233,7 @@ export function useUserMenuItems(onNavigate?: () => void): MenuItem[] {
       icon: <MdLogout />,
       command: async () => {
         cancelConfirmations();
+        dismissCheckInNotifications('signout');
         await authClient.signOut();
         router.push('/auth/signin');
         router.refresh();

@@ -5,7 +5,11 @@
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { computeAccountProjection } from '@/lib/account-projection';
-import { cachedGetAccounts, cachedGetBalanceSnapshots, cachedGetWealthData } from '@/lib/db/cached';
+import { isCheckInDue } from '@/lib/checkin-utils';
+import {
+  cachedGetAccounts, cachedGetBalanceSnapshots, cachedGetLatestCompletedSession,
+  cachedGetUserPreferences, cachedGetWealthData,
+} from '@/lib/db/cached';
 import {
   expectedCashBalance, expectedDebtState, expectedInvestmentBalance, expectedReceivableBalance,
 } from '@/lib/reconcile-prefill';
@@ -16,6 +20,33 @@ import { latestSnapshotsByEntity, snapshotEntityKey } from '@/lib/latest-snapsho
 import { getCurrentYearMonth } from '@/lib/projection';
 import { idSchema, yearMonthSchema } from '@/lib/schemas/id.schema';
 import type { ApiResponse, BalanceSnapshot, CheckInEntry, Debt, FinancialAccount, InvestmentAccount, Receivable, YearMonth } from '@/types';
+
+/** Whether the opted-in device should notify for its current month. */
+export async function getCheckInReminderStatus(
+  expectedUserId: string,
+  month: YearMonth,
+): Promise<ApiResponse<{ due: boolean }>> {
+  try {
+    const userId = (await auth())?.user?.id;
+    if (!userId) return { success: false, error: 'Unauthorized' };
+    if (!idSchema.safeParse(expectedUserId).success || !yearMonthSchema.safeParse(month).success) {
+      return { success: false, error: 'Invalid request' };
+    }
+    if (expectedUserId !== userId) return { success: false, error: 'Unauthorized' };
+    // At a time-zone boundary the device can enter a month before the server allows saving it.
+    if (month > getCurrentYearMonth()) return { success: true, data: { due: false } };
+
+    const prefs = await cachedGetUserPreferences(userId);
+    if (prefs.checkInNotificationsEnabled !== true || prefs.checkInRemindersEnabled === false) {
+      return { success: true, data: { due: false } };
+    }
+    const completed = await cachedGetLatestCompletedSession(userId);
+    return { success: true, data: { due: isCheckInDue(true, completed?.yearMonth ?? null, month) } };
+  } catch (error) {
+    console.error('Get check-in reminder status error:', error);
+    return { success: false, error: 'Failed to load check-in reminder status' };
+  }
+}
 
 export interface CheckInEntities {
   accounts: FinancialAccount[];

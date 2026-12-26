@@ -11,6 +11,7 @@ import { Tag } from '@/components/ui/tag';
 import { Message } from '@/components/ui/message';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { MdAdd, MdDelete, MdEdit, MdFingerprint, MdLogin } from 'react-icons/md';
+import { dismissCheckInNotifications } from '@/lib/checkin-notifications';
 import { cancelConfirmations } from '@/components/ui/confirmation';
 import { authClient } from '@/lib/auth-client';
 import { ACCOUNT_SETTINGS_PATH, PASSKEY_REAUTH_REQUIRED } from '@/lib/auth/constants';
@@ -97,6 +98,7 @@ export const PasskeysPanel: FC<PasskeysPanelProps> = () => {
 
     const handleSignInAgain = async () => {
         cancelConfirmations();
+        dismissCheckInNotifications('signout');
         await authClient.signOut();
         router.push(`/auth/signin?callbackUrl=${encodeURIComponent(ACCOUNT_SETTINGS_PATH)}`);
     };

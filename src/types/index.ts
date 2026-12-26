@@ -92,12 +92,11 @@ export interface UserPreferences {
   removedDefaultCategories?: string[]; // built-in categories the user has removed
   taxDefaults?: TaxDefaults;
   defaultSplitGroupId?: string; // pre-selected group for the fast "add shared expense" flow
-  // Show the "time to check in" reminder banner on Overview. Default true
+  // Show the "time to check in" reminder banner on Home and Overview. Default true
   // (undefined ⇒ enabled); bank-synced users may prefer it off.
   checkInRemindersEnabled?: boolean;
-  // Also fire a local PWA notification on this device when the monthly
-  // check-in is due. Opt-in (undefined ⇒ disabled); requires the browser's
-  // Notification permission and only applies while reminders are enabled.
+  // Account-wide opt-in for local monthly reminders. Each browser needs its
+  // own permission. Only applies while reminders are enabled.
   checkInNotificationsEnabled?: boolean;
   // Per-event opt-out for the split-activity push notifications delivered via
   // the Home Assistant webhook (see src/lib/split-notify.ts). Opt-OUT

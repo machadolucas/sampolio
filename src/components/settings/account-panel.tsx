@@ -2,6 +2,7 @@
 import { TriangleAlert as UiWarningIcon } from 'lucide-react';
 
 import { useState, useId } from 'react';
+import { dismissCheckInNotifications } from '@/lib/checkin-notifications';
 import { cancelConfirmations } from '@/components/ui/confirmation';
 import { authClient, useSession } from '@/lib/auth-client';
 import { useRouter } from 'next/navigation';
@@ -194,6 +195,7 @@ export function AccountPanel({ isDark }: AccountPanelProps) {
           if (result.success) {
             toast.success('Account deleted', 'Signing you out…');
             cancelConfirmations();
+            dismissCheckInNotifications('signout');
             await authClient.signOut();
             router.push('/auth/signin');
             router.refresh();

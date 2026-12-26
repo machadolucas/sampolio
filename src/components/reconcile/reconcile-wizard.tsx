@@ -23,6 +23,7 @@ import { getCheckInEntities, getCheckInExpected, saveMonthlyCheckIn, type CheckI
 import { isYearMonth } from '@/lib/safe-id';
 import { snapshotEntityKey } from '@/lib/latest-snapshots';
 import { useAppContext } from '@/components/layout/app-layout';
+import { dismissCheckInNotifications } from '@/lib/checkin-notifications';
 import { notifyDataChanged } from '@/lib/hooks/use-data-refresh';
 import type { CheckInEntry, EntityType, Currency } from '@/types';
 
@@ -242,7 +243,10 @@ function CheckInForm({
         setError('');
         const result = await saveMonthlyCheckIn(draftMonth, entries).catch(() => null);
         busy.current = false;
-        if (result?.success) notifyDataChanged();
+        if (result?.success) {
+            if (draftMonth === getCurrentYearMonth()) dismissCheckInNotifications('completed');
+            notifyDataChanged();
+        }
         if (ticket !== request.current) return;
         setIsSaving(false);
         if (!result?.success) {

@@ -1160,14 +1160,21 @@ current-vs-modified delta view on top, plus:
   TTL, always-graceful failure) and prefills the Euribor dialog's rate while the
   field still holds its opening default, with a "Prefilled from ECB Data Portal —
   confirm before saving" note. Never auto-applies.
-- **Check-in notification** (opt-in): `UserPreferences.checkInNotificationsEnabled`
-  (Settings → General → Reminders, "Also notify on this device"; requests
-  Notification permission on enable). `CheckinNotifier`
-  (`src/components/providers/checkin-notifier.tsx`, mounted in AppLayout) shows one
-  local notification per month (`sampolio-checkin-notified-YYYY-MM` in
-  localStorage) via the service worker when the check-in is due (`isCheckInDue`,
-  `src/lib/checkin-utils.ts` — shared with the Overview banner); `public/sw.js`
-  has a `notificationclick` handler opening `/overview`. No push service.
+- **Browser check-in notifications** use the account opt-in
+  `UserPreferences.checkInNotificationsEnabled` and separate browser permission.
+  `CheckinNotifier` in `AppLayout` checks on open and foreground return.
+  `getCheckInReminderStatus` verifies the account and returns only whether the
+  browser month is due, using `isCheckInDue` from `src/lib/checkin-utils.ts`.
+  Months ahead of the server must wait until check-in can save them.
+  A generic local notification omits dates and amounts. Delivery uses the service
+  worker or, without worker support, the browser Notification constructor.
+  `sampolio-checkin-notified:<userId>` in localStorage records the delivered
+  month. An existing browser-wide `sampolio-checkin-notified-YYYY-MM` marker
+  still covers its own month. Web Locks serialize simultaneous tabs where
+  available. Without storage the notifier skips delivery. Signing out, disabling
+  reminders or saving the current month cancels pending work in the tab.
+  The worker focuses an existing Overview without navigating it, or asks the
+  browser to open `/overview`. There is no background push service.
 - **Budget ↔ split link**: see §Budgets (`linkedSplitGroupId`) — the viewer's share
   of a linked group's expenses in the budget period renders read-only via
   `buildSplitBudgetEntries` (`src/lib/budget-utils.ts`); never persisted, never in

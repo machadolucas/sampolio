@@ -10,6 +10,7 @@ import { getBankConnections } from '@/lib/db/bank-connections';
 import { cachedGetUserPreferences, cachedGetSplitGroupsForUser } from '@/lib/db/cached';
 import { NAVIGATION_PAGE_IDS, MAX_BOTTOM_NAV_TABS } from '@/lib/bottom-nav-prefs';
 import { updateTag } from '@/lib/cache-tags';
+import { idSchema } from '@/lib/schemas/id.schema';
 import { z } from 'zod';
 import type { ApiResponse, UserPreferences, TaxDefaults, DisplayMode, MoneyAlertKind, SplitNotifyEvent } from '@/types';
 
@@ -66,48 +67,40 @@ export async function updateCategories(
 }
 
 export async function updateCheckInReminders(
-  enabled: boolean
-): Promise<ApiResponse<UserPreferences>> {
-  try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: 'Unauthorized' };
-    }
-    const parsed = z.boolean().safeParse(enabled);
-    if (!parsed.success) {
-      return { success: false, error: 'Invalid value' };
-    }
-    const prefs = await dbUpdateUserPreferences(session.user.id, {
-      checkInRemindersEnabled: parsed.data,
-    });
-    updateTag(`user:${session.user.id}:preferences`);
-    return { success: true, data: prefs };
-  } catch (error) {
-    console.error('Update check-in reminders error:', error);
-    return { success: false, error: 'Failed to update check-in reminders' };
-  }
+  enabled: boolean,
+  expectedUserId: string,
+): Promise<ApiResponse<void>> {
+  return updateCheckInPreference('checkInRemindersEnabled', enabled, expectedUserId);
 }
 
 export async function updateCheckInNotifications(
-  enabled: boolean
-): Promise<ApiResponse<UserPreferences>> {
+  enabled: boolean,
+  expectedUserId: string,
+): Promise<ApiResponse<void>> {
+  return updateCheckInPreference('checkInNotificationsEnabled', enabled, expectedUserId);
+}
+
+async function updateCheckInPreference(
+  key: 'checkInRemindersEnabled' | 'checkInNotificationsEnabled',
+  enabled: boolean,
+  expectedUserId: string,
+): Promise<ApiResponse<void>> {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
+    const userId = (await auth())?.user?.id;
+    if (!userId || !idSchema.safeParse(expectedUserId).success || expectedUserId !== userId) {
       return { success: false, error: 'Unauthorized' };
     }
     const parsed = z.boolean().safeParse(enabled);
     if (!parsed.success) {
       return { success: false, error: 'Invalid value' };
     }
-    const prefs = await dbUpdateUserPreferences(session.user.id, {
-      checkInNotificationsEnabled: parsed.data,
-    });
-    updateTag(`user:${session.user.id}:preferences`);
-    return { success: true, data: prefs };
+    await dbUpdateUserPreferences(userId, { [key]: parsed.data });
+    updateTag(`user:${userId}:preferences`);
+    return { success: true };
   } catch (error) {
-    console.error('Update check-in notifications error:', error);
-    return { success: false, error: 'Failed to update check-in notifications' };
+    const label = key === 'checkInRemindersEnabled' ? 'check-in reminders' : 'check-in notifications';
+    console.error(`Update ${label} error:`, error);
+    return { success: false, error: `Failed to update ${label}` };
   }
 }
 

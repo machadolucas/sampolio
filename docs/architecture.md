@@ -111,7 +111,7 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `account.ts` | `changeMyPassword` (Better Auth `changePassword`, revokes other sessions), `listMyPasskeys`, `getAccountDeletionPreflight`, `deleteMyAccount`, `resetMyData`, `updateMyAvatar` (self-service; Settings → Account) |
 | `bank-page.ts` | `getBankPageData`, `getBankLedger` (one account, or `all`) |
 | `cashflow-page.ts` | `getCashflowPage`, `getCashflowItems` |
-| `check-in.ts` | `getCheckInEntities`, `getCheckInExpected`, `saveMonthlyCheckIn` |
+| `check-in.ts` | `getCheckInEntities`, `getCheckInExpected`, `getCheckInReminderStatus`, `saveMonthlyCheckIn` |
 | `onboarding.ts` | `getOnboardingBank` |
 | `recap.ts` | `getRecapData` |
 | `search.ts` | `searchEverything` ([spending.md](spending.md) §3) |
@@ -134,7 +134,7 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `planned.ts` | `getPlannedItems`, `getPlannedItemById`, `createPlannedItem`, `updatePlannedItem`, `deletePlannedItem`, `upsertRecurringItemOccurrenceOverride`, `deleteRecurringItemOccurrenceOverride` |
 | `projection.ts` | `getProjection` (Zod-validated id + filters; logic in `computeAccountProjection`, `src/lib/account-projection.ts`) |
 | `receivables.ts` | `getReceivableDetails`, `getReceivables`, `getReceivableById`, `createReceivable`, `updateReceivable`, `deleteReceivable`, `getRepayments`, `createRepayment`, `deleteRepayment` |
-| `reconciliation.ts` | `getBalanceSnapshots`, `getSnapshotsForEntity`, `getSnapshotsForMonth`, `getLatestSnapshot`, `deleteBalanceSnapshot`, `getAdjustmentsForSnapshot`, `createAdjustment`, `deleteAdjustment`, `getReconciliationSessions`, `getSessionForMonth`, `getLatestCompletedSession`, `updateSessionSnapshots`, `getReconciliationSummary` |
+| `reconciliation.ts` | `getBalanceSnapshots`, `getSnapshotsForEntity`, `getSnapshotsForMonth`, `getLatestSnapshot`, `deleteBalanceSnapshot`, `getAdjustmentsForSnapshot`, `createAdjustment`, `deleteAdjustment`, `getReconciliationSessions`, `getSessionForMonth`, `updateSessionSnapshots`, `getReconciliationSummary` |
 | `recurring.ts` | `getRecurringItems`, `getRecurringItemById`, `createRecurringItem`, `updateRecurringItem`, `deleteRecurringItem` |
 | `salary.ts` | `getSalaryConfigs`, `getSalaryConfigById`, `createSalaryConfig`, `updateSalaryConfig`, `deleteSalaryConfig` |
 | `scenario.ts` | `runScenarioProjection`, `getScenarioItems` |
@@ -437,11 +437,17 @@ Installable PWA: `src/app/manifest.ts` (static manifest, `display: standalone`, 
 `sw.js` strategies: GET + same-origin only; never intercepts `/api/`, `/auth/`, or RSC
 requests; **network-first** for navigations with `public/offline.html` fallback;
 **cache-first** for hashed `/_next/static/*` — storing only successful same-origin responses
-(`res.ok && res.type === 'basic'`, never a 404/5xx from a deploy restart or an opaque/redirected
-one) and trimming the oldest entries beyond `MAX_STATIC_ENTRIES` (300, ~3 builds of chunks)
-after each put; **stale-while-revalidate** for `/icons/*`; everything else
-uncached. The service worker disables itself on `localhost`/`127.0.0.1`.
-`src/test/service-worker.test.ts` runs `sw.js` in a sandbox to pin these rules. `CACHE_VERSION` (currently `'v12'`) must be bumped on
+(`res.ok && res.type === 'basic' && !res.redirected`) and trimming the oldest
+entries beyond `MAX_STATIC_ENTRIES` (300, ~3 builds of chunks) after each put.
+Icons use stale-while-revalidate with the same response checks and `waitUntil`
+covering the background cache write. All lookups use the current cache.
+Activation drops only other numbered
+`sampolio-v` caches. The worker leaves other requests alone and disables fetch
+handling on `localhost` and `127.0.0.1`. Its notification click handler preserves
+open drafts by never navigating an existing client. The browser controls window
+reuse when opening Overview.
+`src/test/service-worker.test.ts` runs `sw.js` in a sandbox to pin these rules.
+`CACHE_VERSION` (currently `'v13'`) must be bumped on
 any deploy that changes cached assets. Responsive/PWA UI rules: root `AGENTS.md`
 and [`src/components/AGENTS.md`](../src/components/AGENTS.md).
 
