@@ -9,8 +9,9 @@ description: >
 
 # Deploy Sampolio to production
 
-Read [the operations runbook](../../../docs/operations.md#6-operations-runbook) and the host’s
-`~/claude/docs/sampolio.md` first. Work in the deployed checkout at `$HOME/sampolio`.
+Read [the operations runbook](../../../docs/operations.md#6-operations-runbook) and the operator's private
+deployment notes first. Locate the host's resource guard and set `HEAVY_JOB` to its
+absolute path. Stop if the guard or the expected deployment configuration is missing. Work in the deployed checkout at `$HOME/sampolio`.
 `scripts/prod-service.sh domain` detects the loaded `com.sampolio.app` domain. In system mode the
 LaunchDaemon reads its private `~/.sampolio/launchd.env` through `launchd-run.sh`. The GUI
 LaunchAgent reads its previously loaded plist. Use the established Node 26 and pinned pnpm.
@@ -37,7 +38,9 @@ tar -czf "$sampolio_archive" -C "$HOME/.sampolio" \
 tar -tzf "$sampolio_archive" >/dev/null
 ```
 
-Check that the archive includes the encrypted snapshot and record its path and size.
+Verify that the snapshot belongs to this run. Check the archive for the snapshot
+and for accidentally included secret files before proceeding. Record its path and size
+privately. A missing database can make the snapshot command a no-op.
 
 ## 2. Run the gates
 
@@ -48,7 +51,8 @@ Run from the selected build checkout with the established Node and pnpm on `PATH
 
 ```sh
 export HEAVY_MIN_DISK_GB=40 HEAVY_ABORT_DISK_GB=40
-"$HOME/claude/scripts/heavy-job.sh" bash -c 'pnpm install --frozen-lockfile && pnpm lint && pnpm test --maxWorkers=2 && NEXT_DIST_DIR=.next-prod pnpm build'
+test -x "$HEAVY_JOB" || exit 1
+"$HEAVY_JOB" bash -c 'pnpm install --frozen-lockfile && pnpm lint && pnpm test --maxWorkers=2 && NEXT_DIST_DIR=.next-prod pnpm build'
 ```
 
 Keep the strict release-age policy. A lockfile mismatch or embargo is a failed gate. Exit 75

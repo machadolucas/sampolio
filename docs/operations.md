@@ -388,7 +388,9 @@ boundary with the development server. Reports, screenshots, auth state and bundl
 measurements remain ignored; never publish real-data fixtures.
 
 All installs in new worktrees, full tests/typechecks, builds, browser tests and deploy
-jobs run serially through `~/claude/scripts/heavy-job.sh`. Set both
+jobs on the production server run serially through the resource guard identified
+in the operator's host instructions. The deployment skill uses `HEAVY_JOB` for its
+absolute path. Set both
 `HEAVY_MIN_DISK_GB=40` and `HEAVY_ABORT_DISK_GB=40`, keep at least 40GB free,
 use Node 26, at most two Vitest workers and one Chromium worker. Exit 75 means stop
 and report. Never run WebKit/WebGL here. The `test:e2e`, `build:synthetic` and
