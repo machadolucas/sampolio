@@ -177,8 +177,7 @@ deploy; deployment is only performed on an explicit deploy request.
 
 After a substantial implementation, update the relevant root, nearest nested,
 and topical docs in the same change. Edit the root `AGENTS.md` directly;
-`CLAUDE.md` imports it for Claude Code. `.github/copilot-instructions.md` links
-to it for Copilot.
+`.github/copilot-instructions.md` links to it for Copilot.
 Do not edit historical docs. Validate links, current-state claims, and size
 limits before handoff. Claude-specific preview commands have a tool-neutral
 equivalent: use the configured preview launcher or run the same Next dev

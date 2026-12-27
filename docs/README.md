@@ -6,7 +6,7 @@ no changelogs, no history. If a doc and the code disagree, the doc is a defect:
 fix it in the same change (see the root [`AGENTS.md`](../AGENTS.md)
 §Documentation Discipline).
 
-**Division of labor**: the root `AGENTS.md` (imported from `CLAUDE.md` and linked as
+**Division of labor**: the root `AGENTS.md` (linked as
 `.github/copilot-instructions.md`) holds the working conventions and hard
 invariants and is loaded into every AI session; the six per-directory
 `AGENTS.md` files cover their areas; `docs/` holds the long-form mechanics.

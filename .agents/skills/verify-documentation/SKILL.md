@@ -15,7 +15,7 @@ behavior usually need no doc edits. Report that result only after checking the r
 ## Pick the source of truth
 
 - Root [`AGENTS.md`](../../../AGENTS.md) holds cross-cutting rules and the doc map. Edit it directly.
-  `CLAUDE.md` imports it and `.github/copilot-instructions.md` links to it.
+  `.github/copilot-instructions.md` links to it for Copilot.
 - The nearest `src/**/AGENTS.md` documents the local entry points, behavior, and test contracts.
   Discover the tracked set with `git ls-files 'src/**/AGENTS.md'` from the repository root.
 - [`docs/README.md`](../../../docs/README.md) indexes long-form references. Use the existing
