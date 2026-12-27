@@ -12,7 +12,7 @@ system picture in [architecture.md](architecture.md).
 ### Shared-entity model & access control
 
 A `SplitGroup` is a shared, multi-user entity (like `SharedMortgage`). Storage
-(`src/lib/db/split-groups.ts`; tables in [`src/lib/db/AGENTS.md`](../src/lib/db/AGENTS.md)):
+(`src/lib/db/split-groups.ts`; tables in [the storage reference](storage-reference.md#finance-tables-sqliteschemafinancets)):
 
 ```
 split_group               # group meta + members + recurrence rules

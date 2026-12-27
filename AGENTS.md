@@ -42,6 +42,8 @@ SQLite DB (`src/lib/db/sqlite/`). Enable Banking is optional, read-only, and doc
 
 Long-form references:
 
+- [Component inventory](docs/component-reference.md) and [storage reference](docs/storage-reference.md).
+
 - [`docs/architecture.md`](docs/architecture.md): routes, actions, storage,
   encryption, cache tags, auth (Better Auth, passkeys, SQLCipher), proxy, PWA,
   testing, and tooling.

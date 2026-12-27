@@ -224,7 +224,7 @@ Runs for the current consent are appended to the **audit log** (`appendBankSyncR
 
 ## 8. Data model & storage
 
-All rows are per-user (`userId` key) JSON documents in the SQLCipher DB (table map in [`src/lib/db/AGENTS.md`](../src/lib/db/AGENTS.md)):
+All rows are per-user (`userId` key) JSON documents in the SQLCipher DB (table map in [the storage reference](storage-reference.md#finance-tables-sqliteschemafinancets)):
 
 | Table | Contents | DB module |
 |---|---|---|

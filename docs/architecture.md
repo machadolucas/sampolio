@@ -126,7 +126,7 @@ them to `AppLayout`, which fetches them itself only when that failed.
 | `dashboard-data.ts` | `getOverviewData`, `getHomeData`, `getGoalsPageData` — page-level aggregate **reads** (auth once, Zod-validated empty args, parallel server-side fan-out over cached readers, one `ApiResponse`; no cache tags of their own) — see [`src/lib/actions/AGENTS.md`](../src/lib/actions/AGENTS.md) |
 | `budgets.ts` | `getBudgets`, `getBudgetById`, `createBudget`, `updateBudget`, `deleteBudget`, `confirmBudget`, `unconfirmBudget`, `addBudgetLine`, `updateBudgetLine`, `deleteBudgetLine`, `addBudgetFundingSource`, `updateBudgetFundingSource`, `deleteBudgetFundingSource`, `addBudgetExpenseEntry`, `addTransactionToBudget`, `updateBudgetExpenseEntry`, `deleteBudgetExpenseEntry` |
 | `debts.ts` | `getDebtDetails`, `getDebtById`, `createDebt`, `updateDebt`, `deleteDebt`, `setReferenceRate`, `deleteReferenceRate`, `createExtraPayment`, `deleteExtraPayment` |
-| `data-transfer.ts` | `exportUserData`, `importUserData` (Settings personal JSON, `EXPORT_VERSION` 3). The [Settings guide](../src/app/(dashboard)/settings/AGENTS.md) covers restore scope. The [DB guide](../src/lib/db/AGENTS.md) covers atomic reconciliation conflict checks. |
+| `data-transfer.ts` | `exportUserData`, `importUserData` (Settings personal JSON, `EXPORT_VERSION` 3). The [Settings guide](../src/app/(dashboard)/settings/AGENTS.md) covers restore scope. The [storage reference](storage-reference.md#data-directory-structure) covers atomic reconciliation conflict checks. |
 | `euribor.ts` | `fetchCurrentEuribor12m` (ECB Data Portal fetch, in-memory TTL cache, graceful failure; prefills the mortgage rate-update dialog) |
 | `goals.ts` | `getGoals`, `getGoalById`, `createGoal`, `updateGoal`, `deleteGoal`, `addToGoal`, `recordGoalMilestone` |
 | `investments.ts` | `getInvestmentDetails`, `getInvestmentAccountById`, `createInvestmentAccount`, `updateInvestmentAccount`, `deleteInvestmentAccount`, `createContribution`, `updateContribution`, `deleteContribution` |
@@ -159,7 +159,7 @@ concrete module path (e.g. `import { getBankConnections } from '@/lib/actions/ba
 Each entity has a module in `src/lib/db/` (no barrel — import the concrete module) that reads
 and writes JSON document rows in the SQLCipher DB through `src/lib/db/sqlite/docs.ts`. The
 table map (each table, its keys and the file it replaced), the module pattern and the limits
-live in [`src/lib/db/AGENTS.md`](../src/lib/db/AGENTS.md). `src/lib/db/users.ts` and
+live in the [storage reference](storage-reference.md). `src/lib/db/users.ts` and
 `passkeys.ts` wrap the Better Auth tables.
 Root is `getDataDir()` = `$DATA_DIR` or `<cwd>/data`:
 
@@ -654,7 +654,7 @@ Lint: flat config `eslint.config.mjs` = `eslint-config-next/core-web-vitals` +
 
 ## 17. Shared UI implementation rules
 
-The component inventory is in [`src/components/AGENTS.md`](../src/components/AGENTS.md).
+See the [component reference](component-reference.md) for the inventory.
 This section owns cross-cutting UI behavior; display-mode and money-masking details
 live in [`features.md`](features.md#10-demo-mode-ui-only-money-masking).
 
