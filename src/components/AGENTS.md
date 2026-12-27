@@ -46,7 +46,7 @@ Entity create/edit forms:
 - `cashflow-item-modal.tsx` — Unified modal for income/expense items (RHF + `zodResolver(cashflowItemSchema)`, `src/lib/schemas/cashflow-item.schema.ts`). Handles recurring, one-off (incl. reimbursement tracking: expect-reimbursement checkbox + expected month + pending/received status on edit), salary, and Gross income (taxed income: salary-tax-settings toggle or custom rates, live net preview, skip-occurrence chips) types; its list view is two sections — Regular items (monthly-equivalent summary cards + "≈ / month" column) and One-time items (upcoming strip + month-sorted table). Largest and most complex modal. `CashflowItemModal` binds edits to the account that loaded the item. Existing unavailable card assignments stay visible and can be cleared. A new unavailable prefill requires an explicit payment choice.
 - `occurrence-form.tsx` — One month of a repeating item (another amount, or skipped), shown inside `cashflow-item-modal.tsx` when it is opened from a month: "Every time / Only March 2027".
 - `users-modal.tsx` — Admin user management (incl. a Passkeys count column and a per-user **Remove passkeys** action in the edit dialog)
-- `index.ts` — Barrel exports for all modals
+- `index.ts` — Modal exports. Import `charts/` modules directly to preserve lazy loading.
 
 `ui/entity-modal-router.tsx` passes `createOnly` to `ui/entity-list-drawer.tsx` for direct Add actions. These open the form without a list read and return to the opener. Manage and balance tiles open the list. The forms share `useEntitySave` to handle pending writes, retries and feedback.
 
@@ -163,6 +163,10 @@ foreground checks only for accounts with reminders and browser notifications
 enabled. Sign-out handlers call `dismissCheckInNotifications` before signing out.
 
 ### Form Pattern
+
+Preserve dirty drafts across data refresh and display-mode changes. Bind a form to the record and
+account it loaded, and use the owning action’s current review fields when a financial write requires
+confirmation.
 All forms use React Hook Form with Zod validation:
 ```tsx
 const { register, handleSubmit, formState: { errors } } = useForm<FormData>({

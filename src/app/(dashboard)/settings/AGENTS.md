@@ -4,7 +4,7 @@ User preferences, banking, and administration panel.
 
 ## Key File
 
-`page.tsx` — The shared Base UI **TabView**. Tabs (`tabKeys`): `general`, `finance`, `banking`, `data` (hidden in Simple display mode), `admin` (admin users only, also hidden in Simple mode), `account` (visible in BOTH modes — account safety is never gated behind Advanced), `about`. The active tab is **deep-linkable** via `?tab=<key>` (e.g. `/settings?tab=banking`) — a controlled `activeIndex` reads the query param on load and updates the URL on tab change. Other pages link straight to a tab (e.g. the Overview reconnect banner → `/settings?tab=banking`).
+`page.tsx` — The shared Base UI **TabView**. Tabs (`tabKeys`): `general`, `finance`, `banking`, `data` (hidden in Simple display mode), `admin` (admin users only, also hidden in Simple mode), `account` (visible in BOTH modes — account safety is never gated behind Advanced), `about`. A tab unavailable in the current mode or role falls back to General. The active tab is **deep-linkable** via `?tab=<key>` (e.g. `/settings?tab=banking`) — a controlled `activeIndex` reads the query param on load and updates the URL on tab change. Other pages link straight to a tab (e.g. the Overview reconnect banner → `/settings?tab=banking`).
 
 The title uses `PageHeader`; tab selection and preference groups use shared inset
 control materials while each settings form stays on a filled card (component contracts
@@ -74,5 +74,7 @@ Renders `AccountPanel` (`src/components/settings/account-panel.tsx`, dynamic-imp
 ## Feedback
 
 Transient save results use the global `useToast()`. The import receipt,
-cleanup preview and errors also appear inline. A successful cleanup uses
-the shared Undo toast.
+cleanup preview and errors also appear inline. A successful cleanup uses the shared Undo toast.
+For destructive flows, cover lost responses and account changes with the focused tests under
+`src/components/settings/`. Use `e2e/account-reset.spec.ts` and `e2e/account-deletion.spec.ts`
+only with the synthetic browser harness.

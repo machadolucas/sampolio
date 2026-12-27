@@ -34,8 +34,13 @@ SQLite DB (`src/lib/db/sqlite/`). Enable Banking is optional, read-only, and doc
 
 ## Where to look
 
-Read the nearest nested `AGENTS.md` for `src/app/**`, `src/components`,
-`src/lib/actions`, or `src/lib/db`. Long-form mechanics live here:
+- Product surfaces: [Cashflow](src/app/(dashboard)/cashflow/AGENTS.md),
+  [Overview](src/app/(dashboard)/overview/AGENTS.md), and
+  [Settings](src/app/(dashboard)/settings/AGENTS.md).
+- Shared layers: [components](src/components/AGENTS.md),
+  [server actions](src/lib/actions/AGENTS.md), and [encrypted storage](src/lib/db/AGENTS.md).
+
+Long-form references:
 
 - [`docs/architecture.md`](docs/architecture.md): routes, actions, storage,
   encryption, cache tags, auth (Better Auth, passkeys, SQLCipher), proxy, PWA,
@@ -135,8 +140,9 @@ balance carrying its stored `monthStartBalance`). Monthly check-in saves all
 confirmed rows and completion in one transaction. Settings cleanup preserves all
 check-in history. An override replaces one occurrence. Card-paid expenses
 enter the bill once. Their expected reimbursements remain cash income.
-Injected mortgage/budget/card/goal/trip lines are
-read-only. What If uses the same inputs. Only explicitly confirmed individual changes enter the plan.
+Injected mortgage, budget, card, goal, and trip lines are read-only. What If uses the same
+projection inputs. Each confirmed application checks the reviewed account, currency, month,
+and target revision before changing the plan. Retried additions reuse the reviewed change ID.
 
 Split receipt and recurring rule edits preserve the saved allocation unless explicitly changed. Review historical charges and removals before saving a rule. Keep Split reports, wealth and goal funding pools separate by currency. Never infer who paid from net balances.
 Shared mortgage, Budgets, Goals, Trips, Split, avatars, and self-service have
@@ -147,13 +153,18 @@ the nested action/component/DB guides. Do not duplicate their mechanics here.
 
 Known limitations include action-level read-then-write races, no cross-currency conversion,
 Finnish locale, bounded bank retrospective depth, bank-specific transaction
-gaps, in-memory cookie-based rate limiting and login lockout, plaintext avatar
+gaps, per-process proxy and action rate limits and login lockout, plaintext avatar
 files excluded from personal JSON backups, and local-only real-data parity.
 JSON exports contain unmasked financial records even in Demo mode. Keep the root
 limitations and [`docs/known-gaps.md`](docs/known-gaps.md) honest.
 
-Commands: `pnpm dev` (preview port 4999), `pnpm build`, `pnpm lint`,
-`pnpm test`, `pnpm test:watch`, `pnpm test:coverage`. Source the preview
+Use Node 26 from `.nvmrc` and the `packageManager` version in `package.json`. Run `pnpm lint`
+and `pnpm exec vitest run <path>` for focused checks. Use `pnpm dev` for preview on 4999
+and [the synthetic fixture workflow](docs/operations.md#synthetic-acceptance-and-host-limits)
+for browser and production-build checks. The browser scripts already wrap the host heavy-job
+script. On the production host wrap other heavy commands and stop on exit 75.
+
+Source the preview
 environment from its configured dot-files; never point development at the
 production port 3999 or live data. To test real records, copy the live data
 one way into the gitignored repo `./data`, inject its secrets through the
@@ -166,7 +177,8 @@ deploy; deployment is only performed on an explicit deploy request.
 
 After a substantial implementation, update the relevant root, nearest nested,
 and topical docs in the same change. Edit the root `AGENTS.md` directly;
-`CLAUDE.md` and `.github/copilot-instructions.md` are compatibility symlinks.
+`CLAUDE.md` imports it for Claude Code. `.github/copilot-instructions.md` links
+to it for Copilot.
 Do not edit historical docs. Validate links, current-state claims, and size
 limits before handoff. Claude-specific preview commands have a tool-neutral
 equivalent: use the configured preview launcher or run the same Next dev
@@ -178,8 +190,9 @@ minor for a feature or noticeable behavior change, major for a data-model or
 storage-format change. Docs-only or config-only sessions do not bump it. This single-maintainer
 repo commits directly to `main`; do not open PRs unless explicitly requested.
 
-`.agents/skills` is the canonical skill location for both agents; keep
-compatibility aliases intact. Read a selected `SKILL.md` fully before acting.
+[Verify documentation](.agents/skills/verify-documentation/SKILL.md) and
+[deploy to production](.agents/skills/deploy-prod/SKILL.md) live under `.agents/skills`,
+with Claude Code aliases under `.claude/skills`. Read a selected skill fully before acting.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

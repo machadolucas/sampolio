@@ -76,9 +76,10 @@ Full monthly data table with columns: Month, Income, Expenses, Net Change, Balan
 
 ### Edit Workflows
 
-**Edit Choice Dialog**: When clicking a recurring item, asks whether to edit:
-- "This occurrence only" — creates an occurrence override (PlannedItem with `isRecurringOverride: true`)
-- "Entire series" — edits the RecurringItem itself; a salary's linked "Salary:" recurring item opens the salary config instead (`resolveSeriesEditTarget`, `src/lib/cashflow-edit-target.ts` — the modal's list shows salaries, not their linked recurring items)
+`handleEditItem` opens the owning form directly and passes the selected month. The form’s
+**Every time / Only {month}** control chooses between a series edit and an occurrence override
+(`isRecurringOverride`). `resolveSeriesEditTarget` maps a linked salary row to its salary config.
+`lineHref` handles read-only sources before the modal router.
 
 `useUrlParam` reads `?account=<id>` only among active accounts. View month details on Overview supplies its currency’s first account. Switching accounts keeps the month and drops the account parameter at the default. Every `openDrawer` from this page passes `accountId` (the page's own account picker), which `EntityModalRouter` prefers over AppLayout's `selectedAccountId`. If an edit target isn't found once the modal's list has loaded, the modal toasts "Item not found" and closes rather than staying invisibly open.
 
@@ -119,6 +120,8 @@ The injected lines deep-link to `/mortgage`, `/budgets/{id}`, `/bank`, `/goals`,
 - `CashflowItem` — Individual income/expense item in a month
 - `ProjectionLineItem` — Line item in a projection with source tracking (`source`: `'bank-actual'` = a real-transaction retrospective line; `'mortgage-payment'`/`'budget'`/`'credit-card'`/`'goal'`/`'trip'` = injected lines; `remainingAmount`/`isPaid`/`matchedTxId` are set only on an actualized month's lines — `amount` always stays the planned/effective amount, `isPaid` means exact-matched to a booked transaction, `remainingAmount < amount` with `isPaid` false means a category-gap-blended partial)
 
-## Known Issues
+## Focused verification
 
-_No known issues at this time._
+Use `page.test.tsx` for account switching, loading, and failures. Check `cashflow-item-modal.test.tsx`
+for the form and edit routing. For engine changes, pair these with the projection and retrospective
+cases in [the engine reference](../../../../docs/projections-and-reconciliation.md).

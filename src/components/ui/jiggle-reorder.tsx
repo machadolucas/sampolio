@@ -602,7 +602,7 @@ export function useJiggleReorder(opts: JiggleReorderOptions): UseJiggleReorderRe
  * Floating "Drag to reorder … Done" bar shown while jiggle mode is active.
  * Renders nothing when inactive. The `animate-fade-in` entrance sits on the
  * INNER pill (never on the translated outer wrapper — a filled/transformed
- * entrance on a translated element is a CLAUDE.md motion no-no).
+ * entrance on a translated element is forbidden by the AGENTS.md motion rules).
  */
 export function JiggleModeBar({
   jiggling,

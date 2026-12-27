@@ -14,7 +14,7 @@ assertInsideDataDir(targetPath: string, opts?): string       // resolved path mu
 ensureDir(dir: string): Promise<void>
 ```
 
-`ENCRYPTION_KEY` is the app's one secret (64-char hex); `sqlite/key.ts` derives the SQLCipher key from it, and key rotation is `scripts/rotate-encryption-key.mjs` (`docs/operations.md` §8). Ids reach this layer straight from action arguments and import payloads: every DB module passes each id through `assertSafeId` (split months through `assertChunkMonth`) before it becomes a row key, so a malformed id throws `UnsafePathError`; `getUserDir`/`ensureDir` keep the path checks. Actions validate the same patterns first (`idSchema` / `yearMonthSchema` / `chunkMonthSchema` in `src/lib/schemas/id.schema.ts`, `isSafeId` in `src/lib/safe-id.ts`) so callers normally see a clean validation error. Tests: `path-guard.test.ts`, `encryption.test.ts`.
+`ENCRYPTION_KEY` is the 64-character hex encryption secret, distinct from `AUTH_SECRET`; `sqlite/key.ts` derives the SQLCipher key from it, and key rotation is `scripts/rotate-encryption-key.mjs` (`docs/operations.md` §8). Ids reach this layer straight from action arguments and import payloads: every DB module passes each id through `assertSafeId` (split months through `assertChunkMonth`) before it becomes a row key, so a malformed id throws `UnsafePathError`; `getUserDir`/`ensureDir` keep the path checks. Actions validate the same patterns first (`idSchema` / `yearMonthSchema` / `chunkMonthSchema` in `src/lib/schemas/id.schema.ts`, `isSafeId` in `src/lib/safe-id.ts`) so callers normally see a clean validation error. Tests: `path-guard.test.ts`, `encryption.test.ts`.
 
 ## SQLCipher database (`sqlite/`)
 
@@ -73,9 +73,11 @@ one-off and recurring clears fields from the old schedule before applying the pa
 
 ### Adding an entity table (the pattern)
 
-1. Add the table to `sqlite/schema/finance.ts` (`userId` + keys + `data`, `seq` if order matters; add it to `USER_SCOPED_TABLES` / `FINANCE_TABLES` and, if user-owned, a `USER_DATA_GROUPS` group), run `pnpm db:generate --name <change>`, read the SQL (additive only), commit `drizzle/`. drizzle-kit only generates — it cannot open the keyed DB.
+1. Add the table to `sqlite/schema/finance.ts` (`userId` + keys + `data`, `seq` if order matters; include it in `FINANCE_TABLES` and, for personal records, in `USER_SCOPED_TABLES` and the applicable `USER_DATA_GROUPS` group), run `pnpm db:generate --name <change>`, read the SQL (additive only), commit `drizzle/`. drizzle-kit only generates — it cannot open the keyed DB.
 2. Write `src/lib/db/<entity>.ts` with `sqlite/docs.ts` helpers, `uuid` v4 ids, ISO-string dates, `assertSafeId` on every id, and every read-modify-write inside `inTx`. `cached.ts` wraps the reads with the entity's tags.
-3. Tests on a temp encrypted DB (`useTempDataDir` from `src/test/temp-data-dir.ts`).
+3. Test on a temp encrypted DB (`useTempDataDir` from `src/test/temp-data-dir.ts`). Cover export,
+   Replace, and account deletion for new personal tables. A new ordered table needs a round-trip
+   case that exercises its `seq` order.
 
 ## Data Directory Structure
 

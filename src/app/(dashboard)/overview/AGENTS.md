@@ -14,8 +14,9 @@ Shared material contracts live in `src/components/AGENTS.md`.
 
 ### Currency
 `getWealthCurrencies` finds the available currencies. When there are several, the
-header picker selects one for `buildOverviewSnapshot`. Switching reuses the loaded
-data. History, forecasts and current balances use the same currency. An account-free
+header picker selects one for `buildOverviewSnapshot`. Switching reuses the loaded data and its `asOf` date. `selectWealthCurrency` filters the input
+before `assembleWealthProjection`, so history, forecast, and current balances share one currency.
+If switching or refreshing fails, keep the full last successful snapshot, including its currency. An account-free
 Split position can stand alone, with the other tiles behind “See all balances”.
 The account and currency beside “View month details” identify the Cashflow target
 even without bank history. Euribor reminders cover all mortgages.
@@ -109,6 +110,12 @@ When a bank connection's consent is approaching expiry (`getBankConnectionsNeedi
 3. On failure an error `AlertBanner` with **Retry** appears. After an earlier success the last good numbers stay on screen ("Showing the balances from the last successful load"); on a first-load failure the page renders only the heading and the banner — never totals computed from missing data. A failed wealth part names itself (`WealthInputError.part`, e.g. "Couldn't load your shared mortgages").
 4. User interactions (create/edit) happen via modals/drawers that call server actions. The entity drawer refreshes through `appContext.refreshData` → `notifyDataChanged()`, which refetches AppLayout's shared account list and the page's `fetchData` (subscribed with `useDataRefresh`).
 5. `NetWorthChart`, `WealthChart` and `EntityListDrawer` are `next/dynamic` (client-only); the drawer mounts on first open.
+
+## Focused verification
+
+Use `src/lib/overview-hero.test.ts` for summary arithmetic, `wealth-distribution.test.tsx` for the
+allocation component, and `e2e/wealth-currencies.spec.ts` in the synthetic browser harness for
+switching denominations and keeping the page coherent after refresh.
 
 ## Dependencies
 
