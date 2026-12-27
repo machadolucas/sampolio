@@ -106,6 +106,9 @@ them to `AppLayout`, which fetches them itself only when that failed.
 
 ## 5. Server-action inventory (`src/lib/actions/`)
 
+For behavior and side effects, see the [action reference](action-reference.md).
+Use the [action guide](../src/lib/actions/AGENTS.md) when adding or changing an entry point.
+
 | Module | Exported actions |
 |---|---|
 | `account.ts` | `changeMyPassword` (Better Auth `changePassword`, revokes other sessions), `listMyPasskeys`, `getAccountDeletionPreflight`, `deleteMyAccount`, `resetMyData`, `updateMyAvatar` (self-service; Settings → Account) |

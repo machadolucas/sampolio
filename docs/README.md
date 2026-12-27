@@ -17,6 +17,7 @@ Each fact should have exactly one authoritative home, with links between them.
 | Doc | Read it when you need… |
 |---|---|
 | [`architecture.md`](architecture.md) | The system map: stack, every route, server-action inventory, storage layout (SQLCipher), encryption, caching & tag invalidation, auth, middleware/rate limits, PWA, testing state, tooling, shared UI/motion/loading/form conventions |
+| [`action-reference.md`](action-reference.md) | Server action behavior, access checks, error handling and side effects by module |
 | [`component-reference.md`](component-reference.md) | Component inventory, chart and form contracts, layout, modals, and feedback |
 | [`storage-reference.md`](storage-reference.md) | SQLCipher table inventory, transaction and cache examples, snapshots, and entity storage invariants |
 | [`projections-and-reconciliation.md`](projections-and-reconciliation.md) | How the numbers are computed: cashflow projection, anchoring & snapshots, occurrence overrides, injected transfer lines, retrospective, wealth projection, the reconciliation workflow, history compaction, scenarios |

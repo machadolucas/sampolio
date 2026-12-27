@@ -41,28 +41,11 @@ For a bank-linked account, the actualized anchor month's row (normally the curre
 
 ### Charts
 
-All three charts below are **ECharts-based and lazy-loaded** via `next/dynamic({ ssr: false })` in `page.tsx` (each with a short placeholder), so the heavy ECharts bundle stays out of the cashflow page's initial JS. While the page's data loads it renders `ChartsPageSkeleton` (instant-shell pattern) rather than a full-page spinner.
-
-All three also carry the **"Explain this chart"** system (shared guidance in `src/components/AGENTS.md`): an Explain button, "how to read" cue rows, a generated plain-words description (from `src/lib/chart-descriptions.ts`), and — uniquely to this trio — a step **tour** (`useChartTour`/`ChartTourBar`) whose steps highlight live chart elements via ECharts `dispatchAction`. The tour steps live inside each chart file next to the option builders they reference.
-
-**Monthly Flow Chart** (Sankey diagram):
-- `src/components/charts/monthly-flow-chart.tsx`
-- Visualizes income sources flowing through the budget to expense categories
-- Uses **gross** amounts for both salary and taxed income (taxes/contributions/deductions as orange outflow nodes that click through to the owning config/item), while the Selected Month banner shows **net** — a caption under the card header states this explicitly so the two "Income" figures don't read as a bug. `page.tsx` synthesizes the taxed-income flows (`Gross: {name}` inflow + Tax/Contributions/Other-deduction outflows, `linkedEntityId` = the taxed income's id) from the `taxedIncomes` array `getProjection` returns, mirroring the salary synthesis; the chart's deduction split generalizes over both via `isGrossSource` (`'salary' | 'taxed-income'`) in `monthly-flow-chart.tsx`
-- Clickable nodes — clicking an item opens its edit modal
-- A linked credit-card bill becomes its own amber "Card: X" node (via the `cardBreakdowns` prop, fetched with `getCardStatementBreakdownForAccount`); it drills down to the individual card transactions as leaf nodes. This works on **retrospective months too**: the retro engine collapses a matched cash-side bill-payment debit into a `source: 'credit-card'` line keyed by the card link id, and the breakdown action's past-month fallback reconstructs the settled cycle (see `docs/bank-sync.md`)
-- Month Details lists all statement transactions, showing merchant refunds as signed reductions. The Sankey and treemap group refunds into the remaining net amount so their widths and areas sum to the bill.
-- **Actualized month balancing**: item flows keep their **planned** amounts while the Savings/Deficit flow uses the adjusted `netChange`, so the page passes `MonthFlowData.alreadySettledNet` (`netChange − planned net`) and the chart adds a slate balancing flow — an "Already Paid" source into Budget when positive (expenses already settled out of today's balance) or a Budget → "Already Received" outflow when negative (income already banked). Without it the Budget node's outflows exceed its inflows and the widths lie
-
-**Cashflow Waterfall Chart**:
-- `src/components/charts/cashflow-waterfall-chart.tsx`
-- Shows balance progression month-by-month as a waterfall
-- Each bar shows the net change, building on the previous month's ending balance
-- **Defaults its visible window to "now + next ~12 months"** (the first forecast month at the left edge) via the dataZoom `start`/`end`; the slider + inside-drag let the user pan back to the retrospective or out to the far future. A "Now" markLine sits at the actual→forecast boundary; retrospective bars are desaturated.
-
-**Expense Treemap Chart**:
-- `src/components/charts/expense-treemap-chart.tsx`
-- Proportional visualization of expenses by category and individual items
+Read [Cashflow chart behavior](../../../../docs/component-reference.md#cashflow-chart-behavior)
+before changing the Sankey, waterfall or treemap. Preserve lazy loading, plain-language
+explanations and the interactive chart tours. Keep gross flow labels distinct from the net summary.
+Reconcile card refunds with the statement total and include `alreadySettledNet` when
+balancing the current month. Check clicks on both editable and read-only items.
 
 ### Month Details Panel
 Breakdown of all income and expense items for the selected month:
